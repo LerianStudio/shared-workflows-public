@@ -1,8 +1,9 @@
 name: Chart Bump Merge
 
 # Reusable workflow that merges a routine bot chart bump once its CI is green (mode=merge), or
-# tickets the bot bumps left open too long (mode=sweep). Companion of chart-bump-automerge.yml,
-# which classifies a bump when it is opened and tickets the non-routine ones.
+# closes the bot bumps the base branch moved past and tickets the ones left open too long
+# (mode=sweep). Companion of chart-bump-automerge.yml, which classifies a bump when it is opened
+# and tickets the non-routine ones.
 #
 # Nothing waits on CI. The caller runs mode=merge for a few seconds each time a check on a bot
 # branch completes (workflow_run for its own pull_request workflows, check_run for other apps'
@@ -24,6 +25,12 @@ name: Chart Bump Merge
 # mode=sweep on a schedule; it tickets any bot bump still open stale_minutes after its last push,
 # so a stuck bump always reaches a human. The sweep never merges.
 #
+# Before the stale filter, the sweep closes every bot bump whose proposed versions are all already
+# at or behind the base branch's current tip (chart-bump-obsolete): a bump left open while a newer
+# one merged, or while a version was set by hand. chart-bump-classify compares a bump with the
+# commit it was opened from and cannot see that. Any doubt keeps the bump open. The branch is not
+# deleted: the caller's token has contents: read.
+#
 # The merge uses the push bot app's token (APP_ID / APP_PRIVATE_KEY): the app must be an
 # always-bypass actor on the base branch ruleset, and --admin is what makes gh use that bypass.
 # The bypass skips the review requirement; CI is enforced by the checks read here, repeated right
@@ -38,7 +45,7 @@ on:
   workflow_call:
     inputs:
       mode:
-        description: "merge: merge the routine bump at head_sha once CI is green. sweep: ticket stale bot bumps. Anything else fails the run"
+        description: "merge: merge the routine bump at head_sha once CI is green. sweep: close obsolete bot bumps, then ticket stale ones. Anything else fails the run"
         required: true
         type: string
       head_sha:
@@ -118,7 +125,7 @@ on:
         required: true
         type: string
       dry_run:
-        description: Run every read and print what would happen; no merge, no comment, no ticket sent, no label added
+        description: Run every read and print what would happen; no merge, no comment, no pull request closed, no ticket sent, no label added
         required: false
         type: boolean
         default: false
@@ -142,6 +149,9 @@ on:
       stale:
         description: "mode=sweep: JSON list of the stale pull request numbers (`[]` when none); empty when mode=merge"
         value: ${{ jobs.sweep.outputs.stale }}
+      closed_obsolete:
+        description: "mode=sweep: JSON list of the bot bumps closed as obsolete (in a dry run, the ones that would be closed; `[]` when none); empty when mode=merge"
+        value: ${{ jobs.sweep.outputs.closed_obsolete }}
 
 permissions:
   contents: read
@@ -453,12 +463,155 @@ jobs:
           review-label: ${{ inputs.review_label }}
           dry-run: ${{ inputs.dry_run }}
 
-  # Safety net for the event-driven merge: lists the bot bumps still open stale_minutes after
-  # their last push, without a ticket. It never merges; ticket-stale sends one ticket per PR.
-  sweep:
-    name: Ticket stale chart bumps
+  # The sweep starts with every open bot bump, ticketed or not: one the base branch moved past is
+  # closed before the stale filter, so it is never ticketed (or ticketed again).
+  sweep-candidates:
+    name: List chart bumps
     needs: mode
     if: inputs.mode == 'sweep'
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      candidates: ${{ steps.list.outputs.candidates }}
+      has_candidates: ${{ steps.list.outputs.has_candidates }}
+    steps:
+      - name: List open bot bumps
+        id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BOT_LOGIN: ${{ inputs.bot_login }}
+          BRANCH_PREFIX: ${{ inputs.branch_prefix }}
+          BASE_BRANCH: ${{ inputs.base_branch }}
+        run: |
+          set -euo pipefail
+          all=$(gh api --paginate "repos/${REPO}/pulls?state=open&base=${BASE_BRANCH}&per_page=100" | jq -sc \
+            --arg bot "$BOT_LOGIN" --arg prefix "$BRANCH_PREFIX" --arg base "$BASE_BRANCH" \
+            '[.[][] | select(.user.login == $bot and .base.ref == $base and (.head.ref | startswith($prefix))
+                            and .head.repo.full_name == .base.repo.full_name) | .number]')
+          count=$(jq length <<<"$all")
+          # A matrix holds at most 256 jobs: check the first 256, the next sweep takes the rest.
+          if [ "$count" -gt 256 ]; then
+            echo "::warning::${count} open chart bumps; checking the first 256 for obsolescence, the next sweep takes the rest"
+          fi
+          candidates=$(jq -c '.[:256]' <<<"$all")
+          echo "candidates=${candidates}" >> "$GITHUB_OUTPUT"
+          if [ "$count" -eq 0 ]; then
+            echo "has_candidates=false" >> "$GITHUB_OUTPUT"
+            echo "No open chart bumps"
+            exit 0
+          fi
+          echo "has_candidates=true" >> "$GITHUB_OUTPUT"
+          echo "Open chart bumps checked for obsolescence: ${candidates}"
+
+  close-obsolete:
+    name: Close obsolete chart bump #${{ matrix.pr }}
+    needs: sweep-candidates
+    if: needs.sweep-candidates.outputs.has_candidates == 'true'
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: ${{ fromJSON(needs.sweep-candidates.outputs.candidates) }}
+    steps:
+      - name: Judge obsolescence
+        id: obsolete
+        uses: LerianStudio/shared-workflows-public/src/validate/chart-bump-obsolete@v1
+        with:
+          github-token: ${{ github.token }}
+          pr-number: ${{ matrix.pr }}
+          base-branch: ${{ inputs.base_branch }}
+          charts-path: ${{ inputs.charts_path }}
+
+      - name: Close obsolete bump
+        id: close
+        if: steps.obsolete.outputs.obsolete == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ matrix.pr }}
+          HEAD_SHA: ${{ steps.obsolete.outputs.head-sha }}
+          BASE_BRANCH: ${{ inputs.base_branch }}
+          REASON: ${{ steps.obsolete.outputs.reason }}
+          VERSIONS: ${{ steps.obsolete.outputs.versions }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # The verdict is about HEAD_SHA: a push since (a newer bump on the same branch) is judged
+          # by the next sweep, never closed on this one's verdict.
+          state=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json headRefOid,baseRefName,state)
+          if ! jq -e --arg sha "$HEAD_SHA" --arg base "$BASE_BRANCH" \
+              '.state == "OPEN" and .baseRefName == $base and .headRefOid == $sha' <<<"$state" >/dev/null; then
+            echo "#${PR_NUMBER} moved, was retargeted or closed since it was judged; the next sweep decides"
+            exit 0
+          fi
+          versions=$(jq -r --arg base "$BASE_BRANCH" \
+            '.[] | "- `\(.path)`: this bump proposes `\(.proposed)`, `\($base)` already has `\(.base)`"' <<<"$VERSIONS")
+          body=$(printf '%s\n\n%s\n\n%s\n' \
+            "Closed as obsolete: every version this chart bump proposes is already at or behind \`${BASE_BRANCH}\`." \
+            "$versions" \
+            "The branch is kept. Reopen the pull request if it is still needed. See the chart-bump-merge.yml sweep run ${RUN_URL}.")
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "::notice::DRY RUN — would close #${PR_NUMBER}: ${REASON}"
+            echo "Comment it would post:"
+            echo "$body"
+            echo "closed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # No --delete-branch: the caller's token has contents: read. A close that fails leaves
+          # closed unset, so the bump stays in the stale list and is ticketed.
+          gh pr close "$PR_NUMBER" --repo "$REPO" --comment "$body"
+          # gh pr close has no expected-head guard: a push between the read above and the close
+          # would close a bump nobody judged. Re-read and undo it, leaving it to the next sweep.
+          after=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json headRefOid --jq .headRefOid)
+          if [ "$after" != "$HEAD_SHA" ]; then
+            gh pr reopen "$PR_NUMBER" --repo "$REPO" \
+              --comment "Reopened: the branch moved to ${after:0:7} while this sweep closed it on ${HEAD_SHA:0:7}; the next sweep judges the new head."
+            echo "#${PR_NUMBER} moved during the close; reopened, the next sweep decides"
+            exit 0
+          fi
+          echo "closed=true" >> "$GITHUB_OUTPUT"
+          echo "Closed #${PR_NUMBER}: ${REASON}"
+
+      # One record per bump, closed or not, so the sweep job always finds the artifacts it waits for.
+      - name: Record the verdict
+        if: always()
+        env:
+          PR_NUMBER: ${{ matrix.pr }}
+          CLOSED: ${{ steps.close.outputs.closed == 'true' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/chart-bump-obsolete"
+          jq -nc --argjson pr "$PR_NUMBER" --argjson closed "$CLOSED" '{pr: $pr, closed: $closed}' \
+            > "${RUNNER_TEMP}/chart-bump-obsolete/${PR_NUMBER}.json"
+
+      - name: Upload the verdict
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: chart-bump-obsolete-${{ matrix.pr }}
+          path: ${{ runner.temp }}/chart-bump-obsolete/${{ matrix.pr }}.json
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  # Safety net for the event-driven merge: lists the bot bumps still open stale_minutes after
+  # their last push, without a ticket. It never merges; ticket-stale sends one ticket per PR.
+  # It runs whatever close-obsolete did: a bump that could not be judged or closed stays open
+  # and is ticketed like any other.
+  sweep:
+    name: Ticket stale chart bumps
+    needs: [mode, sweep-candidates, close-obsolete]
+    if: ${{ !cancelled() && inputs.mode == 'sweep' && needs.mode.result == 'success' }}
     runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
     timeout-minutes: 10
     concurrency:
@@ -470,7 +623,20 @@ jobs:
     outputs:
       stale: ${{ steps.list.outputs.stale }}
       has_stale: ${{ steps.list.outputs.has_stale }}
+      closed_obsolete: ${{ steps.list.outputs.closed_obsolete }}
     steps:
+      # A failed download only loses closed_obsolete: a closed bump is no longer open, so the
+      # stale list below leaves it out anyway, and tickets must still go out.
+      - name: Download obsolescence verdicts
+        id: verdicts
+        if: needs.close-obsolete.result != 'skipped'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: chart-bump-obsolete-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/chart-bump-obsolete
+
       - name: List stale bumps
         id: list
         env:
@@ -482,17 +648,38 @@ jobs:
           TICKET_LABEL: ${{ inputs.ticket_label }}
           STALE_MINUTES: ${{ inputs.stale_minutes }}
           DRY_RUN: ${{ inputs.dry_run }}
+          VERDICTS_OUTCOME: ${{ steps.verdicts.outcome }}
         run: |
           set -euo pipefail
           if ! [[ "$STALE_MINUTES" =~ ^[0-9]+$ ]]; then
             echo "::error::stale_minutes must be a whole number of minutes (got '${STALE_MINUTES}')"
             exit 1
           fi
+          # Closed as obsolete by close-obsolete (or, in a dry run, would have been): never ticketed.
+          if [ "$VERDICTS_OUTCOME" = "failure" ]; then
+            echo "::warning::Could not download the obsolescence verdicts; closed_obsolete may be incomplete"
+          fi
+          shopt -s nullglob
+          verdicts=("${RUNNER_TEMP}/chart-bump-obsolete/"*.json)
+          closed='[]'
+          if [ "${#verdicts[@]}" -gt 0 ]; then
+            closed=$(jq -sc '[.[] | select(.closed == true) | .pr] | sort' "${verdicts[@]}")
+          fi
+          echo "closed_obsolete=${closed}" >> "$GITHUB_OUTPUT"
+          if [ "$closed" != "[]" ]; then
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "Would have closed as obsolete, so left out of the stale list: ${closed}"
+            else
+              echo "Closed as obsolete: ${closed}"
+            fi
+          fi
           cutoff=$(date -u -d "-${STALE_MINUTES} minutes" +%Y-%m-%dT%H:%M:%SZ)
           candidates=$(gh api --paginate "repos/${REPO}/pulls?state=open&base=${BASE_BRANCH}&per_page=100" | jq -r \
             --arg bot "$BOT_LOGIN" --arg prefix "$BRANCH_PREFIX" --arg base "$BASE_BRANCH" --arg label "$TICKET_LABEL" \
+            --argjson closed "$closed" \
             '.[] | select(.user.login == $bot and .base.ref == $base and (.head.ref | startswith($prefix)))
                  | select(any(.labels[]; .name == $label) | not)
+                 | select(.number as $n | any($closed[]; . == $n) | not)
                  | "\(.number) \(.head.sha)"')
           stale=()
           while read -r n sha; do
@@ -524,7 +711,9 @@ jobs:
   ticket-stale:
     name: Ticket stale chart bump #${{ matrix.pr }}
     needs: sweep
-    if: needs.sweep.outputs.has_stale == 'true'
+    # Explicit status check: a failed close-obsolete leg upstream would otherwise skip every
+    # ticket through the implicit success() of the needs chain.
+    if: ${{ !cancelled() && needs.sweep.result == 'success' && needs.sweep.outputs.has_stale == 'true' }}
     runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
     timeout-minutes: 5
     # One ticket sender per pull request at a time, shared with chart-bump-automerge.yml's
