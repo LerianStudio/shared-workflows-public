@@ -1,5 +1,5 @@
 name: Classify Chart Bump
-description: "Decides whether a bot chart-update pull request is a routine version bump that may merge on green CI without a human review."
+description: "Decides whether a bot chart-update pull request (a version bump, or a docs pull request) is routine and may merge on green checks without a human review."
 
 inputs:
   github-token:
@@ -23,6 +23,14 @@ inputs:
     description: "Optional 40-character commit the verdict is pinned to: the pull request's head and its last commit must be this commit, or the bump is not routine. Empty judges the live head"
     required: false
     default: ""
+  docs-branch-prefix:
+    description: "Head branch prefix of the bot's docs pull requests, judged by the docs rule (only Markdown under <charts-path>/<chart>/<docs-dir>/). Empty turns the docs rule off"
+    required: false
+    default: "release/upgrade-doc-"
+  docs-dir:
+    description: "Directory under <charts-path>/<chart>/ a docs pull request may add or edit Markdown in (`.` for the chart directory itself)"
+    required: false
+    default: "docs"
 
 outputs:
   routine:
@@ -34,6 +42,9 @@ outputs:
   chart:
     description: Name of the chart the pull request bumps; empty when it could not be determined
     value: ${{ steps.classify.outputs.chart }}
+  kind:
+    description: "Rule the pull request was judged by: `docs` (head branch starts with docs-branch-prefix) or `chart`"
+    value: ${{ steps.classify.outputs.kind }}
 
 runs:
   using: composite
@@ -51,6 +62,8 @@ runs:
         CHARTS_PATH: ${{ inputs.charts-path }}
         CI_COMMITTER: ${{ inputs.ci-committer }}
         HEAD_SHA: ${{ inputs.head-sha }}
+        DOCS_BRANCH_PREFIX: ${{ inputs.docs-branch-prefix }}
+        DOCS_DIR: ${{ inputs.docs-dir }}
       run: |
         set -euo pipefail
         python3 "${GITHUB_ACTION_PATH}/classify.py"
