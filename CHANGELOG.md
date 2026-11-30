@@ -1,5 +1,23 @@
 # Shared-workflows-public Changelog
 
+## [1.12.4](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.12.4)
+
+🧰 Maintenance:
+- Updated dependencies, including `actions/create-github-app-token` from `3.3.0` to `3.4.0` and a group of four updates to the GitHub security-related dependencies.
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.12.3...v1.12.4)
+
+---
+
+## [1.12.3](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.12.3)
+
+🧰 Maintenance:
+- Bumped the `actions/setup-go` dependency from `7.0.0` to `7.1.0` in the actions-core group. (#55, @dependabot)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.12.2...v1.12.3)
+
+---
+
 ## [1.12.2](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.12.2)
 
 ✨ Features:
