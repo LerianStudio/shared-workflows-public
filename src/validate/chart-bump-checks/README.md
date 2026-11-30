@@ -17,7 +17,9 @@ gate, so every doubtful case comes out `pending` rather than `green`.
 | Situation | Verdict |
 |---|---|
 | Any check (except an ignored one) failed or was cancelled | `failed` |
+| `head-sha` is set and the latest check run of a name at `head-sha` (not ignored) completed with a conclusion other than `success`, `neutral` or `skipped` (`failure`, `cancelled`, `timed_out`, `action_required`, `stale`...), even if `gh pr checks` still shows an older pass of that name | `failed` |
 | A required check is absent, skipped, pending or anything other than passed | `pending` |
+| `head-sha` is set and the latest check run of a required check's name at `head-sha` is anything but completed as `success` (a `skipped` or `neutral` latest run included), even if `gh pr checks` shows it passed | `pending` |
 | A check that is not in `non-blocking-pending` is still pending | `pending` |
 | `gh pr checks` failed or returned nothing three times in a row (5 s apart) | `pending` |
 | `head-sha` is set and the pull request head, read before and after the checks, is not `head-sha` both times | `pending` |
@@ -32,10 +34,16 @@ gate, so every doubtful case comes out `pending` rather than `green`.
 - **`head-sha`** pins the verdict to one commit. `gh pr checks` reads the checks of the live head,
   so without it a push between the event and the read would be judged in its place. With it, the
   pull request head is read before and after the checks, and the verdict is `pending` (detail
-  `Head of #N moved: ...`) unless both reads are `head-sha`. Every check run at `head-sha` is read
-  too: `gh pr checks` keeps the completed run over a queued re-run of the same check
-  ([cli/cli#14371](https://github.com/cli/cli/issues/14371)), so without this a passed check that
-  was re-run would still read as passed. The token needs `checks: read`.
+  `Head of #N moved: ...`) unless both reads are `head-sha`. The latest check run of every name at
+  `head-sha` is read too (`check-runs?filter=latest`, the API default, passed explicitly), and that
+  read is authoritative for check runs: `gh pr checks` keeps the completed run over a queued re-run
+  of the same check ([cli/cli#14371](https://github.com/cli/cli/issues/14371)), and a re-run that
+  completes as a failure between the two reads would otherwise lose to the old pass. So a latest run
+  that failed or was cancelled is `failed`, one not completed is `pending`, and a required check
+  passes only when `gh pr checks` says so and its latest run, if it has one, completed as `success`.
+  A required check with no check run at `head-sha` (a commit status) follows `gh pr checks` alone.
+  A required check whose latest run is `skipped` or `neutral` stays `pending`, as a required check
+  `gh pr checks` reports skipped does: skipping is not passing. The token needs `checks: read`.
 - **`non-blocking-pending`** checks may still be pending at `green`, but their failure still blocks.
   Use it for slow advisory checks you do not want to wait for.
 - Failure wins over pending: a pull request with one failed and one pending check is `failed`.
@@ -106,11 +114,14 @@ whichever app or workflow reported it.
 python3 src/validate/chart-bump-checks/test.py -v
 ```
 
-38 cases against a stubbed `gh` and real `jq`: the 11 verdict cases of the original `helm` suite and
-2 for the `" / <entry>"` form of an ignored name, run against `checks.sh`; 11 for the `head-sha` pin
+49 cases against a stubbed `gh` and real `jq`: the 11 verdict cases of the original `helm` suite and
+2 for the `" / <entry>"` form of an ignored name, run against `checks.sh`; 22 for the `head-sha` pin
 (a head that moved before or during the read, an unreadable head, an unpinned read, a queued re-run
 of a passed check, a failure beside an unfinished run, unfinished ignored or non-blocking runs,
-unreadable check runs); and 14 that run
+unreadable or malformed check runs, the `filter=latest` read, a re-run that completed as failure,
+cancelled or any other unsuccessful conclusion after a pass, a failure listed once, a failed
+non-blocking run, an ignored failing run, a required check whose latest run is skipped or neutral,
+and a required check with no run at the head); and 14 that run
 the shipped `action.yml` step and read `GITHUB_OUTPUT` (each verdict with its detail, the unreadable
 read, the defaults, the pinned and moved head, every refused input, and a script that crashes or
 ends without a verdict).

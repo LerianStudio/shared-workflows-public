@@ -4,7 +4,8 @@
 A false "routine" merges and releases a chart nobody reviewed, so every case that must
 reach a human is pinned here, next to the shapes a push bot really produces. The
 Classify cases are the ones LerianStudio/helm pins for its own copy of the rule, run with
-that repository's settings (base main, charts/, committer lerian-studio); the Settings,
+that repository's settings (base main, charts/, committer lerian-studio); StrictYaml covers the
+documents PyYAML and Helm may read differently; the Settings,
 HeadPin and Main cases cover the parameters this composite adds.
 
     python3 src/validate/chart-bump-classify/test.py -v
@@ -232,6 +233,86 @@ class Classify(Verdicts):
     def test_two_charts_is_manual(self):
         files = [{"filename": VALUES, "status": "modified"}, {"filename": "charts/midaz/values.yaml", "status": "modified"}]
         self.assertManual(self.run_case(files=files), "several charts")
+
+
+class StrictYaml(Verdicts):
+    """Helm reads Chart.yaml and values.yaml through sigs.k8s.io/yaml (go-yaml v2), PyYAML by
+    YAML 1.1 rules that differ in places, so two texts PyYAML loads alike can mean two things
+    to Helm. Each shape here was, or could have been, read as unchanged; all must reach a human."""
+
+    run_case = Classify.run_case
+
+    def values(self, base_extra, head_extra, fragment):
+        result = self.run_case(values=(VALUES_BASE + base_extra, VALUES_HEAD + head_extra))
+        self.assertManual(result, fragment)
+        return result
+
+    def test_merge_key_in_values_is_manual(self):
+        base = "defaults: &d\n  port: 80\nservice:\n  <<: *d\n  port: 8080\n"
+        head = "defaults: &d\n  port: 80\nservice:\n  port: 8080\n  <<: *d\n"
+        self.values(base, head, "values.yaml uses a merge key")
+
+    def test_quoted_merge_key_is_manual(self):
+        self.values('svc:\n  "<<": {port: 80}\n', 'svc:\n  "<<": {port: 80}\n', "uses a merge key")
+
+    def test_merge_key_in_unchanged_chart_yaml_is_manual(self):
+        chart = CHART_BASE + "annotations: &a\n  x: \"1\"\nextra:\n  <<: *a\n"
+        result = self.run_case(files=[{"filename": VALUES, "status": "modified"}], chart=(chart, chart))
+        self.assertManual(result, "Chart.yaml uses a merge key")
+
+    def test_duplicate_key_is_manual(self):
+        self.values("", "replicaCount: 3\n", "values.yaml has a duplicate key replicaCount")
+
+    # 1 == True in Python, so a dict keeps one of them; Helm writes the keys "true" and "1".
+    def test_true_and_one_keys_in_one_mapping_are_manual(self):
+        self.values("ports:\n  1: a\n  true: b\n", "ports:\n  1: a\n  true: b\n", "duplicate key true")
+
+    # PyYAML keeps 1 and "1" apart; sigs.k8s.io/yaml writes both as the JSON key "1".
+    def test_int_and_string_keys_helm_merges_are_manual(self):
+        self.values('ports:\n  1: a\n  "1": b\n', 'ports:\n  1: a\n  "1": b\n', "duplicate key 1")
+        self.values('flags:\n  true: a\n  "true": b\n', 'flags:\n  true: a\n  "true": b\n', "duplicate key true")
+
+    def test_duplicate_key_in_chart_yaml_is_manual(self):
+        head = CHART_HEAD + "version: 4.5.4\n"
+        self.assertManual(self.run_case(chart=(CHART_BASE, head)), "Chart.yaml has a duplicate key version")
+
+    # 12:00 is 720 to PyYAML (base 60) and the string "12:00" to Helm.
+    def test_sexagesimal_scalar_is_manual(self):
+        self.values("window: 12:00\n", "window: 720\n", "ambiguous YAML 1.1 scalar 12:00")
+        self.values("window: 720\n", "window: 12:00\n", "ambiguous YAML 1.1 scalar 12:00")
+        self.values("window: 190:20:30.15\n", "window: 685230.15\n", "ambiguous YAML 1.1 scalar 190:20:30.15")
+
+    # y and n are booleans to go-yaml v2, strings to PyYAML.
+    def test_y_and_n_scalars_are_manual(self):
+        self.values('flag: "y"\n', "flag: y\n", "ambiguous YAML 1.1 scalar y")
+        self.values('flag: "N"\n', "flag: N\n", "ambiguous YAML 1.1 scalar N")
+
+    def test_y_as_a_key_is_manual(self):
+        self.values('"y": 1\n', "y: 1\n", "ambiguous YAML 1.1 scalar y")
+
+    # Numbers go-yaml v2 reads and PyYAML leaves as strings (or reads as another number).
+    def test_numbers_only_go_yaml_reads_are_manual(self):
+        for text in ("1e3", "0o17", "09", "0X1F", "18446744073709551616"):
+            with self.subTest(text=text):
+                self.values(f'num: "{text}"\n', f"num: {text}\n", f"ambiguous YAML 1.1 scalar {text}")
+
+    # PyYAML loads both as the same datetime; Helm sees two strings.
+    def test_timestamps_are_manual(self):
+        self.values("at: 2001-12-14t21:59:43.10-05:00\n", "at: 2001-12-15 02:59:43.10\n", "ambiguous YAML 1.1 scalar 2001-12-14")
+        self.values('at: "2001-12-14"\n', "at: 2001-12-14\n", "ambiguous YAML 1.1 scalar 2001-12-14")
+
+    def test_explicit_tag_is_manual(self):
+        self.values("num: !!int 1\n", "num: !!int 1\n", "values.yaml uses an explicit tag")
+        self.values("num: !!str 12:00\n", "num: !!str 12:00\n", "uses an explicit tag")
+
+    def test_ambiguity_on_the_base_side_is_manual(self):
+        self.values("flag: y\n", "flag: y\n", "ambiguous YAML 1.1 scalar y")
+
+    # Where PyYAML and go-yaml v2 agree (yes/on/off, octal 017, plain versions), nothing changes.
+    def test_scalars_both_resolvers_agree_on_stay_routine(self):
+        extra = "a: yes\nb: off\nc: 017\nd: 0x1F\ne: 1.5\nf: ~\ng: 4.4.1\nh: 100m\ni: 12:60\nports:\n  80: http\n"
+        self.assertRoutine(self.run_case(values=(VALUES_BASE + extra, VALUES_HEAD + extra)))
+        self.assertRoutine(self.run_case(values=(VALUES_BASE.replace('"3.4.0"', "3.4.0"), VALUES_HEAD.replace('"3.5.0"', "3.5.0"))))
 
 
 class Settings(Verdicts):

@@ -21,9 +21,12 @@ A pull request is routine only when all of these hold:
 | Body carries no note | The body mentions `Attention`, `New environment variables` or `Legacy patch`, or any `New Env Vars` cell of the components table is other than `-` |
 | Every commit is `ci-committer`'s | A commit is authored or committed by anyone else, or its signature is not verified by GitHub |
 | Only `<charts-path>/<chart>/Chart.yaml` and `<charts-path>/<chart>/values.yaml` are modified, for one chart | Any other file, an added or removed file, or two charts |
+| Every `Chart.yaml` and `values.yaml` read, base and head, means the same to Helm as to the classifier | The file uses a merge key `<<` (quoted or not), a duplicate key (equal once loaded, `true:` beside `1:` included, or one Helm writes as the same JSON key, `1:` beside `"1":`), an explicit tag (`!!int`, `!!str`), a key that is not a string, integer or boolean, or a plain scalar go-yaml v2 resolves differently from PyYAML: base-60 numbers (`12:00`), `y`/`n`, `1e3`, `0o17`, `09`, timestamps and the like. The reason names the file and the form, for example `values.yaml has an ambiguous YAML 1.1 scalar 12:00` |
 | `Chart.yaml` changes only `appVersion` and `description` | `version`, dependencies or any other key changes, a change of type alone included (`false` to `0`) |
 | `values.yaml` changes only leaves ending in `image.tag`, none added or removed | Any other leaf changes, a change of type alone included (`1` to `true`), or a key (an empty `[]` or `{}` included) is added or removed; a list turned into a map keyed `"0"`, `"1"`... counts as removed and added keys |
 | Every changed version is a plain `X.Y.Z`, strictly higher, same major | A pre-release, a downgrade, a major bump, or no version changed at all |
+
+Helm reads both files through `sigs.k8s.io/yaml`, which runs go-yaml v2; the classifier reads them with PyYAML. Both follow YAML 1.1, but not identically: PyYAML loads `12:00` and `720` as the same number where Helm sees a string and a number, and `y` as a string where Helm sees `true`. A comparison is only sound on a document both read alike, so the classifier loads every file with a strict loader that refuses each form where the two can disagree. Forms both resolve the same way (`yes`/`on`/`off`, `017`, `0x1F`, `1.5`, `4.4.1`) are left alone.
 
 An empty `image.tag` stands for the chart's `appVersion`: the bot pinning `""` to exactly the new `appVersion` is compared as that upgrade. Pinning it to any other value is not routine, since not every template defaults an empty tag to `appVersion`.
 

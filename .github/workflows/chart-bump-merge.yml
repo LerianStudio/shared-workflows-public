@@ -29,7 +29,8 @@ name: Chart Bump Merge
 # The bypass skips the review requirement; CI is enforced by the checks read here, repeated right
 # before the merge. The bot's push, unlike GITHUB_TOKEN's, triggers workflows. merge_marker is
 # written into the merge commit body; a caller's release workflow may match it, so its default
-# must not change.
+# must not change. merge_method is merge or squash only: a rebase writes no commit of its own, so
+# the marker would never land and that release would be skipped.
 #
 # Usage: see docs/chart-bump-merge.md.
 
@@ -93,7 +94,7 @@ on:
         type: number
         default: 90
       merge_method:
-        description: "gh pr merge method: merge, squash or rebase"
+        description: "gh pr merge method: merge or squash. rebase is refused: it writes no commit body, so merge_marker would never land"
         required: false
         type: string
         default: 'merge'
@@ -197,9 +198,11 @@ jobs:
             echo "::error::mode=merge needs head_sha, the 40-character commit whose checks completed (got '${HEAD_SHA}')"
             status=1
           fi
+          # A rebase merge writes no merge or squash commit, so --body (merge_marker) is dropped and a
+          # release workflow that matches the marker would skip the bump.
           case "$MERGE_METHOD" in
-            merge|squash|rebase) ;;
-            *) echo "::error::merge_method must be merge, squash or rebase (got '${MERGE_METHOD}')"; status=1 ;;
+            merge|squash) ;;
+            *) echo "::error::merge_method must be merge or squash (got '${MERGE_METHOD}'); rebase writes no commit body, so merge_marker would never land"; status=1 ;;
           esac
           # An org secret the calling repository was not granted resolves to an empty string.
           if [ "$HAS_APP_ID" != "true" ] || [ "$HAS_APP_KEY" != "true" ]; then
@@ -410,7 +413,7 @@ jobs:
             echo "::error::Could not read the labels of #${PR_NUMBER}, so the ${REVIEW_LABEL} veto cannot be ruled out; not merging"
             exit 1
           fi
-          if grep -qxF "$REVIEW_LABEL" <<<"$labels"; then
+          if grep -qxF -- "$REVIEW_LABEL" <<<"$labels"; then
             echo "Pull request now carries ${REVIEW_LABEL}; leaving it to a human"
             exit 0
           fi
@@ -419,6 +422,7 @@ jobs:
             exit 0
           fi
           # The subject keeps the repository's default (PR title and number), which semantic-release reads.
+          # --body is the merge commit's body, or the squash commit's (replacing the squashed messages).
           gh pr merge "$PR_NUMBER" --repo "$REPO" "--${MERGE_METHOD}" --admin --match-head-commit "$HEAD_SHA" --body "$MERGE_MARKER"
           # Audit trail in the bot's name, in place of the approving review it cannot leave.
           gh pr comment "$PR_NUMBER" --repo "$REPO" \

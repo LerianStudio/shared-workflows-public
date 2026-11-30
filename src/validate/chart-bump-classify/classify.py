@@ -12,6 +12,9 @@ shape is not routine.
       every "New Env Vars" cell is `-`);
     - every commit is CI_COMMITTER's, signed and verified, so nobody pushed on top;
     - only <CHARTS_PATH>/<chart>/Chart.yaml and <CHARTS_PATH>/<chart>/values.yaml are modified;
+    - every Chart.yaml and values.yaml read (base and head) is one Helm and PyYAML read alike:
+      no merge key, no duplicate key, no explicit tag, no plain scalar go-yaml v2 resolves
+      otherwise (`12:00`, `y`, `1e3`, a timestamp; see StrictLoader);
     - Chart.yaml differs only in appVersion and description;
     - values.yaml differs only in leaves whose path ends in image.tag, none added or removed
       (an empty tag stands for the chart's appVersion);
@@ -32,7 +35,9 @@ empty when the bump is routine. Any error other than "not routine" (a missing se
 API failure, an unparsable file) exits non-zero, which the caller treats as "needs a human".
 """
 
+import datetime
 import json
+import math
 import os
 import re
 import subprocess
@@ -58,6 +63,11 @@ DEFAULT_CHARTS_PATH = "charts"
 
 class NotRoutine(Exception):
     pass
+
+
+class AmbiguousYaml(Exception):
+    """A document PyYAML and Helm may read differently: a merge key, a duplicate key, an
+    explicit tag, or a plain scalar the two resolvers do not agree on."""
 
 
 class ConfigError(Exception):
@@ -96,6 +106,172 @@ def load_settings(env=None):
     if head_sha and not FULL_SHA.match(head_sha):
         raise ConfigError(f"HEAD_SHA {head_sha!r} is not a 40-character commit SHA")
     return Settings(base, charts_path, committer, chart_file, head_sha)
+
+
+# Helm reads values.yaml and Chart.yaml through sigs.k8s.io/yaml, which runs go-yaml v2 and
+# then turns the result into JSON. PyYAML resolves plain scalars by YAML 1.1 rules that are
+# close to go-yaml v2's but not the same, so two texts PyYAML loads alike can mean two things
+# to Helm (`12:00` and `720`, `y` and `"y"`). The comparison is only sound on documents both
+# read the same way; everything else fails closed.
+GO_YAML_V2_MAP = {
+    **{s: True for s in ("y", "Y", "yes", "Yes", "YES", "true", "True", "TRUE", "on", "On", "ON")},
+    **{s: False for s in ("n", "N", "no", "No", "NO", "false", "False", "FALSE", "off", "Off", "OFF")},
+    **{s: None for s in ("", "~", "null", "Null", "NULL")},
+    **{s: math.nan for s in (".nan", ".NaN", ".NAN")},
+    **{s: math.inf for s in (".inf", ".Inf", ".INF", "+.inf", "+.Inf", "+.INF")},
+    **{s: -math.inf for s in ("-.inf", "-.Inf", "-.INF")},
+}
+GO_YAML_V2_FLOAT = re.compile(r"^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$")
+# strconv.ParseFloat on a scalar starting with ".": underscores only between digits.
+GO_PARSE_FLOAT_DOT = re.compile(r"^\.[0-9](_?[0-9])*([eE][-+]?[0-9](_?[0-9])*)?$")
+GO_INT_DIGITS = {2: "01", 8: "01234567", 10: "0123456789", 16: "0123456789abcdefABCDEF"}
+INT64_MIN, UINT64_MAX = -(2**63), 2**64 - 1
+MERGE_TAG = "tag:yaml.org,2002:merge"
+VALUE_TAG = "tag:yaml.org,2002:value"
+STR_TAG = "tag:yaml.org,2002:str"
+
+
+class _NotGoNumber(Exception):
+    pass
+
+
+def _go_parse_int(text, signed):
+    """strconv.ParseInt/ParseUint(text, 0, 64), the underscores already stripped."""
+    sign, body = 1, text
+    if signed and body[:1] in ("+", "-"):
+        sign, body = (-1 if body[0] == "-" else 1), body[1:]
+    base = 10
+    if body[:2] in ("0x", "0X"):
+        base, body = 16, body[2:]
+    elif body[:2] in ("0b", "0B"):
+        base, body = 2, body[2:]
+    elif body[:2] in ("0o", "0O"):
+        base, body = 8, body[2:]
+    elif body[:1] == "0" and len(body) > 1:
+        base, body = 8, body[1:]
+    if not body or any(c not in GO_INT_DIGITS[base] for c in body):
+        raise _NotGoNumber
+    value = sign * int(body, base)
+    if (signed and not INT64_MIN <= value <= 2**63 - 1) or (not signed and value > UINT64_MAX):
+        raise _NotGoNumber
+    return value
+
+
+def go_yaml_v2_resolve(text):
+    """What go-yaml v2 (resolve.go) makes of a plain scalar: None, a bool, an int, a float or
+    the string itself. A timestamp stays a string, as v2 does when decoding into interface{}."""
+    if text in GO_YAML_V2_MAP:
+        return GO_YAML_V2_MAP[text]
+    hint = text[:1]
+    if hint == ".":
+        if GO_PARSE_FLOAT_DOT.match(text):
+            return float(text.replace("_", ""))
+        return text
+    if hint not in tuple("+-0123456789"):
+        return text
+    plain = text.replace("_", "")
+    for signed in (True, False):
+        try:
+            return _go_parse_int(plain, signed)
+        except _NotGoNumber:
+            pass
+    if GO_YAML_V2_FLOAT.match(plain):
+        value = float(plain)
+        if not math.isinf(value):  # strconv.ParseFloat fails with ErrRange on overflow
+            return value
+    for prefix, sign in (("0b", 1), ("-0b", -1)):
+        digits = plain[len(prefix):]
+        if plain.startswith(prefix) and digits and set(digits) <= set("01"):
+            value = sign * int(digits, 2)
+            if INT64_MIN <= value <= UINT64_MAX:
+                return value
+    return text
+
+
+def same_scalar(a, b):
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, float) and math.isnan(a):
+        return math.isnan(b)
+    return a == b
+
+
+def helm_key(name):
+    """The JSON key sigs.k8s.io/yaml writes for a mapping key: `1:` and `"1":`, or `true:` and
+    `"true":`, are one key to Helm even though PyYAML keeps them apart."""
+    if isinstance(name, bool):
+        return "true" if name else "false"
+    if isinstance(name, int):
+        return str(name)
+    if isinstance(name, str):
+        return name
+    raise AmbiguousYaml(f"uses a {type(name).__name__} mapping key {name!r}")
+
+
+class StrictLoader(yaml.SafeLoader):
+    """A SafeLoader that refuses what PyYAML and Helm may read differently: merge keys
+    (precedence differs), duplicate keys (by Python equality, which also catches `true:`
+    beside `1:`, or by the key Helm writes), explicit tags, and plain scalars go-yaml v2
+    resolves to another value or type (`12:00`, `y`, `1e3`, `0o17`, timestamps)."""
+
+    def _refuse_tag(self, start_event_class):
+        event = self.peek_event()
+        if isinstance(event, start_event_class) and event.tag is not None:
+            mark = event.start_mark
+            raise AmbiguousYaml(f"uses an explicit tag {event.tag} (line {mark.line + 1})")
+
+    def compose_scalar_node(self, anchor):
+        self._refuse_tag(yaml.ScalarEvent)
+        return super().compose_scalar_node(anchor)
+
+    def compose_sequence_node(self, anchor):
+        self._refuse_tag(yaml.SequenceStartEvent)
+        return super().compose_sequence_node(anchor)
+
+    def compose_mapping_node(self, anchor):
+        self._refuse_tag(yaml.MappingStartEvent)
+        return super().compose_mapping_node(anchor)
+
+    def construct_object(self, node, deep=False):
+        value = super().construct_object(node, deep)
+        if isinstance(node, yaml.ScalarNode) and node.style is None:
+            if isinstance(value, (datetime.date, datetime.datetime)):
+                raise AmbiguousYaml(f"has an ambiguous YAML 1.1 scalar {node.value} (a timestamp to PyYAML, a string to Helm)")
+            if not same_scalar(value, go_yaml_v2_resolve(node.value)):
+                raise AmbiguousYaml(f"has an ambiguous YAML 1.1 scalar {node.value} (PyYAML reads {value!r}, Helm {go_yaml_v2_resolve(node.value)!r})")
+        return value
+
+    def construct_mapping(self, node, deep=False):
+        if not isinstance(node, yaml.MappingNode):
+            return super().construct_mapping(node, deep)
+        mapping, helm_keys = {}, {}
+        for key_node, value_node in node.value:
+            # A quoted "<<" is refused too: go-yaml v2 may still take it for a merge key.
+            if key_node.tag == MERGE_TAG or (isinstance(key_node, yaml.ScalarNode) and key_node.value == "<<"):
+                raise AmbiguousYaml(f"uses a merge key << (line {key_node.start_mark.line + 1})")
+            if key_node.tag == VALUE_TAG:  # a plain `=` key is the string "=", as in SafeConstructor
+                key_node.tag = STR_TAG
+            name = self.construct_object(key_node, deep=deep)
+            try:
+                hash(name)
+            except TypeError:
+                raise AmbiguousYaml(f"uses an unhashable mapping key (line {key_node.start_mark.line + 1})")
+            as_helm = helm_key(name)
+            if name in mapping or as_helm in helm_keys:
+                raise AmbiguousYaml(f"has a duplicate key {key_node.value} (line {key_node.start_mark.line + 1})")
+            helm_keys[as_helm] = name
+            mapping[name] = self.construct_object(value_node, deep=deep)
+        return mapping
+
+
+def load_yaml(text, name):
+    """The document as Helm would read it, or NotRoutine when PyYAML might read it otherwise.
+    A file that does not parse at all still raises yaml.YAMLError (the step fails)."""
+    try:
+        document = yaml.load(text, Loader=StrictLoader)  # noqa: S506 - StrictLoader is a SafeLoader
+    except AmbiguousYaml as e:
+        raise NotRoutine(f"{name} {e}") from None
+    return {} if document is None else document
 
 
 def key(name):
@@ -237,7 +413,7 @@ def check_files(files, chart_file):
 
 
 def check_chart_yaml(base_text, head_text):
-    base, head = yaml.safe_load(base_text) or {}, yaml.safe_load(head_text) or {}
+    base, head = load_yaml(base_text, "Chart.yaml"), load_yaml(head_text, "Chart.yaml")
     rest = lambda d: {k: v for k, v in d.items() if k not in ("appVersion", "description")}
     if not same(rest(base), rest(head)):
         base_typed, head_typed = typed_keys(rest(base)), typed_keys(rest(head))
@@ -257,7 +433,7 @@ def check_chart_yaml(base_text, head_text):
 def check_values_yaml(base_text, head_text, base_app, head_app):
     """base_app/head_app are the Chart.yaml appVersions: an empty image.tag means "use
     appVersion", so the bot pinning '' to the new appVersion is compared as that upgrade."""
-    base, head = leaves(yaml.safe_load(base_text) or {}), leaves(yaml.safe_load(head_text) or {})
+    base, head = leaves(load_yaml(base_text, "values.yaml")), leaves(load_yaml(head_text, "values.yaml"))
     if set(base) != set(head):
         diff = sorted(render(p) for p in set(base) ^ set(head))
         raise NotRoutine(f"values.yaml adds or removes keys: {diff}")
@@ -301,8 +477,8 @@ def classify(pr, files, commits, contents, settings=None):
         check_commits(commits, settings.ci_committer)
         chart = check_files(files, settings.chart_file)
         chart_yaml = settings.chart_yaml(chart)
-        base_app = (yaml.safe_load(contents[(chart_yaml, "base")]) or {}).get("appVersion")
-        head_app = (yaml.safe_load(contents[(chart_yaml, "head")]) or {}).get("appVersion")
+        base_app = load_yaml(contents[(chart_yaml, "base")], "Chart.yaml").get("appVersion")
+        head_app = load_yaml(contents[(chart_yaml, "head")], "Chart.yaml").get("appVersion")
         changes = 0
         for f in files:
             base, head = contents[(f["filename"], "base")], contents[(f["filename"], "head")]

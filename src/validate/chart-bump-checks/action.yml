@@ -20,13 +20,13 @@ inputs:
     required: false
     default: '[]'
   head-sha:
-    description: 'Optional 40-character commit the verdict is pinned to. The pull request head is read before and after the checks; unless it is this commit both times the verdict is pending, since `gh pr checks` reads the live head. Empty reads the live head.'
+    description: 'Optional 40-character commit the verdict is pinned to. The pull request head is read before and after the checks; unless it is this commit both times the verdict is pending, since `gh pr checks` reads the live head. The latest check run of each name at this commit is read too and wins over `gh pr checks`: one that failed or was cancelled is failed, one not completed is pending, and a required check passes only if its latest run completed as success. Empty reads the live head.'
     required: false
     default: ''
 
 outputs:
   verdict:
-    description: "`green` (every required check passed and nothing blocking is pending or failed), `pending` (not decided yet, including a checks read that kept failing or a head that is not head-sha) or `failed` (a check failed or was cancelled)."
+    description: "`green` (every required check passed and nothing blocking is pending or failed), `pending` (not decided yet, including a checks read that kept failing or a head that is not head-sha) or `failed` (a check failed or was cancelled, or with head-sha a latest check run at that commit completed unsuccessfully)."
     value: ${{ steps.evaluate.outputs.verdict }}
   detail:
     description: One line saying which checks failed, or which required ones have not passed and which are pending. Empty only when the script gave no reason.

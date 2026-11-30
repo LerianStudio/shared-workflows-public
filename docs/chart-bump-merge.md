@@ -52,6 +52,12 @@ if: >-
 
 Change `merge_marker` and that condition together, or leave the default. A release workflow that skips every push of the bot releases nothing from an auto-merged bump until it adds this exception.
 
+The marker reaches the pushed commit through `gh pr merge --body`, so `merge_method` accepts only the two methods that write a commit of their own:
+
+- `merge`: `--body` is the body of the merge commit, which is the push's head commit.
+- `squash`: `--body` is the body of the squash commit, in place of the list of squashed commit messages GitHub would write. The subject stays the default, the pull request title and number.
+- `rebase` is refused when the inputs are validated. A rebase replays the pull request's commits onto the base and writes no commit of its own, so `--body` has nowhere to go: the head commit is the bot's last bump commit, without the marker, and the release workflow above skips it as one of the bot's own pushes.
+
 **One ticket per bump.** [helm-update-chart](helm-update-chart.md) posts the Severino mention for every bump it opens when it receives `SLACK_BOT_SEVERINO`. With auto-merge in place that mention comes from chart-bump-automerge and this workflow, and only for bumps that need a human. In the same change that adds the auto-merge callers, the repository's helm-update-chart caller must withhold `SLACK_BOT_SEVERINO` for mainline updates, or every bump is ticketed twice. A legacy patch targets a maintenance line, which auto-merge does not watch, so it keeps the mention. `LerianStudio/helm` does it in its `app-sync.yml`:
 
 ```yaml
@@ -91,7 +97,7 @@ A private repository whose `base_branch` ruleset requires status checks needs, b
 | `ignored_checks` | string | no | `["Classify chart bump","Notify Severino","Validate mode","Merge routine bump"]` | JSON list of check names left out entirely; an entry also matches `<caller job> / <entry>` |
 | `non_blocking_pending` | string | no | `[]` | JSON list of check names that may still be pending at merge time; a failure still blocks |
 | `stale_minutes` | number | no | `90` | Minutes after its last push a bot bump is ticketed by the sweep |
-| `merge_method` | string | no | `merge` | `merge`, `squash` or `rebase` |
+| `merge_method` | string | no | `merge` | `merge` or `squash`; `rebase` is refused: it writes no commit body, so the marker never lands (see **Merge marker** above) |
 | `merge_marker` | string | no | `Auto-merged-by: chart-bump-automerge` | Merge commit body, matched by the caller's release workflow |
 | `review_label` | string | no | `needs-human-review` | Veto label: a pull request carrying it is never merged |
 | `ticket_label` | string | no | `severino-ticket-sent` | Marks a pull request whose ticket was sent; the sweep skips it |
