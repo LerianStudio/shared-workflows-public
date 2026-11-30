@@ -191,6 +191,11 @@ class HeadPin(unittest.TestCase):
         self.assertEqual(verdict, "pending")
         self.assertEqual(detail, f"Not yet. Check runs not completed at {SHA}: Install + upgrade (kind)")
 
+    def test_failure_wins_over_an_unfinished_run(self):
+        failed = GREEN + [{"name": "Lint", "bucket": "fail"}]
+        verdict, detail = self.run_script(failed, unfinished=("Install + upgrade (kind)",), HEAD_SHA=SHA)
+        self.assertEqual((verdict, detail), ("failed", "Checks failed: Lint"))
+
     def test_unfinished_ignored_and_non_blocking_runs_do_not_hold(self):
         unfinished = ("automerge / Merge routine bump", "Merge routine bump", "Validate PR title")
         self.assertEqual(self.run_script(GREEN, unfinished=unfinished, HEAD_SHA=SHA)[0], "green")

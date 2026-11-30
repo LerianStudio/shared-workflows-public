@@ -106,10 +106,11 @@ whichever app or workflow reported it.
 python3 src/validate/chart-bump-checks/test.py -v
 ```
 
-37 cases against a stubbed `gh` and real `jq`: the 11 verdict cases of the original `helm` suite and
-2 for the `" / <entry>"` form of an ignored name, run against `checks.sh`; 10 for the `head-sha` pin
+38 cases against a stubbed `gh` and real `jq`: the 11 verdict cases of the original `helm` suite and
+2 for the `" / <entry>"` form of an ignored name, run against `checks.sh`; 11 for the `head-sha` pin
 (a head that moved before or during the read, an unreadable head, an unpinned read, a queued re-run
-of a passed check, unfinished ignored or non-blocking runs, unreadable check runs); and 14 that run
+of a passed check, a failure beside an unfinished run, unfinished ignored or non-blocking runs,
+unreadable check runs); and 14 that run
 the shipped `action.yml` step and read `GITHUB_OUTPUT` (each verdict with its detail, the unreadable
 read, the defaults, the pinned and moved head, every refused input, and a script that crashes or
 ends without a verdict).

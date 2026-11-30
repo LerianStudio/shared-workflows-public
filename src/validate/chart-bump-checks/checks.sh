@@ -58,12 +58,8 @@ if [ -n "${HEAD_SHA:-}" ]; then
         | (any($ignored[]; . as $i | $n == $i or ($n | endswith(" / " + $i))) or ($nb | index($n)))
         | not))
     | unique | join(",")' <<<"$unfinished")
-  if [ -n "$queued" ]; then
-    echo "Not yet. Check runs not completed at ${HEAD_SHA}: ${queued}" >&2
-    echo pending
-    exit 0
-  fi
 fi
+queued=${queued:-}
 
 checks=$(jq -c --argjson ignored "$IGNORED_CHECKS" \
   'map(select(.name as $n | any($ignored[]; . as $i | $n == $i or ($n | endswith(" / " + $i))) | not))' <<<"$checks")
@@ -71,6 +67,12 @@ failed=$(jq -r 'map(select(.bucket == "fail" or .bucket == "cancel")) | .[].name
 if [ -n "$failed" ]; then
   echo "Checks failed: $(paste -sd ',' - <<<"$failed")" >&2
   echo failed
+  exit 0
+fi
+# After the failure rule, so a failed check still wins over a run that is not done yet.
+if [ -n "$queued" ]; then
+  echo "Not yet. Check runs not completed at ${HEAD_SHA}: ${queued}" >&2
+  echo pending
   exit 0
 fi
 missing=""
