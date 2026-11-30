@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.14.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.14.0)
+
+🔄 Behavior changes:
+- The `chart-bump-merge` sweep now closes bot chart bumps that the base branch has already moved past, meaning every proposed version is at or below the base, instead of ticketing them. No action is needed, but obsolete bumps will no longer produce tickets. (#71, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.13.0...v1.14.0)
+
+---
+
 ## [1.13.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.13.0)
 
 ✨ Features:
