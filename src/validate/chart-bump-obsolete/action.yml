@@ -1,0 +1,53 @@
+name: Chart Bump Obsolete
+description: "Decides whether an open bot chart-update pull request was made obsolete by a later change on its base branch: every version it proposes is already at or behind the branch's current tip."
+
+inputs:
+  github-token:
+    description: GitHub token with pull-requests read and contents read permission
+    required: true
+  pr-number:
+    description: Pull request to judge
+    required: true
+  base-branch:
+    description: Branch whose current tip the bump is compared with
+    required: false
+    default: "main"
+  charts-path:
+    description: "Directory holding <chart>/Chart.yaml and <chart>/values.yaml (`.` for the repository root)"
+    required: false
+    default: "charts"
+
+outputs:
+  obsolete:
+    description: "Whether every version the pull request proposes is already at or behind the base tip (true/false). Any doubt or read error is false"
+    value: ${{ steps.judge.outputs.obsolete }}
+  reason:
+    description: One-line reason for the verdict
+    value: ${{ steps.judge.outputs.reason }}
+  chart:
+    description: Name of the chart the pull request bumps; empty when it could not be determined
+    value: ${{ steps.judge.outputs.chart }}
+  head-sha:
+    description: Pull request head commit the verdict is about; empty when the pull request could not be read
+    value: ${{ steps.judge.outputs.head-sha }}
+  versions:
+    description: 'JSON list of {"path","proposed","base"} for an obsolete bump (`[]` otherwise): each proposed version and the one on the base tip'
+    value: ${{ steps.judge.outputs.versions }}
+
+runs:
+  using: composite
+  steps:
+    # Fails closed: a read error or an unexpected shape is a verdict (obsolete=false), so the
+    # pull request stays open. Only an invalid pr-number fails the step. The repository is the
+    # runner's own GITHUB_REPOSITORY (github.repository).
+    - name: Judge
+      id: judge
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ inputs.pr-number }}
+        BASE_BRANCH: ${{ inputs.base-branch }}
+        CHARTS_PATH: ${{ inputs.charts-path }}
+      run: |
+        set -euo pipefail
+        python3 "${GITHUB_ACTION_PATH}/obsolete.py"

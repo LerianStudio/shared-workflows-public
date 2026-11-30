@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.13.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.13.0)
+
+✨ Features:
+- New reusable workflows `chart-bump-automerge` and `chart-bump-merge`, with the composites `chart-bump-classify`, `chart-bump-checks` and `severino-ticket`, classify Helm chart bumps made by the push bot. Routine bumps are merged automatically once CI is green, and the rest are sent to a human through a Severino ticket. (#68, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.12.5...v1.13.0)
+
+---
+
 ## [1.12.5](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.12.5)
 
 🛠️ Fixes:
