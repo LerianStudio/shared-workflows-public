@@ -6,7 +6,8 @@ reach a human is pinned here, next to the shapes a push bot really produces. The
 Classify cases are the ones LerianStudio/helm pins for its own copy of the rule, run with
 that repository's settings (base main, charts/, committer lerian-studio); StrictYaml covers the
 documents PyYAML and Helm may read differently; the Settings,
-HeadPin and Main cases cover the parameters this composite adds.
+HeadPin and Main cases cover the parameters this composite adds; Docs covers the docs rule
+(the shape of helm#3363 and helm#3366, the push bot's upgrade guides).
 
     python3 src/validate/chart-bump-classify/test.py -v
 """
@@ -439,15 +440,109 @@ class HeadPin(Verdicts):
                 cbc.load_settings({"CI_COMMITTER": COMMITTER, "HEAD_SHA": bad})
 
 
+DOC = "charts/midaz/docs/UPGRADE-5.1.md"
+DOC_REF = "release/upgrade-doc-midaz-v5.1.0"
+DOC_TITLE = "docs: add Helm upgrade guide for midaz v5.1.0"
+
+
+class Docs(Verdicts):
+    """The docs rule: a bot pull request whose head branch starts with the docs prefix may only
+    add or edit Markdown under one chart's docs directory."""
+
+    def run_case(self, pr=None, files=None, commits=None, settings=HELM):
+        pr = {"base": "main", "head_ref": DOC_REF, "title": DOC_TITLE, "body": "generated", **(pr or {})}
+        files = files if files is not None else [{"filename": DOC, "status": "added"}]
+        return cbc.classify(pr, files, commits if commits is not None else [commit()], {}, settings)
+
+    def test_upgrade_guide_is_routine(self):
+        result = self.run_case()
+        self.assertRoutine(result)
+        self.assertEqual(result[2], "midaz")
+        self.assertEqual(cbc.kind_of({"head_ref": DOC_REF}, HELM), "docs")
+
+    def test_modified_docs_and_scoped_title_are_routine(self):
+        files = [{"filename": DOC, "status": "modified"}, {"filename": "charts/midaz/docs/README.md", "status": "added"}]
+        self.assertRoutine(self.run_case(pr={"title": "docs(midaz): refresh"}, files=files))
+
+    def test_chart_branch_keeps_the_chart_rule(self):
+        self.assertEqual(cbc.kind_of({"head_ref": "update/midaz/x"}, HELM), "chart")
+        self.assertEqual(cbc.kind_of({}, HELM), "chart")
+        self.assertManual(self.run_case(pr={"head_ref": "update/midaz/x"}), "not a fix( bump")
+
+    def test_title_not_docs_is_manual(self):
+        for title in ("fix(midaz): x", "Docs: x", "documentation: x", "feat: docs"):
+            with self.subTest(title=title):
+                self.assertManual(self.run_case(pr={"title": title}), "is not a docs: pull request")
+
+    def test_other_base_is_manual(self):
+        self.assertManual(self.run_case(pr={"base": "develop"}), "base branch is develop, not main")
+
+    def test_foreign_or_unsigned_commit_is_manual(self):
+        self.assertManual(self.run_case(commits=[commit(author="someone")]), "not lerian-studio")
+        self.assertManual(self.run_case(commits=[commit(verified=False)]), "no verified signature")
+        self.assertManual(self.run_case(commits=[]), "no commits")
+
+    def test_non_markdown_or_outside_docs_is_manual(self):
+        for path in ("charts/midaz/values.yaml", "charts/midaz/README.md", "charts/midaz/docs/x.txt",
+                     "charts/midaz/docs/sub/x.md", "docs/UPGRADE-5.1.md", "other/midaz/docs/x.md",
+                     ".github/workflows/x.md"):
+            with self.subTest(path=path):
+                self.assertManual(self.run_case(files=[{"filename": path, "status": "added"}]), "outside")
+
+    def test_docs_beside_a_chart_change_is_manual(self):
+        files = [{"filename": DOC, "status": "added"}, {"filename": "charts/midaz/values.yaml", "status": "modified"}]
+        self.assertManual(self.run_case(files=files), "charts/midaz/values.yaml is outside")
+
+    def test_removed_or_renamed_doc_is_manual(self):
+        for status in ("removed", "renamed", "copied", "changed"):
+            with self.subTest(status=status):
+                self.assertManual(self.run_case(files=[{"filename": DOC, "status": status}]), "not added or modified")
+
+    def test_docs_of_two_charts_is_manual(self):
+        files = [{"filename": DOC, "status": "added"}, {"filename": "charts/tracer/docs/UPGRADE-1.md", "status": "added"}]
+        self.assertManual(self.run_case(files=files), "several charts")
+
+    def test_no_files_is_manual(self):
+        self.assertManual(self.run_case(files=[]), "no files")
+
+    def test_head_pin_and_commit_list_apply(self):
+        pinned = cbc.load_settings({"CI_COMMITTER": COMMITTER, "HEAD_SHA": SHA})
+        self.assertManual(self.run_case(pr={"head": OTHER_SHA}, commits=[commit(sha=SHA)], settings=pinned), "pull request head")
+        self.assertRoutine(self.run_case(pr={"head": SHA}, commits=[commit(sha=SHA)], settings=pinned))
+        self.assertManual(self.run_case(pr={"head": SHA, "commit_count": 2}, commits=[commit(sha=SHA)]), "1 of 2 commits")
+
+    def test_settings_prefix_dir_and_charts_path(self):
+        s = cbc.load_settings({"CI_COMMITTER": COMMITTER, "DOCS_BRANCH_PREFIX": "docs/", "DOCS_DIR": "/guides/",
+                               "CHARTS_PATH": "deploy/charts"})
+        self.assertEqual(cbc.kind_of({"head_ref": DOC_REF}, s), "chart")
+        self.assertRoutine(self.run_case(pr={"head_ref": "docs/x"}, files=[{"filename": "deploy/charts/a/guides/U.md", "status": "added"}], settings=s))
+        self.assertManual(self.run_case(pr={"head_ref": "docs/x"}, settings=s), "outside")
+        root = cbc.load_settings({"CI_COMMITTER": COMMITTER, "DOCS_DIR": "."})
+        self.assertRoutine(self.run_case(files=[{"filename": "charts/midaz/UPGRADE.md", "status": "added"}], settings=root))
+        self.assertManual(self.run_case(settings=root), "outside")
+        dotted = cbc.load_settings({"CI_COMMITTER": COMMITTER, "DOCS_DIR": "d.cs"})
+        self.assertManual(self.run_case(files=[{"filename": "charts/midaz/docs/U.md", "status": "added"}], settings=dotted), "outside")
+        with self.assertRaises(cbc.ConfigError):
+            cbc.load_settings({"CI_COMMITTER": COMMITTER, "DOCS_DIR": "../x"})
+
+    def test_empty_prefix_turns_the_docs_rule_off(self):
+        for raw in ("", "  "):
+            off = cbc.load_settings({"CI_COMMITTER": COMMITTER, "DOCS_BRANCH_PREFIX": raw})
+            self.assertEqual(cbc.kind_of({"head_ref": DOC_REF}, off), "chart", raw)
+            self.assertEqual(cbc.kind_of({"head_ref": "anything"}, off), "chart", raw)
+        self.assertEqual(HELM.docs_branch_prefix, "release/upgrade-doc-")
+
+
 class Main(unittest.TestCase):
     """main() against a fake `gh api`: the outputs the composite exposes."""
 
-    def fake_gh(self, title=TITLE, prefix="charts", head="abcdef1234", last_commit=None, extra_commits=0, count=None):
+    def fake_gh(self, title=TITLE, prefix="charts", head="abcdef1234", last_commit=None, extra_commits=0, count=None,
+                head_ref="update/product-console/3.5.0", files=None):
         last_commit = head if last_commit is None else last_commit
         chart, values = f"{prefix}/product-console/Chart.yaml", f"{prefix}/product-console/values.yaml"
-        pr = {"base": {"ref": "main", "sha": "b"}, "head": {"sha": head}, "title": title, "body": BODY,
+        pr = {"base": {"ref": "main", "sha": "b"}, "head": {"sha": head, "ref": head_ref}, "title": title, "body": BODY,
               "commits": (1 + extra_commits) if count is None else count}
-        files = [[{"filename": chart, "status": "modified"}, {"filename": values, "status": "modified"}]]
+        files = [files if files is not None else [{"filename": chart, "status": "modified"}, {"filename": values, "status": "modified"}]]
         bot = lambda sha: {"sha": sha, "author": {"login": COMMITTER}, "committer": {"login": COMMITTER},
                            "commit": {"verification": {"verified": True}}}
         commits = [[bot(f"{i:040x}") for i in range(extra_commits)] + [bot(last_commit)]]
@@ -482,7 +577,7 @@ class Main(unittest.TestCase):
     def test_routine_writes_empty_reason(self):
         code, outputs, _ = self.run_main({"CI_COMMITTER": COMMITTER}, self.fake_gh())
         self.assertEqual(code, 0)
-        self.assertEqual(outputs, {"routine": "true", "reason": "", "chart": "product-console"})
+        self.assertEqual(outputs, {"routine": "true", "reason": "", "chart": "product-console", "kind": "chart"})
 
     def test_manual_writes_reason(self):
         code, outputs, _ = self.run_main({"CI_COMMITTER": COMMITTER}, self.fake_gh(title="feat(product-console): x"))
@@ -526,6 +621,25 @@ class Main(unittest.TestCase):
         code, outputs, _ = self.run_main({"CI_COMMITTER": COMMITTER}, self.fake_gh(head=SHA, last_commit=OTHER_SHA))
         self.assertEqual(outputs["routine"], "false")
         self.assertIn("not the pull request head", outputs["reason"])
+
+    def test_docs_pull_request_writes_docs_kind_and_reads_no_contents(self):
+        doc = [{"filename": DOC, "status": "added"}]
+        gh = self.fake_gh(title=DOC_TITLE, head_ref=DOC_REF, files=doc)
+        read = []
+
+        def no_contents(path, raw=False, paginate=False):
+            self.assertNotIn("/contents/", path)
+            read.append(path)
+            return gh(path, raw, paginate)
+        code, outputs, _ = self.run_main({"CI_COMMITTER": COMMITTER}, no_contents)
+        self.assertEqual(code, 0)
+        self.assertEqual(outputs, {"routine": "true", "reason": "", "chart": "midaz", "kind": "docs"})
+        self.assertEqual(len(read), 3)
+
+    def test_docs_pull_request_off_rule_writes_reason(self):
+        code, outputs, _ = self.run_main({"CI_COMMITTER": COMMITTER}, self.fake_gh(title=DOC_TITLE, head_ref=DOC_REF))
+        self.assertEqual((code, outputs["routine"], outputs["kind"]), (0, "false", "docs"))
+        self.assertIn("outside the charts' docs Markdown", outputs["reason"])
 
     def test_bad_pr_number_fails(self):
         code, outputs, err = self.run_main({"CI_COMMITTER": COMMITTER, "PR_NUMBER": "7/../../x"}, self.fake_gh())
