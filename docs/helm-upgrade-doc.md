@@ -186,8 +186,10 @@ All YAML snippets use ` ```yaml ` code blocks, all commands use ` ```bash ` code
 - Tag format must be `<chart-name>-v<semver>` (e.g. `midaz-v6.5.0`, `plugin-access-manager-v1.2.0`)
 - Charts named `plugin-access-manager` or `otel-collector-lerian` use their own name as the OCI package name; all others append `-helm` (e.g. `midaz-helm`)
 - The PR branch is named `release/upgrade-doc-<chart>-v<version>` and is deleted after merge
+- These pull requests can merge without a human review once their checks are green: [chart-bump-automerge](chart-bump-automerge.md) and [chart-bump-merge](chart-bump-merge.md) with `docs_automerge_enabled: true` (see [Docs pull requests](chart-bump-merge.md#docs-pull-requests)). The branch prefix above is their default `docs_branch_prefix`
 
 ## Related
 
 - [release-notes](release-notes.md) — AI-generated release notes and CHANGELOG.md after release
 - [helm-upgrade-doc composite](../src/docs/helm-upgrade-doc/README.md) — Composite action reference
+- [chart-bump-merge](chart-bump-merge.md) — Auto-merge of the bot's chart bumps and, optionally, of these docs pull requests

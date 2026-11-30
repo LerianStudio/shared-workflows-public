@@ -31,6 +31,13 @@ name: Chart Bump Merge
 # commit it was opened from and cannot see that. Any doubt keeps the bump open. The branch is not
 # deleted: the caller's token has contents: read.
 #
+# Bot docs pull requests (head branch starting with docs_branch_prefix, such as the upgrade guides
+# helm-upgrade-doc.yml opens) take the same path when docs_automerge_enabled is true: classified
+# by chart-bump-classify's docs rule, checked against docs_required_checks and
+# docs_non_blocking_pending (the chart CI does not run on them), merged the same way with the
+# same marker, and ticketed the same way. The sweep tickets stale ones too; it never closes them
+# as obsolete. automerge_enabled keeps governing chart bumps alone.
+#
 # The merge uses the push bot app's token (APP_ID / APP_PRIVATE_KEY): the app must be an
 # always-bypass actor on the base branch ruleset, and --admin is what makes gh use that bypass.
 # The bypass skips the review requirement; CI is enforced by the checks read here, repeated right
@@ -54,7 +61,12 @@ on:
         type: string
         default: ''
       automerge_enabled:
-        description: Kill switch; mode=merge does nothing unless true
+        description: Kill switch for chart bumps; mode=merge merges no chart bump unless true
+        required: false
+        type: boolean
+        default: false
+      docs_automerge_enabled:
+        description: Kill switch for bot docs pull requests (head branch starting with docs_branch_prefix); mode=merge merges none unless true, and the sweep tickets stale ones only when true
         required: false
         type: boolean
         default: false
@@ -67,6 +79,16 @@ on:
         required: false
         type: string
         default: 'update/'
+      docs_branch_prefix:
+        description: Head branch prefix of the bot's docs pull requests; empty turns the docs path off
+        required: false
+        type: string
+        default: 'release/upgrade-doc-'
+      docs_dir:
+        description: Directory under <charts_path>/<chart>/ a docs pull request may add or edit Markdown in
+        required: false
+        type: string
+        default: 'docs'
       base_branch:
         description: Branch the chart bumps target
         required: false
@@ -92,6 +114,16 @@ on:
         default: '["Classify chart bump","Notify Severino","Validate mode","Merge routine bump"]'
       non_blocking_pending:
         description: JSON list of check names that may still be pending at merge time; a failure still blocks
+        required: false
+        type: string
+        default: '[]'
+      docs_required_checks:
+        description: "Newline-separated check names that must exist and pass before a docs pull request merges (the chart CI does not run on them). Required when docs_automerge_enabled is true: a docs pull request with this empty is not merged and its run fails"
+        required: false
+        type: string
+        default: ''
+      docs_non_blocking_pending:
+        description: JSON list of check names that may still be pending when a docs pull request merges; a failure still blocks
         required: false
         type: string
         default: '[]'
@@ -176,7 +208,7 @@ jobs:
   merge:
     name: Merge routine bump
     needs: mode
-    if: inputs.mode == 'merge' && inputs.automerge_enabled
+    if: inputs.mode == 'merge' && (inputs.automerge_enabled || inputs.docs_automerge_enabled)
     runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
     timeout-minutes: 10
     # Queued, not cancelled: each run reads the live state, so the last one decides.
@@ -197,6 +229,9 @@ jobs:
           MERGE_METHOD: ${{ inputs.merge_method }}
           BOT_LOGIN: ${{ inputs.bot_login }}
           BRANCH_PREFIX: ${{ inputs.branch_prefix }}
+          DOCS_BRANCH_PREFIX: ${{ inputs.docs_branch_prefix }}
+          AUTOMERGE_ENABLED: ${{ inputs.automerge_enabled }}
+          DOCS_AUTOMERGE_ENABLED: ${{ inputs.docs_automerge_enabled }}
           BASE_BRANCH: ${{ inputs.base_branch }}
           DRY_RUN: ${{ inputs.dry_run }}
           HAS_APP_ID: ${{ secrets.APP_ID != '' }}
@@ -228,10 +263,15 @@ jobs:
             echo "  head_sha      : ${HEAD_SHA}"
             echo "  base_branch   : ${BASE_BRANCH}"
             echo "  bot_login     : ${BOT_LOGIN}"
-            echo "  branch_prefix : ${BRANCH_PREFIX}"
+            echo "  branch_prefix : ${BRANCH_PREFIX} (automerge_enabled: ${AUTOMERGE_ENABLED})"
+            echo "  docs prefix   : ${DOCS_BRANCH_PREFIX:-<off>} (docs_automerge_enabled: ${DOCS_AUTOMERGE_ENABLED})"
             echo "  merge_method  : ${MERGE_METHOD}"
           fi
 
+      # Picks the pull request and its kind: docs when its head branch starts with
+      # docs_branch_prefix (the classifier decides the same way), chart otherwise. A kind whose
+      # switch is off is not picked, so automerge_enabled alone never merges a docs pull request
+      # and docs_automerge_enabled alone never merges a chart bump.
       - name: Find the pull request
         id: pr
         env:
@@ -240,18 +280,56 @@ jobs:
           HEAD_SHA: ${{ inputs.head_sha }}
           BOT_LOGIN: ${{ inputs.bot_login }}
           BRANCH_PREFIX: ${{ inputs.branch_prefix }}
+          DOCS_BRANCH_PREFIX: ${{ inputs.docs_branch_prefix }}
+          AUTOMERGE_ENABLED: ${{ inputs.automerge_enabled }}
+          DOCS_AUTOMERGE_ENABLED: ${{ inputs.docs_automerge_enabled }}
           BASE_BRANCH: ${{ inputs.base_branch }}
+          REQUIRED_CHECKS: ${{ inputs.required_checks }}
+          NON_BLOCKING_PENDING: ${{ inputs.non_blocking_pending }}
+          DOCS_REQUIRED_CHECKS: ${{ inputs.docs_required_checks }}
+          DOCS_NON_BLOCKING_PENDING: ${{ inputs.docs_non_blocking_pending }}
         run: |
           set -euo pipefail
-          number=$(gh api "repos/${REPO}/commits/${HEAD_SHA}/pulls" | jq -r \
-            --arg sha "$HEAD_SHA" --arg bot "$BOT_LOGIN" --arg prefix "$BRANCH_PREFIX" --arg base "$BASE_BRANCH" \
+          found=$(gh api "repos/${REPO}/commits/${HEAD_SHA}/pulls" | jq -r \
+            --arg sha "$HEAD_SHA" --arg bot "$BOT_LOGIN" --arg base "$BASE_BRANCH" \
+            --arg prefix "$BRANCH_PREFIX" --arg dprefix "$DOCS_BRANCH_PREFIX" \
+            --argjson chart_on "$AUTOMERGE_ENABLED" --argjson docs_on "$DOCS_AUTOMERGE_ENABLED" \
             '[.[] | select(.state == "open" and .base.ref == $base and .head.sha == $sha
-                           and .user.login == $bot and (.head.ref | startswith($prefix))
-                           and .head.repo.full_name == .base.repo.full_name)] | first | .number // empty')
-          if [ -z "$number" ]; then
-            echo "No open bot pull request at ${HEAD_SHA}; nothing to do"
+                           and .user.login == $bot and .head.repo.full_name == .base.repo.full_name)
+                  | .kind = (if ($dprefix | length) > 0 and (.head.ref | startswith($dprefix)) then "docs"
+                             elif (.head.ref | startswith($prefix)) then "chart" else null end)
+                  | select((.kind == "chart" and $chart_on) or (.kind == "docs" and $docs_on))]
+             | first | if . == null then empty else "\(.number) \(.kind)" end')
+          number=${found% *}
+          kind=${found#* }
+          if [ -z "$found" ]; then
+            number="" kind=""
+            echo "No open bot pull request at ${HEAD_SHA} whose kind has auto-merge on; nothing to do"
           fi
-          echo "number=${number}" >> "$GITHUB_OUTPUT"
+          required=$REQUIRED_CHECKS
+          non_blocking=$NON_BLOCKING_PENDING
+          if [ "$kind" = "docs" ]; then
+            required=$DOCS_REQUIRED_CHECKS
+            non_blocking=$DOCS_NON_BLOCKING_PENDING
+            # The chart CI never runs on a docs pull request, so falling back to required_checks
+            # would wait forever; an empty list would let queued checks pass. Neither: fail loud.
+            if [ -z "$(tr -d '[:space:]' <<<"$required")" ]; then
+              echo "::error::#${number} is a docs pull request and docs_required_checks is empty; name the checks that must pass before a docs pull request merges"
+              exit 1
+            fi
+            echo "#${number} is a bot docs pull request"
+          fi
+          delim="EOF_$(openssl rand -hex 16)"
+          {
+            echo "number=${number}"
+            echo "kind=${kind}"
+            echo "non_blocking<<${delim}"
+            printf '%s\n' "$non_blocking"
+            echo "${delim}"
+            echo "required<<${delim}"
+            printf '%s\n' "$required"
+            echo "${delim}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Classify
         id: classify
@@ -264,24 +342,27 @@ jobs:
           charts-path: ${{ inputs.charts_path }}
           ci-committer: ${{ inputs.ci_committer }}
           head-sha: ${{ inputs.head_sha }}
+          docs-branch-prefix: ${{ inputs.docs_branch_prefix }}
+          docs-dir: ${{ inputs.docs_dir }}
 
       # Not routine: chart-bump-automerge.yml already sent the ticket, or the head is no longer
-      # head_sha and the run of the newer commit decides.
+      # head_sha and the run of the newer commit decides. The classifier's kind must be the one
+      # the pull request was picked for, or nothing goes on.
       - name: Let the triggering completion settle
-        if: steps.classify.outputs.routine == 'true'
+        if: steps.classify.outputs.routine == 'true' && steps.classify.outputs.kind == steps.pr.outputs.kind
         # The completion that triggered this run can take a moment to show in the checks API.
         run: sleep 10
 
       - name: Evaluate checks
         id: checks
-        if: steps.classify.outputs.routine == 'true'
+        if: steps.classify.outputs.routine == 'true' && steps.classify.outputs.kind == steps.pr.outputs.kind
         uses: LerianStudio/shared-workflows-public/src/validate/chart-bump-checks@v1
         with:
           github-token: ${{ github.token }}
           pr-number: ${{ steps.pr.outputs.number }}
-          required-checks: ${{ inputs.required_checks }}
+          required-checks: ${{ steps.pr.outputs.required }}
           ignored-checks: ${{ inputs.ignored_checks }}
-          non-blocking-pending: ${{ inputs.non_blocking_pending }}
+          non-blocking-pending: ${{ steps.pr.outputs.non_blocking }}
           head-sha: ${{ inputs.head_sha }}
 
       - name: Send Severino review ticket
@@ -290,7 +371,7 @@ jobs:
         with:
           github-token: ${{ github.token }}
           pr-number: ${{ steps.pr.outputs.number }}
-          reason: "CI failed on a routine bump: ${{ steps.checks.outputs.detail }}"
+          reason: "${{ steps.pr.outputs.kind == 'docs' && 'checks failed on a bot docs pull request' || 'CI failed on a routine bump' }}: ${{ steps.checks.outputs.detail }}"
           chart: ${{ steps.classify.outputs.chart }}
           slack-bot-token: ${{ secrets.SLACK_BOT_TOKEN_HELM }}
           bot-mention: ${{ secrets.SLACK_BOT_SEVERINO }}
@@ -340,7 +421,7 @@ jobs:
         with:
           github-token: ${{ github.token }}
           pr-number: ${{ steps.pr.outputs.number }}
-          reason: "routine bump, but the pull request is not mergeable (conflict with ${{ inputs.base_branch }}?)"
+          reason: "${{ steps.pr.outputs.kind == 'docs' && 'routine docs pull request' || 'routine bump' }}, but the pull request is not mergeable (conflict with ${{ inputs.base_branch }}?)"
           chart: ${{ steps.classify.outputs.chart }}
           slack-bot-token: ${{ secrets.SLACK_BOT_TOKEN_HELM }}
           bot-mention: ${{ secrets.SLACK_BOT_SEVERINO }}
@@ -372,9 +453,9 @@ jobs:
         with:
           github-token: ${{ github.token }}
           pr-number: ${{ steps.pr.outputs.number }}
-          required-checks: ${{ inputs.required_checks }}
+          required-checks: ${{ steps.pr.outputs.required }}
           ignored-checks: ${{ inputs.ignored_checks }}
-          non-blocking-pending: ${{ inputs.non_blocking_pending }}
+          non-blocking-pending: ${{ steps.pr.outputs.non_blocking }}
           head-sha: ${{ inputs.head_sha }}
 
       # And classify once more at head_sha, right before the merge: the first classification ran
@@ -390,6 +471,8 @@ jobs:
           charts-path: ${{ inputs.charts_path }}
           ci-committer: ${{ inputs.ci_committer }}
           head-sha: ${{ inputs.head_sha }}
+          docs-branch-prefix: ${{ inputs.docs_branch_prefix }}
+          docs-dir: ${{ inputs.docs_dir }}
 
       - name: Merge
         if: steps.ready.outputs.merge == 'true'
@@ -402,6 +485,8 @@ jobs:
           VERDICT: ${{ steps.checks-final.outputs.verdict }}
           ROUTINE: ${{ steps.classify-final.outputs.routine }}
           ROUTINE_REASON: ${{ steps.classify-final.outputs.reason }}
+          KIND: ${{ steps.pr.outputs.kind }}
+          FINAL_KIND: ${{ steps.classify-final.outputs.kind }}
           REVIEW_LABEL: ${{ inputs.review_label }}
           BASE_BRANCH: ${{ inputs.base_branch }}
           MERGE_METHOD: ${{ inputs.merge_method }}
@@ -416,6 +501,10 @@ jobs:
           fi
           if [ "$ROUTINE" != "true" ]; then
             echo "Not routine at ${HEAD_SHA} on the last classification (${ROUTINE_REASON:-no verdict}); not merging"
+            exit 0
+          fi
+          if [ "$FINAL_KIND" != "$KIND" ]; then
+            echo "Classified as ${FINAL_KIND:-nothing}, picked as ${KIND}; not merging"
             exit 0
           fi
           # The last read before the merge: the sweep or a human may have sent it to review, and a
@@ -443,8 +532,13 @@ jobs:
           # --body is the merge commit's body, or the squash commit's (replacing the squashed messages).
           gh pr merge "$PR_NUMBER" --repo "$REPO" "--${MERGE_METHOD}" --admin --match-head-commit "$HEAD_SHA" --body "$MERGE_MARKER"
           # Audit trail in the bot's name, in place of the approving review it cannot leave.
+          if [ "$KIND" = "docs" ]; then
+            audit="Auto-merged: bot docs pull request (only Markdown under one chart's docs directory, every commit the bot's) with its checks green."
+          else
+            audit="Auto-merged: routine chart bump (only versions raised within the same major, no new env vars) with CI green."
+          fi
           gh pr comment "$PR_NUMBER" --repo "$REPO" \
-            --body "Auto-merged: routine chart bump (only versions raised within the same major, no new env vars) with CI green. See chart-bump-merge.yml run ${RUN_URL}." \
+            --body "${audit} See chart-bump-merge.yml run ${RUN_URL}." \
             || echo "::warning::Merged, but the audit comment could not be posted"
 
       # The merge was attempted and refused: in doubt, a human looks.
@@ -454,7 +548,7 @@ jobs:
         with:
           github-token: ${{ github.token }}
           pr-number: ${{ steps.pr.outputs.number }}
-          reason: routine bump with green CI, but the auto-merge step failed (see the chart-bump-merge.yml run)
+          reason: "${{ steps.pr.outputs.kind == 'docs' && 'routine docs pull request with green checks' || 'routine bump with green CI' }}, but the auto-merge step failed (see the chart-bump-merge.yml run)"
           chart: ${{ steps.classify.outputs.chart }}
           slack-bot-token: ${{ secrets.SLACK_BOT_TOKEN_HELM }}
           bot-mention: ${{ secrets.SLACK_BOT_SEVERINO }}
@@ -644,6 +738,8 @@ jobs:
           REPO: ${{ github.repository }}
           BOT_LOGIN: ${{ inputs.bot_login }}
           BRANCH_PREFIX: ${{ inputs.branch_prefix }}
+          DOCS_BRANCH_PREFIX: ${{ inputs.docs_branch_prefix }}
+          DOCS_AUTOMERGE_ENABLED: ${{ inputs.docs_automerge_enabled }}
           BASE_BRANCH: ${{ inputs.base_branch }}
           TICKET_LABEL: ${{ inputs.ticket_label }}
           STALE_MINUTES: ${{ inputs.stale_minutes }}
@@ -674,10 +770,16 @@ jobs:
             fi
           fi
           cutoff=$(date -u -d "-${STALE_MINUTES} minutes" +%Y-%m-%dT%H:%M:%SZ)
+          # Bot docs pull requests are listed too while docs_automerge_enabled is on: they are
+          # never obsolete, but one left open (a check that never reported, a missed event) must
+          # still reach a human.
           candidates=$(gh api --paginate "repos/${REPO}/pulls?state=open&base=${BASE_BRANCH}&per_page=100" | jq -r \
             --arg bot "$BOT_LOGIN" --arg prefix "$BRANCH_PREFIX" --arg base "$BASE_BRANCH" --arg label "$TICKET_LABEL" \
+            --arg dprefix "$DOCS_BRANCH_PREFIX" --argjson docs_on "$DOCS_AUTOMERGE_ENABLED" \
             --argjson closed "$closed" \
-            '.[] | select(.user.login == $bot and .base.ref == $base and (.head.ref | startswith($prefix)))
+            '.[] | select(.user.login == $bot and .base.ref == $base
+                          and ((.head.ref | startswith($prefix))
+                               or ($docs_on and ($dprefix | length) > 0 and (.head.ref | startswith($dprefix)))))
                  | select(any(.labels[]; .name == $label) | not)
                  | select(.number as $n | any($closed[]; . == $n) | not)
                  | "\(.number) \(.head.sha)"')

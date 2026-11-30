@@ -99,7 +99,7 @@ No checkout is needed: everything is read through the API. The step needs `pytho
 
 ## Usage as reusable workflow
 
-Called by the `chart-bump-merge.yml` reusable workflow in `mode: sweep`, which closes every obsolete bot bump before ticketing the stale ones.
+Called by the `chart-bump-merge.yml` reusable workflow in `mode: sweep`, which closes every obsolete bot bump before ticketing the stale ones. The sweep runs it only on `branch_prefix` pull requests, never on the bot's docs pull requests: they propose no version, and this rule keeps any of them open anyway (a `.md` file is outside `Chart.yaml`/`values.yaml`).
 
 ## Required permissions
 

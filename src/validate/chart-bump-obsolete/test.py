@@ -272,6 +272,16 @@ class KeptOpen(unittest.TestCase):
             files=[{"filename": CHART, "status": "modified"}, {"filename": VALUES, "status": "added"}],
         ), "is added, not modified")
 
+    def test_docs_pull_request_is_kept(self):
+        # A bot docs pull request (an upgrade guide) proposes no version: the sweep lists only
+        # branch_prefix pull requests, and this rule would keep one anyway.
+        self.assertKept(decide(
+            (chart_yaml("1.0.0"), values_yaml("1.0.0")),
+            (chart_yaml("1.0.0"), values_yaml("1.0.0")),
+            (chart_yaml("2.0.0"), values_yaml("2.0.0")),
+            files=[{"filename": "charts/lender/docs/UPGRADE-2.0.md", "status": "added"}],
+        ), "UPGRADE-2.0.md is outside Chart.yaml/values.yaml")
+
     def test_values_change_beyond_tags(self):
         self.assertKept(decide(
             (chart_yaml("1.0.0"), values_yaml("1.0.0", extra="replicaCount: 1\n")),

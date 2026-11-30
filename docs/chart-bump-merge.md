@@ -7,6 +7,8 @@
 
 Reusable workflow that merges a routine bot chart bump once its CI is green (`mode: merge`), or closes the bot bumps the base branch has moved past and tickets the ones left open too long (`mode: sweep`). It is the second half of [chart-bump-automerge](chart-bump-automerge.md), which classifies a bump when it is opened and sends the non-routine ones to Severino.
 
+The bot's docs pull requests (head branch starting with `docs_branch_prefix`) take the same path when `docs_automerge_enabled` is `true`, against their own list of checks. See [Docs pull requests](#docs-pull-requests).
+
 Triggers cannot live in a `workflow_call` workflow, so the caller keeps them, together with the event filter, and passes what this workflow needs as inputs (`mode`, `head_sha`). The workflow never reads the triggering event's payload (`runs-on` reads only the repository's visibility, to keep public repositories on public runners), and nothing from the pull request is checked out or executed: the composites carry their own scripts.
 
 ## Modes
@@ -19,23 +21,23 @@ Nothing waits on CI. The caller runs this mode for a few seconds each time a che
 
 Every read is pinned to `head_sha`. A push after the triggering completion is judged by the run of the newer commit, never merged on this run's verdict.
 
-1. Finds the open pull request at `head_sha` that targets `base_branch`, was opened by `bot_login`, has a head branch starting with `branch_prefix` and comes from the same repository. None found: the run ends, successfully.
-2. Classifies it with [chart-bump-classify](../src/validate/chart-bump-classify/README.md) at `head_sha` (`head-sha` input): the pull request head and its last commit must both be `head_sha`. Not routine: the run ends (chart-bump-automerge already sent the ticket, or the head moved and a newer run decides). A classification error fails the run.
-3. Waits 10 seconds, so the completion that triggered the run shows in the checks API, then reads the checks with [chart-bump-checks](../src/validate/chart-bump-checks/README.md) at `head_sha` (a head other than `head_sha` before or after the read is `pending`):
+1. Finds the open pull request at `head_sha` that targets `base_branch`, was opened by `bot_login` and comes from the same repository, with a head branch starting with `docs_branch_prefix` (kind `docs`, picked only when `docs_automerge_enabled` is `true`) or `branch_prefix` (kind `chart`, picked only when `automerge_enabled` is `true`). The docs prefix is tested first, as the classifier does. None found: the run ends, successfully.
+2. Classifies it with [chart-bump-classify](../src/validate/chart-bump-classify/README.md) at `head_sha` (`head-sha` input): the pull request head and its last commit must both be `head_sha`. Not routine, or classified as another kind than the one it was picked for: the run ends (chart-bump-automerge already sent the ticket, or the head moved and a newer run decides). A classification error fails the run.
+3. Waits 10 seconds, so the completion that triggered the run shows in the checks API, then reads the checks with [chart-bump-checks](../src/validate/chart-bump-checks/README.md) at `head_sha` (a head other than `head_sha` before or after the read is `pending`), against `required_checks` and `non_blocking_pending` for a chart bump, `docs_required_checks` and `docs_non_blocking_pending` for a docs pull request:
    - `pending`: the run ends; a later completion decides.
-   - `failed`: sends the Severino ticket with [severino-ticket](../src/notify/severino-ticket/README.md) (`CI failed on a routine bump: <detail>`).
+   - `failed`: sends the Severino ticket with [severino-ticket](../src/notify/severino-ticket/README.md) (`CI failed on a routine bump: <detail>`, or `checks failed on a bot docs pull request: <detail>`).
    - `green`: goes on.
 4. Re-reads the pull request, up to 6 times 5 seconds while GitHub still computes `mergeable`. It carries `review_label`: left to a human. Its head moved, it was retargeted or closed: a newer run decides. Not mergeable: Severino ticket.
 5. Mints the push bot app token (`APP_ID` / `APP_PRIVATE_KEY`) for this repository only, with only `contents: write` and `pull-requests: write`. Reads the checks again and classifies again, both at `head_sha`, and re-reads the labels; a label read that fails stops the run without merging. Then runs `gh pr merge --<merge_method> --admin --match-head-commit <head_sha>` with `merge_marker` as the commit body, and posts an audit comment in the bot's name, in place of the approving review it cannot leave.
 6. A merge attempt that fails (the last classification or label read included) sends a Severino ticket.
 
-The job runs only when `automerge_enabled` is `true`. Runs for the same `head_sha` queue instead of cancelling each other: each reads the live state, so the last one decides.
+The job runs only when `automerge_enabled` or `docs_automerge_enabled` is `true`, and step 1 only picks a pull request of a kind whose switch is on. Runs for the same `head_sha` queue instead of cancelling each other: each reads the live state, so the last one decides.
 
 ### `sweep`
 
 Safety net for the event-driven merge, in two steps: it closes the obsolete bumps, then tickets the stale ones.
 
-**Close obsolete bumps.** A bump can be left open while the base branch moves past it: a newer bump merged, or a version was set by hand (a bump to `3.1.1` while `base_branch` is already on `4.0.2`, a bump to `1.1.1` while it was set to `1.2.0-beta.1`). [chart-bump-classify](../src/validate/chart-bump-classify/README.md) compares a bump with the commit it was opened from, so it never sees this, and the bump would sit there until a human closed it. The `List chart bumps` job lists every open pull request that targets `base_branch`, was opened by `bot_login`, has a head branch starting with `branch_prefix` and comes from the same repository, with or without `ticket_label`. One `Close obsolete chart bump #<pr>` matrix job per pull request (at most 256 per sweep; the next sweep takes the rest; `fail-fast: false`) judges it with [chart-bump-obsolete](../src/validate/chart-bump-obsolete/README.md) against the **current tip** of `base_branch`:
+**Close obsolete bumps.** A bump can be left open while the base branch moves past it: a newer bump merged, or a version was set by hand (a bump to `3.1.1` while `base_branch` is already on `4.0.2`, a bump to `1.1.1` while it was set to `1.2.0-beta.1`). [chart-bump-classify](../src/validate/chart-bump-classify/README.md) compares a bump with the commit it was opened from, so it never sees this, and the bump would sit there until a human closed it. The `List chart bumps` job lists every open pull request that targets `base_branch`, was opened by `bot_login`, has a head branch starting with `branch_prefix` (never `docs_branch_prefix`: a docs pull request proposes no version, so it is never obsolete) and comes from the same repository, with or without `ticket_label`. One `Close obsolete chart bump #<pr>` matrix job per pull request (at most 256 per sweep; the next sweep takes the rest; `fail-fast: false`) judges it with [chart-bump-obsolete](../src/validate/chart-bump-obsolete/README.md) against the **current tip** of `base_branch`:
 
 - The rule: the bump changes only versions (`appVersion` in `Chart.yaml`, leaves ending in `image.tag` in `values.yaml`, of one chart under `charts_path`), and **every** version it proposes is lower than or equal to the value at the same path on the tip, by SemVer 2.0 precedence. A pre-release is lower than its release, a leading `v` is allowed, and an empty `image.tag` on either side keeps the bump open (not every template reads it as `appVersion`). A close is checked again afterwards: if the branch moved in between, the pull request is reopened and left to the next sweep. The ticket jobs run whatever happened to the close jobs.
 - It fails closed. Any of these keeps the bump open: one proposed version higher than the tip's; a value that is not SemVer on either side; a chart, file or path missing on the tip; a file other than `Chart.yaml` and `values.yaml`, or any change besides the versions; a file PyYAML and Helm may read differently; any read error.
@@ -45,7 +47,23 @@ Safety net for the event-driven merge, in two steps: it closes the obsolete bump
 
 A judgment or close that fails leaves the bump open, and it goes through the stale filter like any other.
 
-**Ticket stale bumps.** An event can be missed: GitHub drops `check_run` for suites tied to Actions, a conflicting pull request runs no CI, an API read fails on the last completion. The `Ticket stale chart bumps` job runs after the close jobs, whatever their result, and lists the bot bumps still open `stale_minutes` after their last push (the head commit's committer date, not the opening date) and without `ticket_label`, and tickets each one in its own matrix job (`fail-fast: false`, so one failed ticket does not stop the others). A bump closed as obsolete in this run (or, in a dry run, one that would have been) is left out, so it is never ticketed. When no bump is stale, the ticket job is skipped. The sweep never merges. Each ticket job shares the per pull request group `chart-bump-ticket-<repository>-<pr>` (`cancel-in-progress: false`) with chart-bump-automerge's `Notify Severino`, so the two never send for the same pull request at once: the later one waits, then finds the dedupe label.
+**Ticket stale bumps.** An event can be missed: GitHub drops `check_run` for suites tied to Actions, a conflicting pull request runs no CI, an API read fails on the last completion. The `Ticket stale chart bumps` job runs after the close jobs, whatever their result, and lists the bot bumps still open `stale_minutes` after their last push (the head commit's committer date, not the opening date) and without `ticket_label` (with `docs_automerge_enabled` on, the bot's docs pull requests too), and tickets each one in its own matrix job (`fail-fast: false`, so one failed ticket does not stop the others). A bump closed as obsolete in this run (or, in a dry run, one that would have been) is left out, so it is never ticketed. When no bump is stale, the ticket job is skipped. The sweep never merges. Each ticket job shares the per pull request group `chart-bump-ticket-<repository>-<pr>` (`cancel-in-progress: false`) with chart-bump-automerge's `Notify Severino`, so the two never send for the same pull request at once: the later one waits, then finds the dedupe label.
+
+## Docs pull requests
+
+A push bot that also opens docs pull requests (the upgrade guides [helm-upgrade-doc](helm-upgrade-doc.md) pushes to `release/upgrade-doc-<chart>-v<version>`) can have them merged the same way, with `docs_automerge_enabled: true`. Only pull requests opened by `bot_login` are picked, so a docs pull request a human opens keeps its review. The classifier's [docs rule](../src/validate/chart-bump-classify/README.md#docs-pull-requests) accepts only added or modified `<charts_path>/<chart>/<docs_dir>/<name>.md` files of one chart, a `docs:` or `docs(` title, and commits that are all `ci_committer`'s and verified.
+
+**What green means for a docs pull request.** The chart CI usually does not run on these pull requests (helm-upgrade-doc's commit carries `[skip ci]`, and chart workflows commonly ignore docs paths), so `required_checks` can never pass on them. They are evaluated against `docs_required_checks` and `docs_non_blocking_pending` instead, with the same `ignored_checks`:
+
+- `docs_required_checks` lists the checks that must exist and pass. Choose checks that report on every docs pull request and complete through an event this workflow receives: a third-party app's check (a dependency or supply-chain scanner such as `Socket Security: Pull Request Alerts`) does, through `check_run`. It is required when `docs_automerge_enabled` is on: a docs pull request with an empty list fails its `merge` run with an error and is never merged; the sweep tickets it later. The chart list is never used as a fallback.
+- `docs_non_blocking_pending` lists checks that may still be pending at merge time, a failure of which still blocks. Put the `pull_request_target` checks here (a PR title check, a labeler, a second report of the same scanner): no `workflow_run` of theirs reaches this workflow, so the merge cannot wait on them.
+- Every other check on the pull request must have completed successfully, and none may have failed: a failure of any check sends the ticket, as for a chart bump.
+
+**Triggers.** A docs pull request gets no `workflow_run` from the chart CI, so its merge runs come from the `check_run` completions of the third-party checks in `docs_required_checks`. The caller's `check_run` filter must accept the docs prefix next to the chart prefix (see [Caller](#caller)). `workflow_run` is not extended to `pull_request_target` workflows: their runs carry the base branch's commit as `head_sha`, not the pull request's, so they cannot point at the pull request and would only add runs that find nothing. That is also why those checks belong in `docs_non_blocking_pending`.
+
+**Same process otherwise.** The merge uses the same push bot app token, `--admin`, `--match-head-commit`, `merge_method` and `merge_marker`; the checks are read again and the pull request classified again right before the merge; `review_label` vetoes it; a failure, a conflict or a merge error sends the same Severino ticket; and the sweep tickets a docs pull request left open `stale_minutes` after its last push. The audit comment says it was a bot docs pull request.
+
+**Merge marker on docs merges.** A docs merge carries `merge_marker` too, so a release workflow that lets the marker through also runs on it. A release workflow that ignores docs paths (`paths-ignore: ['**/docs/**']`) releases nothing for it; one that does not would see a docs-only push.
 
 ## Requirements on the caller repository
 
@@ -99,15 +117,20 @@ A private repository whose `base_branch` ruleset requires status checks needs, b
 |---|---|---|---|---|
 | `mode` | string | yes | — | Exactly `merge` or `sweep` (close obsolete bot bumps, then ticket stale ones). Anything else fails the `Validate mode` job |
 | `head_sha` | string | for `merge` | `''` | Commit whose check completed; every read and the merge are pinned to it. `mode: merge` fails without a 40-character SHA |
-| `automerge_enabled` | boolean | no | `false` | Kill switch: `mode: merge` does nothing unless `true` |
+| `automerge_enabled` | boolean | no | `false` | Kill switch for chart bumps: `mode: merge` merges none unless `true` |
+| `docs_automerge_enabled` | boolean | no | `false` | Kill switch for the bot's docs pull requests: `mode: merge` merges none unless `true`, and the sweep tickets stale ones only when `true` |
 | `bot_login` | string | yes | — | Login that opens the chart bump pull requests |
 | `branch_prefix` | string | no | `update/` | Head branch prefix of the bot's pull requests |
+| `docs_branch_prefix` | string | no | `release/upgrade-doc-` | Head branch prefix of the bot's docs pull requests. Empty turns the docs path off |
+| `docs_dir` | string | no | `docs` | Directory under `<charts_path>/<chart>/` a docs pull request may add or edit Markdown in |
 | `base_branch` | string | no | `main` | Branch the bumps target; the sweep compares each bump with its current tip |
 | `charts_path` | string | no | `charts` | Directory holding `<chart>/Chart.yaml` and `<chart>/values.yaml` |
 | `ci_committer` | string | yes | — | Login every commit of a routine bump must be authored and committed by |
 | `required_checks` | string | yes | — | Newline-separated check names that must exist and pass. A missing or skipped one is not green |
 | `ignored_checks` | string | no | `["Classify chart bump","Notify Severino","Validate mode","Merge routine bump"]` | JSON list of check names left out entirely; an entry also matches `<caller job> / <entry>` |
 | `non_blocking_pending` | string | no | `[]` | JSON list of check names that may still be pending at merge time; a failure still blocks |
+| `docs_required_checks` | string | when `docs_automerge_enabled` | `''` | Newline-separated check names a docs pull request must pass, in place of `required_checks`. Empty fails the run of a docs pull request |
+| `docs_non_blocking_pending` | string | no | `[]` | JSON list of check names that may still be pending when a docs pull request merges; a failure still blocks |
 | `stale_minutes` | number | no | `90` | Minutes after its last push a bot bump is ticketed by the sweep |
 | `merge_method` | string | no | `merge` | `merge` or `squash`; `rebase` is refused: it writes no commit body, so the marker never lands (see **Merge marker** above) |
 | `merge_marker` | string | no | `Auto-merged-by: chart-bump-automerge` | Merge commit body, matched by the caller's release workflow |
@@ -147,7 +170,7 @@ The merge itself is made with the push bot app token, not `GITHUB_TOKEN`, scoped
 
 Each caller holds the triggers and the event filter. `workflow_run` and `check_run` run from the default branch with the repository's secrets, and the workflow executes nothing from the pull request, so neither carries untrusted code.
 
-`workflow_run` lists the repository's `pull_request` workflows. `check_run` covers the checks of other apps, whose completion no `workflow_run` reports; GitHub Actions' own check runs are filtered out, as `workflow_run` already reports them and this workflow's own completion would otherwise trigger it again. Checks of `pull_request_target` workflows (a PR title check, for example) reach no `workflow_run` here, so they go in `non_blocking_pending`: they may still be pending at merge time, and a failure still blocks.
+`workflow_run` lists the repository's `pull_request` workflows. `check_run` covers the checks of other apps, whose completion no `workflow_run` reports, and is the only trigger a docs pull request gets (see [Docs pull requests](#docs-pull-requests)); GitHub Actions' own check runs are filtered out, as `workflow_run` already reports them and this workflow's own completion would otherwise trigger it again. Checks of `pull_request_target` workflows (a PR title check, for example) reach no `workflow_run` here, so they go in `non_blocking_pending`: they may still be pending at merge time, and a failure still blocks.
 
 The names below are placeholders: `<bot-login>` is the push bot's login (`<app-slug>[bot]`), `<ci-committer>` the login its commits carry, and the workflow and check names are the repository's own.
 
@@ -172,14 +195,17 @@ permissions:
 jobs:
   merge:
     # Filtered here so the many unrelated completions cost no runner.
+    # The docs prefix is accepted on check_run only: no pull_request workflow runs on docs
+    # pull requests, and the reusable workflow picks each kind only when its switch is on.
     if: >-
-      vars.AUTOMERGE_ENABLED == 'true'
+      (vars.AUTOMERGE_ENABLED == 'true' || vars.DOCS_AUTOMERGE_ENABLED == 'true')
       && ((github.event_name == 'workflow_run'
            && github.event.workflow_run.event == 'pull_request'
            && startsWith(github.event.workflow_run.head_branch, 'update/'))
           || (github.event_name == 'check_run'
               && github.event.check_run.app.slug != 'github-actions'
-              && startsWith(github.event.check_run.check_suite.head_branch, 'update/')))
+              && (startsWith(github.event.check_run.check_suite.head_branch, 'update/')
+                  || startsWith(github.event.check_run.check_suite.head_branch, 'release/upgrade-doc-'))))
     permissions:
       contents: read
       checks: read
@@ -190,12 +216,16 @@ jobs:
       mode: merge
       head_sha: ${{ github.event.workflow_run.head_sha || github.event.check_run.head_sha }}
       automerge_enabled: ${{ vars.AUTOMERGE_ENABLED == 'true' }}
+      docs_automerge_enabled: ${{ vars.DOCS_AUTOMERGE_ENABLED == 'true' }}
       bot_login: <bot-login>
       ci_committer: <ci-committer>
       required_checks: |-
         Lint
         Install test
       non_blocking_pending: '["Validate PR title"]'
+      docs_required_checks: |-
+        Socket Security: Pull Request Alerts
+      docs_non_blocking_pending: '["Validate PR title","triage","Socket Security: Project Report"]'
       slack_channel: ${{ vars.SLACK_CHANNEL }}
     secrets:
       APP_ID: ${{ secrets.PUSH_BOT_APP_ID }}
@@ -213,6 +243,7 @@ jobs:
     uses: LerianStudio/shared-workflows-public/.github/workflows/chart-bump-merge.yml@tier-1
     with:
       mode: sweep
+      docs_automerge_enabled: ${{ vars.DOCS_AUTOMERGE_ENABLED == 'true' }}
       bot_login: <bot-login>
       ci_committer: <ci-committer>
       required_checks: |-
@@ -224,7 +255,9 @@ jobs:
       SLACK_BOT_SEVERINO: ${{ secrets.SLACK_BOT_SEVERINO }}
 ```
 
-`required_checks` and `ci_committer` are required inputs, so the sweep passes them too, although it reads neither. `ignored_checks` keeps its default: it already covers the auto-merge workflows' own checks under any caller job id.
+`required_checks` and `ci_committer` are required inputs, so the sweep passes them too, although it reads neither. The sweep passes `docs_automerge_enabled` so that it tickets stale docs pull requests as well.
+
+`Socket Security: Pull Request Alerts`, `Validate PR title` and `triage` are examples: name the checks your docs pull requests actually carry. A check `docs_non_blocking_pending` lists may never report at all without holding the merge. `ignored_checks` keeps its default: it already covers the auto-merge workflows' own checks under any caller job id.
 
 ## Testing
 
