@@ -717,7 +717,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # chart-bump-classify parses Chart.yaml and values.yaml with PyYAML.
+      # chart-bump-classify and chart-bump-obsolete parse Chart.yaml and values.yaml with PyYAML.
       - name: Install dependencies
         run: |
           if ! python3 -c "import yaml" 2>/dev/null; then
@@ -730,6 +730,9 @@ jobs:
 
       - name: Run chart-bump-checks tests
         run: python3 src/validate/chart-bump-checks/test.py
+
+      - name: Run chart-bump-obsolete tests
+        run: python3 src/validate/chart-bump-obsolete/test.py
 
       - name: Run severino-ticket tests
         run: python3 src/notify/severino-ticket/test.py
