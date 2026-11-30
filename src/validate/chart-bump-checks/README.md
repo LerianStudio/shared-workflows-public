@@ -21,6 +21,7 @@ gate, so every doubtful case comes out `pending` rather than `green`.
 | A check that is not in `non-blocking-pending` is still pending | `pending` |
 | `gh pr checks` failed or returned nothing three times in a row (5 s apart) | `pending` |
 | `head-sha` is set and the pull request head, read before and after the checks, is not `head-sha` both times | `pending` |
+| `head-sha` is set and a check run at `head-sha` that is not ignored or non-blocking is not completed (a queued re-run included), or the check runs cannot be read | `pending` |
 | Otherwise | `green` |
 
 - **`ignored-checks`** are left out entirely, before any rule runs. Pass the jobs of the calling
@@ -31,7 +32,10 @@ gate, so every doubtful case comes out `pending` rather than `green`.
 - **`head-sha`** pins the verdict to one commit. `gh pr checks` reads the checks of the live head,
   so without it a push between the event and the read would be judged in its place. With it, the
   pull request head is read before and after the checks, and the verdict is `pending` (detail
-  `Head of #N moved: ...`) unless both reads are `head-sha`.
+  `Head of #N moved: ...`) unless both reads are `head-sha`. Every check run at `head-sha` is read
+  too: `gh pr checks` keeps the completed run over a queued re-run of the same check
+  ([cli/cli#14371](https://github.com/cli/cli/issues/14371)), so without this a passed check that
+  was re-run would still read as passed. The token needs `checks: read`.
 - **`non-blocking-pending`** checks may still be pending at `green`, but their failure still blocks.
   Use it for slow advisory checks you do not want to wait for.
 - Failure wins over pending: a pull request with one failed and one pending check is `failed`.
@@ -102,9 +106,10 @@ whichever app or workflow reported it.
 python3 src/validate/chart-bump-checks/test.py -v
 ```
 
-33 cases against a stubbed `gh` and real `jq`: the 11 verdict cases of the original `helm` suite and
-2 for the `" / <entry>"` form of an ignored name, run against `checks.sh`; 6 for the `head-sha` pin
-(a head that moved before or during the read, an unreadable head, an unpinned read); and 14 that run
+37 cases against a stubbed `gh` and real `jq`: the 11 verdict cases of the original `helm` suite and
+2 for the `" / <entry>"` form of an ignored name, run against `checks.sh`; 10 for the `head-sha` pin
+(a head that moved before or during the read, an unreadable head, an unpinned read, a queued re-run
+of a passed check, unfinished ignored or non-blocking runs, unreadable check runs); and 14 that run
 the shipped `action.yml` step and read `GITHUB_OUTPUT` (each verdict with its detail, the unreadable
 read, the defaults, the pinned and moved head, every refused input, and a script that crashes or
 ends without a verdict).

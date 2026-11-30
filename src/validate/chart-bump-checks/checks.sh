@@ -10,7 +10,9 @@
 #                         GitHub prefixes with the calling job's id)
 #   NON_BLOCKING_PENDING  JSON list; may still be pending, but a failure blocks
 #   HEAD_SHA              optional; `gh pr checks` reads the live head, so the head is read before
-#                         and after the checks, and anything but HEAD_SHA both times is pending
+#                         and after the checks, and anything but HEAD_SHA both times is pending.
+#                         Every check run at HEAD_SHA is also read, and one not completed (a
+#                         queued re-run included) is pending unless ignored or non-blocking
 set -uo pipefail
 
 head_oid() {
@@ -38,6 +40,26 @@ if [ -n "${HEAD_SHA:-}" ]; then
   head_after=$(head_oid) || head_after=""
   if [ "$head_before" != "$HEAD_SHA" ] || [ "$head_after" != "$HEAD_SHA" ]; then
     echo "Head of #${PR_NUMBER} moved: expected ${HEAD_SHA}, read ${head_before:-nothing} before and ${head_after:-nothing} after the checks" >&2
+    echo pending
+    exit 0
+  fi
+  # `gh pr checks` keeps one run per check name and prefers a completed run over a queued
+  # re-run of the same check (cli/cli#14371), so a passed check that was re-run would still
+  # read as pass. Read every check run at HEAD_SHA: any that is not completed is pending.
+  if ! unfinished=$(gh api --paginate "repos/${REPO}/commits/${HEAD_SHA}/check-runs?per_page=100" \
+      --jq '.check_runs[] | select(.status != "completed") | .name' 2>/dev/null); then
+    echo "Could not read the check runs of ${HEAD_SHA}" >&2
+    echo pending
+    exit 0
+  fi
+  queued=$(jq -R -s -r --argjson ignored "$IGNORED_CHECKS" --argjson nb "$NON_BLOCKING_PENDING" '
+    split("\n") | map(select(. != ""))
+    | map(select(. as $n
+        | (any($ignored[]; . as $i | $n == $i or ($n | endswith(" / " + $i))) or ($nb | index($n)))
+        | not))
+    | unique | join(",")' <<<"$unfinished")
+  if [ -n "$queued" ]; then
+    echo "Not yet. Check runs not completed at ${HEAD_SHA}: ${queued}" >&2
     echo pending
     exit 0
   fi

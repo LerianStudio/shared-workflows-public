@@ -47,11 +47,13 @@ def run_body(name):
     return "\n".join(body)
 
 
-def write_stub(tmp, answers, heads=(SHA,)):
+def write_stub(tmp, answers, heads=(SHA,), unfinished=()):
     """`gh pr checks` replays answers: each a checks list, or None for a failed call.
     `gh pr view` (the head read) replays heads: each a SHA, or None for a failed call.
-    In both, the last answer repeats."""
-    for prefix, items, encode in (("answer", answers, json.dumps), ("head", heads, str)):
+    `gh api .../check-runs` prints the names in unfinished (what its --jq selects: runs not
+    completed), or fails when unfinished is None. In all, the last answer repeats."""
+    runs = None if unfinished is None else "\n".join(unfinished)
+    for prefix, items, encode in (("answer", answers, json.dumps), ("head", heads, str), ("runs", (runs,), str)):
         for i, item in enumerate(items):
             with open(os.path.join(tmp, f"{prefix}{i}"), "w") as f:
                 f.write("FAIL" if item is None else encode(item))
@@ -60,7 +62,7 @@ def write_stub(tmp, answers, heads=(SHA,)):
         f.write(
             "#!/usr/bin/env bash\n"
             f'dir="{tmp}"\n'
-            f'if [ "$1 $2" = "pr view" ]; then kind=head; last={len(heads) - 1}; else kind=answer; last={len(answers) - 1}; fi\n'
+            f'if [ "$1 $2" = "pr view" ]; then kind=head; last={len(heads) - 1}; elif [ "$1" = api ]; then kind=runs; last=0; else kind=answer; last={len(answers) - 1}; fi\n'
             'n=$(cat "$dir/$kind.count" 2>/dev/null || echo 0)\n'
             '[ "$n" -gt "$last" ] && n=$last\n'
             'echo $((n + 1)) > "$dir/$kind.count"\n'
@@ -93,10 +95,10 @@ class ScriptVerdict(unittest.TestCase):
     def verdict(self, *answers, heads=(SHA,), **overrides):
         return self.run_script(*answers, heads=heads, **overrides)[0]
 
-    def run_script(self, *answers, heads=(SHA,), **overrides):
+    def run_script(self, *answers, heads=(SHA,), unfinished=(), **overrides):
         """(verdict, detail): the last stdout line and the last stderr line."""
         with tempfile.TemporaryDirectory() as tmp:
-            write_stub(tmp, answers, heads)
+            write_stub(tmp, answers, heads, unfinished)
             done = subprocess.run(
                 ["bash", "-c", f'{NO_SLEEP}bash "{SCRIPT}"'],
                 env={**base_env(tmp), **overrides}, capture_output=True, text=True, check=True,
@@ -181,6 +183,25 @@ class HeadPin(unittest.TestCase):
 
     def test_unpinned_never_reads_the_head(self):
         self.assertEqual(self.run_script(GREEN, heads=(None,))[0], "green")
+
+    # `gh pr checks` keeps the completed run over a queued re-run of the same check
+    # (cli/cli#14371), so a re-run required check still reads as pass there.
+    def test_queued_rerun_of_a_passed_check_is_pending(self):
+        verdict, detail = self.run_script(GREEN, unfinished=("Install + upgrade (kind)",), HEAD_SHA=SHA)
+        self.assertEqual(verdict, "pending")
+        self.assertEqual(detail, f"Not yet. Check runs not completed at {SHA}: Install + upgrade (kind)")
+
+    def test_unfinished_ignored_and_non_blocking_runs_do_not_hold(self):
+        unfinished = ("automerge / Merge routine bump", "Merge routine bump", "Validate PR title")
+        self.assertEqual(self.run_script(GREEN, unfinished=unfinished, HEAD_SHA=SHA)[0], "green")
+
+    def test_unreadable_check_runs_are_pending(self):
+        verdict, detail = self.run_script(GREEN, unfinished=None, HEAD_SHA=SHA)
+        self.assertEqual(verdict, "pending")
+        self.assertEqual(detail, f"Could not read the check runs of {SHA}")
+
+    def test_unpinned_never_reads_the_check_runs(self):
+        self.assertEqual(self.run_script(GREEN, unfinished=None)[0], "green")
 
 
 class CompositeOutputs(unittest.TestCase):
