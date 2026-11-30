@@ -1,0 +1,554 @@
+name: Chart Bump Merge
+
+# Reusable workflow that merges a routine bot chart bump once its CI is green (mode=merge), or
+# tickets the bot bumps left open too long (mode=sweep). Companion of chart-bump-automerge.yml,
+# which classifies a bump when it is opened and tickets the non-routine ones.
+#
+# Nothing waits on CI. The caller runs mode=merge for a few seconds each time a check on a bot
+# branch completes (workflow_run for its own pull_request workflows, check_run for other apps'
+# checks), passing the commit in head_sha. Only the run that finds every check done merges; one
+# that finds a check still pending exits; one that finds a failure sends the Severino ticket.
+#
+# Triggers cannot live in a workflow_call workflow, so they and their event filter stay in the
+# caller; this workflow reads only its inputs, never the triggering event's payload (runs-on reads
+# the repository's visibility, to keep public repositories on public runners). Nothing from the
+# pull request is checked out or executed: the composites carry their own scripts.
+#
+# Every read is pinned to head_sha: the classification, both checks reads and the last
+# classification right before the merge refuse a pull request whose head is another commit, and
+# the merge itself passes --match-head-commit. A push after the triggering completion is judged
+# by its own run, never merged on this one's verdict.
+#
+# Safety net: an event can be missed (GitHub drops check_run for suites tied to Actions, a
+# conflicting pull request runs no CI, an API read fails on the last completion). The caller runs
+# mode=sweep on a schedule; it tickets any bot bump still open stale_minutes after its last push,
+# so a stuck bump always reaches a human. The sweep never merges.
+#
+# The merge uses the push bot app's token (APP_ID / APP_PRIVATE_KEY): the app must be an
+# always-bypass actor on the base branch ruleset, and --admin is what makes gh use that bypass.
+# The bypass skips the review requirement; CI is enforced by the checks read here, repeated right
+# before the merge. The bot's push, unlike GITHUB_TOKEN's, triggers workflows. merge_marker is
+# written into the merge commit body; a caller's release workflow may match it, so its default
+# must not change. merge_method is merge or squash only: a rebase writes no commit of its own, so
+# the marker would never land and that release would be skipped.
+#
+# Usage: see docs/chart-bump-merge.md.
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: "merge: merge the routine bump at head_sha once CI is green. sweep: ticket stale bot bumps. Anything else fails the run"
+        required: true
+        type: string
+      head_sha:
+        description: Commit whose checks completed (required when mode=merge)
+        required: false
+        type: string
+        default: ''
+      automerge_enabled:
+        description: Kill switch; mode=merge does nothing unless true
+        required: false
+        type: boolean
+        default: false
+      bot_login:
+        description: Login that opens the chart bump pull requests (<app-slug>[bot] for a GitHub App)
+        required: true
+        type: string
+      branch_prefix:
+        description: Head branch prefix of the bot's chart bump pull requests
+        required: false
+        type: string
+        default: 'update/'
+      base_branch:
+        description: Branch the chart bumps target
+        required: false
+        type: string
+        default: 'main'
+      charts_path:
+        description: Directory holding <chart>/Chart.yaml and <chart>/values.yaml
+        required: false
+        type: string
+        default: 'charts'
+      ci_committer:
+        description: Login every commit of a routine bump must be authored and committed by
+        required: true
+        type: string
+      required_checks:
+        description: Newline-separated check names that must exist and pass before a merge
+        required: true
+        type: string
+      ignored_checks:
+        description: 'JSON list of check names left out of the evaluation; an entry also matches "<calling job> / <entry>"'
+        required: false
+        type: string
+        default: '["Classify chart bump","Notify Severino","Validate mode","Merge routine bump"]'
+      non_blocking_pending:
+        description: JSON list of check names that may still be pending at merge time; a failure still blocks
+        required: false
+        type: string
+        default: '[]'
+      stale_minutes:
+        description: A bot bump still open this many minutes after its last push is ticketed by the sweep
+        required: false
+        type: number
+        default: 90
+      merge_method:
+        description: "gh pr merge method: merge or squash. rebase is refused: it writes no commit body, so merge_marker would never land"
+        required: false
+        type: string
+        default: 'merge'
+      merge_marker:
+        description: Merge commit body; the caller's release workflow may match it. Change both together
+        required: false
+        type: string
+        default: 'Auto-merged-by: chart-bump-automerge'
+      review_label:
+        description: Veto label that keeps a pull request off auto-merge
+        required: false
+        type: string
+        default: 'needs-human-review'
+      ticket_label:
+        description: Label marking a pull request whose Severino ticket was already sent
+        required: false
+        type: string
+        default: 'severino-ticket-sent'
+      slack_channel:
+        description: Slack channel ID the Severino mention goes to
+        required: true
+        type: string
+      dry_run:
+        description: Run every read and print what would happen; no merge, no comment, no ticket sent, no label added
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      APP_ID:
+        description: Push bot GitHub App ID; the app must bypass the base branch ruleset (required for mode=merge)
+        required: false
+      APP_PRIVATE_KEY:
+        description: Push bot GitHub App private key (required for mode=merge)
+        required: false
+      SLACK_BOT_TOKEN_HELM:
+        description: Slack bot token that posts the Severino mention
+        required: true
+      SLACK_BOT_SEVERINO:
+        description: Slack user ID of Severino
+        required: true
+    outputs:
+      has_stale:
+        description: "mode=sweep: true when the sweep found at least one bot bump still open past stale_minutes without a ticket; empty when mode=merge"
+        value: ${{ jobs.sweep.outputs.has_stale }}
+      stale:
+        description: "mode=sweep: JSON list of the stale pull request numbers (`[]` when none); empty when mode=merge"
+        value: ${{ jobs.sweep.outputs.stale }}
+
+permissions:
+  contents: read
+
+jobs:
+  # Expressions compare strings ignoring case, so the jobs' `if:` alone would run `MERGE` as merge
+  # and run nothing at all for a typo. The exact check is here, and both jobs need it.
+  mode:
+    name: Validate mode
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    timeout-minutes: 2
+    steps:
+      - name: Validate mode
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          case "$MODE" in
+            merge|sweep) echo "mode=${MODE}" ;;
+            *) echo "::error::mode must be exactly merge or sweep (got '${MODE}')"; exit 1 ;;
+          esac
+
+  merge:
+    name: Merge routine bump
+    needs: mode
+    if: inputs.mode == 'merge' && inputs.automerge_enabled
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    timeout-minutes: 10
+    # Queued, not cancelled: each run reads the live state, so the last one decides.
+    concurrency:
+      group: chart-bump-merge-${{ github.repository }}-${{ inputs.head_sha }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      checks: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Validate inputs
+        id: inputs
+        env:
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          MERGE_METHOD: ${{ inputs.merge_method }}
+          BOT_LOGIN: ${{ inputs.bot_login }}
+          BRANCH_PREFIX: ${{ inputs.branch_prefix }}
+          BASE_BRANCH: ${{ inputs.base_branch }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          HAS_APP_ID: ${{ secrets.APP_ID != '' }}
+          HAS_APP_KEY: ${{ secrets.APP_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          status=0
+          if ! [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::mode=merge needs head_sha, the 40-character commit whose checks completed (got '${HEAD_SHA}')"
+            status=1
+          fi
+          # A rebase merge writes no merge or squash commit, so --body (merge_marker) is dropped and a
+          # release workflow that matches the marker would skip the bump.
+          case "$MERGE_METHOD" in
+            merge|squash) ;;
+            *) echo "::error::merge_method must be merge or squash (got '${MERGE_METHOD}'); rebase writes no commit body, so merge_marker would never land"; status=1 ;;
+          esac
+          # An org secret the calling repository was not granted resolves to an empty string.
+          if [ "$HAS_APP_ID" != "true" ] || [ "$HAS_APP_KEY" != "true" ]; then
+            echo "::error::mode=merge needs the APP_ID and APP_PRIVATE_KEY secrets (the push bot app that bypasses the base branch ruleset)"
+            status=1
+          fi
+          [ "$status" -eq 0 ] || exit 1
+          # create-github-app-token takes repository names without the owner.
+          echo "repo_name=${REPO#*/}" >> "$GITHUB_OUTPUT"
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "::notice::DRY RUN — no merge, no comment, no ticket sent, no label added"
+            echo "  repository    : ${REPO}"
+            echo "  head_sha      : ${HEAD_SHA}"
+            echo "  base_branch   : ${BASE_BRANCH}"
+            echo "  bot_login     : ${BOT_LOGIN}"
+            echo "  branch_prefix : ${BRANCH_PREFIX}"
+            echo "  merge_method  : ${MERGE_METHOD}"
+          fi
+
+      - name: Find the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          BOT_LOGIN: ${{ inputs.bot_login }}
+          BRANCH_PREFIX: ${{ inputs.branch_prefix }}
+          BASE_BRANCH: ${{ inputs.base_branch }}
+        run: |
+          set -euo pipefail
+          number=$(gh api "repos/${REPO}/commits/${HEAD_SHA}/pulls" | jq -r \
+            --arg sha "$HEAD_SHA" --arg bot "$BOT_LOGIN" --arg prefix "$BRANCH_PREFIX" --arg base "$BASE_BRANCH" \
+            '[.[] | select(.state == "open" and .base.ref == $base and .head.sha == $sha
+                           and .user.login == $bot and (.head.ref | startswith($prefix))
+                           and .head.repo.full_name == .base.repo.full_name)] | first | .number // empty')
+          if [ -z "$number" ]; then
+            echo "No open bot pull request at ${HEAD_SHA}; nothing to do"
+          fi
+          echo "number=${number}" >> "$GITHUB_OUTPUT"
+
+      - name: Classify
+        id: classify
+        if: steps.pr.outputs.number != ''
+        uses: LerianStudio/shared-workflows-public/src/validate/chart-bump-classify@v1
+        with:
+          github-token: ${{ github.token }}
+          pr-number: ${{ steps.pr.outputs.number }}
+          base-branch: ${{ inputs.base_branch }}
+          charts-path: ${{ inputs.charts_path }}
+          ci-committer: ${{ inputs.ci_committer }}
+          head-sha: ${{ inputs.head_sha }}
+
+      # Not routine: chart-bump-automerge.yml already sent the ticket, or the head is no longer
+      # head_sha and the run of the newer commit decides.
+      - name: Let the triggering completion settle
+        if: steps.classify.outputs.routine == 'true'
+        # The completion that triggered this run can take a moment to show in the checks API.
+        run: sleep 10
+
+      - name: Evaluate checks
+        id: checks
+        if: steps.classify.outputs.routine == 'true'
+        uses: LerianStudio/shared-workflows-public/src/validate/chart-bump-checks@v1
+        with:
+          github-token: ${{ github.token }}
+          pr-number: ${{ steps.pr.outputs.number }}
+          required-checks: ${{ inputs.required_checks }}
+          ignored-checks: ${{ inputs.ignored_checks }}
+          non-blocking-pending: ${{ inputs.non_blocking_pending }}
+          head-sha: ${{ inputs.head_sha }}
+
+      - name: Send Severino review ticket
+        if: steps.checks.outputs.verdict == 'failed'
+        uses: LerianStudio/shared-workflows-public/src/notify/severino-ticket@v1
+        with:
+          github-token: ${{ github.token }}
+          pr-number: ${{ steps.pr.outputs.number }}
+          reason: "CI failed on a routine bump: ${{ steps.checks.outputs.detail }}"
+          chart: ${{ steps.classify.outputs.chart }}
+          slack-bot-token: ${{ secrets.SLACK_BOT_TOKEN_HELM }}
+          bot-mention: ${{ secrets.SLACK_BOT_SEVERINO }}
+          slack-channel: ${{ inputs.slack_channel }}
+          ticket-label: ${{ inputs.ticket_label }}
+          review-label: ${{ inputs.review_label }}
+          dry-run: ${{ inputs.dry_run }}
+
+      - name: Check the pull request is unchanged and mergeable
+        id: ready
+        if: steps.checks.outputs.verdict == 'green'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          BASE_BRANCH: ${{ inputs.base_branch }}
+          REVIEW_LABEL: ${{ inputs.review_label }}
+        run: |
+          set -euo pipefail
+          # mergeable is computed lazily and reads UNKNOWN for a few seconds.
+          for _ in 1 2 3 4 5 6; do
+            state=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json headRefOid,baseRefName,mergeable,state,labels)
+            jq -e '.mergeable != "UNKNOWN"' <<<"$state" >/dev/null && break
+            sleep 5
+          done
+          echo "$state"
+          if jq -e --arg l "$REVIEW_LABEL" 'any(.labels[]; .name == $l)' <<<"$state" >/dev/null; then
+            echo "Pull request carries ${REVIEW_LABEL}; leaving it to a human"
+            exit 0
+          fi
+          if ! jq -e --arg sha "$HEAD_SHA" --arg base "$BASE_BRANCH" \
+              '.headRefOid == $sha and .baseRefName == $base and .state == "OPEN"' <<<"$state" >/dev/null; then
+            echo "Pull request moved, was retargeted or closed; a newer run decides"
+            exit 0
+          fi
+          if ! jq -e '.mergeable == "MERGEABLE"' <<<"$state" >/dev/null; then
+            echo "Pull request is not mergeable ($(jq -r .mergeable <<<"$state")); leaving it to a human"
+            echo "ticket=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "merge=true" >> "$GITHUB_OUTPUT"
+
+      - name: Send Severino review ticket (not mergeable)
+        if: steps.ready.outputs.ticket == 'true'
+        uses: LerianStudio/shared-workflows-public/src/notify/severino-ticket@v1
+        with:
+          github-token: ${{ github.token }}
+          pr-number: ${{ steps.pr.outputs.number }}
+          reason: "routine bump, but the pull request is not mergeable (conflict with ${{ inputs.base_branch }}?)"
+          chart: ${{ steps.classify.outputs.chart }}
+          slack-bot-token: ${{ secrets.SLACK_BOT_TOKEN_HELM }}
+          bot-mention: ${{ secrets.SLACK_BOT_SEVERINO }}
+          slack-channel: ${{ inputs.slack_channel }}
+          ticket-label: ${{ inputs.ticket_label }}
+          review-label: ${{ inputs.review_label }}
+          dry-run: ${{ inputs.dry_run }}
+
+      # No approving review: the bot authored the pull request and cannot approve it, and --admin
+      # already skips the review requirement. Every action on the pull request is the bot's own.
+      - name: Generate push bot token
+        id: app-token
+        if: steps.ready.outputs.merge == 'true'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          repositories: ${{ steps.inputs.outputs.repo_name }}
+          # Only what the merge and the audit comment need, not every permission of the app.
+          permission-contents: write
+          permission-pull-requests: write
+
+      # Read the checks again right before the merge: the bypass skips the review only, so this
+      # read is what keeps a check re-run since the first one from being merged over.
+      - name: Re-evaluate checks
+        id: checks-final
+        if: steps.ready.outputs.merge == 'true'
+        uses: LerianStudio/shared-workflows-public/src/validate/chart-bump-checks@v1
+        with:
+          github-token: ${{ github.token }}
+          pr-number: ${{ steps.pr.outputs.number }}
+          required-checks: ${{ inputs.required_checks }}
+          ignored-checks: ${{ inputs.ignored_checks }}
+          non-blocking-pending: ${{ inputs.non_blocking_pending }}
+          head-sha: ${{ inputs.head_sha }}
+
+      # And classify once more at head_sha, right before the merge: the first classification ran
+      # before the checks wait, and the merge must rest on a verdict about the commit it merges.
+      - name: Re-classify at head_sha
+        id: classify-final
+        if: steps.ready.outputs.merge == 'true'
+        uses: LerianStudio/shared-workflows-public/src/validate/chart-bump-classify@v1
+        with:
+          github-token: ${{ github.token }}
+          pr-number: ${{ steps.pr.outputs.number }}
+          base-branch: ${{ inputs.base_branch }}
+          charts-path: ${{ inputs.charts_path }}
+          ci-committer: ${{ inputs.ci_committer }}
+          head-sha: ${{ inputs.head_sha }}
+
+      - name: Merge
+        if: steps.ready.outputs.merge == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          CHECKS_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          VERDICT: ${{ steps.checks-final.outputs.verdict }}
+          ROUTINE: ${{ steps.classify-final.outputs.routine }}
+          ROUTINE_REASON: ${{ steps.classify-final.outputs.reason }}
+          REVIEW_LABEL: ${{ inputs.review_label }}
+          BASE_BRANCH: ${{ inputs.base_branch }}
+          MERGE_METHOD: ${{ inputs.merge_method }}
+          MERGE_MARKER: ${{ inputs.merge_marker }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ "$VERDICT" != "green" ]; then
+            echo "Checks are ${VERDICT} on the fresh read; a later completion decides"
+            exit 0
+          fi
+          if [ "$ROUTINE" != "true" ]; then
+            echo "Not routine at ${HEAD_SHA} on the last classification (${ROUTINE_REASON:-no verdict}); not merging"
+            exit 0
+          fi
+          # The last read before the merge: the sweep or a human may have sent it to review, and a
+          # retarget keeps the head SHA, so --match-head-commit alone would not catch it.
+          # Fails closed: a state that cannot be read is no proof the veto is absent.
+          if ! state=$(GH_TOKEN="$CHECKS_TOKEN" gh pr view "$PR_NUMBER" --repo "$REPO" --json labels,baseRefName,headRefOid,state); then
+            echo "::error::Could not read #${PR_NUMBER}, so the ${REVIEW_LABEL} veto and the base cannot be checked; not merging"
+            exit 1
+          fi
+          if ! jq -e --arg sha "$HEAD_SHA" --arg base "$BASE_BRANCH" \
+              '.state == "OPEN" and .baseRefName == $base and .headRefOid == $sha' <<<"$state" >/dev/null; then
+            echo "Pull request was retargeted, moved or closed since the last classification; not merging"
+            exit 0
+          fi
+          labels=$(jq -r '.labels[].name' <<<"$state")
+          if grep -qxF -- "$REVIEW_LABEL" <<<"$labels"; then
+            echo "Pull request now carries ${REVIEW_LABEL}; leaving it to a human"
+            exit 0
+          fi
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "::notice::DRY RUN — would merge #${PR_NUMBER} (--${MERGE_METHOD} --admin --match-head-commit ${HEAD_SHA}) and post the audit comment"
+            exit 0
+          fi
+          # The subject keeps the repository's default (PR title and number), which semantic-release reads.
+          # --body is the merge commit's body, or the squash commit's (replacing the squashed messages).
+          gh pr merge "$PR_NUMBER" --repo "$REPO" "--${MERGE_METHOD}" --admin --match-head-commit "$HEAD_SHA" --body "$MERGE_MARKER"
+          # Audit trail in the bot's name, in place of the approving review it cannot leave.
+          gh pr comment "$PR_NUMBER" --repo "$REPO" \
+            --body "Auto-merged: routine chart bump (only versions raised within the same major, no new env vars) with CI green. See chart-bump-merge.yml run ${RUN_URL}." \
+            || echo "::warning::Merged, but the audit comment could not be posted"
+
+      # The merge was attempted and refused: in doubt, a human looks.
+      - name: Send Severino review ticket (merge failed)
+        if: failure() && steps.ready.outputs.merge == 'true'
+        uses: LerianStudio/shared-workflows-public/src/notify/severino-ticket@v1
+        with:
+          github-token: ${{ github.token }}
+          pr-number: ${{ steps.pr.outputs.number }}
+          reason: routine bump with green CI, but the auto-merge step failed (see the chart-bump-merge.yml run)
+          chart: ${{ steps.classify.outputs.chart }}
+          slack-bot-token: ${{ secrets.SLACK_BOT_TOKEN_HELM }}
+          bot-mention: ${{ secrets.SLACK_BOT_SEVERINO }}
+          slack-channel: ${{ inputs.slack_channel }}
+          ticket-label: ${{ inputs.ticket_label }}
+          review-label: ${{ inputs.review_label }}
+          dry-run: ${{ inputs.dry_run }}
+
+  # Safety net for the event-driven merge: lists the bot bumps still open stale_minutes after
+  # their last push, without a ticket. It never merges; ticket-stale sends one ticket per PR.
+  sweep:
+    name: Ticket stale chart bumps
+    needs: mode
+    if: inputs.mode == 'sweep'
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    timeout-minutes: 10
+    concurrency:
+      group: chart-bump-sweep-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      stale: ${{ steps.list.outputs.stale }}
+      has_stale: ${{ steps.list.outputs.has_stale }}
+    steps:
+      - name: List stale bumps
+        id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BOT_LOGIN: ${{ inputs.bot_login }}
+          BRANCH_PREFIX: ${{ inputs.branch_prefix }}
+          BASE_BRANCH: ${{ inputs.base_branch }}
+          TICKET_LABEL: ${{ inputs.ticket_label }}
+          STALE_MINUTES: ${{ inputs.stale_minutes }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$STALE_MINUTES" =~ ^[0-9]+$ ]]; then
+            echo "::error::stale_minutes must be a whole number of minutes (got '${STALE_MINUTES}')"
+            exit 1
+          fi
+          cutoff=$(date -u -d "-${STALE_MINUTES} minutes" +%Y-%m-%dT%H:%M:%SZ)
+          candidates=$(gh api --paginate "repos/${REPO}/pulls?state=open&base=${BASE_BRANCH}&per_page=100" | jq -r \
+            --arg bot "$BOT_LOGIN" --arg prefix "$BRANCH_PREFIX" --arg base "$BASE_BRANCH" --arg label "$TICKET_LABEL" \
+            '.[] | select(.user.login == $bot and .base.ref == $base and (.head.ref | startswith($prefix)))
+                 | select(any(.labels[]; .name == $label) | not)
+                 | "\(.number) \(.head.sha)"')
+          stale=()
+          while read -r n sha; do
+            [ -z "$n" ] && continue
+            # Measured from the last push, not from opening: a new push restarts CI.
+            pushed=$(gh api "repos/${REPO}/commits/${sha}" --jq '.commit.committer.date')
+            [[ "$pushed" < "$cutoff" ]] && stale+=("$n")
+          done <<<"$candidates"
+          # A matrix holds at most 256 jobs: ticket the first 256, the next sweep takes the rest.
+          if [ "${#stale[@]}" -gt 256 ]; then
+            echo "::warning::${#stale[@]} stale chart bumps; ticketing the first 256, the next sweep takes the rest"
+            stale=("${stale[@]:0:256}")
+          fi
+          json=$(printf '%s\n' "${stale[@]}" | jq -cRn '[inputs | select(length > 0) | tonumber]')
+          echo "stale=${json}" >> "$GITHUB_OUTPUT"
+          if [ "${#stale[@]}" -eq 0 ]; then
+            echo "has_stale=false" >> "$GITHUB_OUTPUT"
+            echo "No stale chart bumps"
+            exit 0
+          fi
+          echo "has_stale=true" >> "$GITHUB_OUTPUT"
+          for n in "${stale[@]}"; do
+            echo "Chart bump #${n} still open after ${STALE_MINUTES} minutes; ticketing it"
+          done
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "::notice::DRY RUN — the tickets below print their message and send nothing: ${json}"
+          fi
+
+  ticket-stale:
+    name: Ticket stale chart bump #${{ matrix.pr }}
+    needs: sweep
+    if: needs.sweep.outputs.has_stale == 'true'
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    timeout-minutes: 5
+    # One ticket sender per pull request at a time, shared with chart-bump-automerge.yml's
+    # notify-severino: the second sender waits, then reads the dedupe label the first one added.
+    concurrency:
+      group: chart-bump-ticket-${{ github.repository }}-${{ matrix.pr }}
+      cancel-in-progress: false
+    permissions:
+      issues: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: ${{ fromJSON(needs.sweep.outputs.stale) }}
+    steps:
+      - name: Send Severino review ticket
+        uses: LerianStudio/shared-workflows-public/src/notify/severino-ticket@v1
+        with:
+          github-token: ${{ github.token }}
+          pr-number: ${{ matrix.pr }}
+          reason: "still open and not merged ${{ inputs.stale_minutes }} minutes after its last push"
+          slack-bot-token: ${{ secrets.SLACK_BOT_TOKEN_HELM }}
+          bot-mention: ${{ secrets.SLACK_BOT_SEVERINO }}
+          slack-channel: ${{ inputs.slack_channel }}
+          ticket-label: ${{ inputs.ticket_label }}
+          review-label: ${{ inputs.review_label }}
+          dry-run: ${{ inputs.dry_run }}

@@ -1,0 +1,102 @@
+name: Chart Bump Checks
+description: "Reads the CI checks of a pull request and reports one verdict — green, pending or failed — plus a one-line detail of what failed or is still missing. Reports only; the caller decides whether to merge, wait or escalate."
+
+inputs:
+  github-token:
+    description: 'Token used to read the checks. Needs `checks: read` and `pull-requests: read`.'
+    required: true
+  pr-number:
+    description: Pull request whose checks are read.
+    required: true
+  required-checks:
+    description: Newline-separated check names that must exist and pass. A required check that is absent, skipped or pending keeps the verdict at pending.
+    required: true
+  ignored-checks:
+    description: 'JSON list of check names left out entirely — typically the jobs of the calling workflow itself, which would otherwise wait on their own run. A check matches an entry by its exact name or by a name ending in " / <entry>", the form GitHub gives a called workflow''s job.'
+    required: false
+    default: '[]'
+  non-blocking-pending:
+    description: JSON list of check names that may still be pending at green. A failure of one of them still blocks.
+    required: false
+    default: '[]'
+  head-sha:
+    description: 'Optional 40-character commit the verdict is pinned to. The pull request head is read before and after the checks; unless it is this commit both times the verdict is pending, since `gh pr checks` reads the live head. The latest check run of each name at this commit is read too and wins over `gh pr checks`: one that failed or was cancelled is failed, one not completed is pending, and a required check passes only if its latest run completed as success. Empty reads the live head.'
+    required: false
+    default: ''
+
+outputs:
+  verdict:
+    description: "`green` (every required check passed and nothing blocking is pending or failed), `pending` (not decided yet, including a checks read that kept failing or a head that is not head-sha) or `failed` (a check failed or was cancelled, or with head-sha a latest check run at that commit completed unsuccessfully)."
+    value: ${{ steps.evaluate.outputs.verdict }}
+  detail:
+    description: One line saying which checks failed, or which required ones have not passed and which are pending. Empty only when the script gave no reason.
+    value: ${{ steps.evaluate.outputs.detail }}
+
+runs:
+  using: composite
+  steps:
+    - name: Evaluate pull request checks
+      id: evaluate
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ inputs.pr-number }}
+        REQUIRED_CHECKS: ${{ inputs.required-checks }}
+        IGNORED_CHECKS: ${{ inputs.ignored-checks }}
+        NON_BLOCKING_PENDING: ${{ inputs.non-blocking-pending }}
+        HEAD_SHA: ${{ inputs.head-sha }}
+      run: |
+        set -euo pipefail
+
+        # A misconfiguration must not read as a verdict: an empty required list would let a
+        # pull request with every check still queued come out green, and a malformed JSON list
+        # makes jq fail inside the script, where it can only show up as a confusing "pending".
+        if ! [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+          echo "::error::pr-number must be a positive integer, got '${PR_NUMBER}'"
+          exit 1
+        fi
+        if [ -n "$HEAD_SHA" ] && ! [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::head-sha must be a 40-character lowercase commit SHA or empty, got '${HEAD_SHA}'"
+          exit 1
+        fi
+        if [ -z "$(tr -d '[:space:]' <<<"$REQUIRED_CHECKS")" ]; then
+          echo "::error::required-checks is empty; name at least one check that must pass"
+          exit 1
+        fi
+        for list in IGNORED_CHECKS NON_BLOCKING_PENDING; do
+          if ! jq -e 'type == "array" and all(.[]; type == "string")' <<<"${!list}" >/dev/null 2>&1; then
+            echo "::error::${list} must be a JSON list of check names, got '${!list}'"
+            exit 1
+          fi
+        done
+
+        out="${RUNNER_TEMP:-/tmp}/chart-bump-checks.stdout"
+        err="${RUNNER_TEMP:-/tmp}/chart-bump-checks.stderr"
+        # The script prints the verdict as its last stdout line and the detail on stderr.
+        bash "${GITHUB_ACTION_PATH}/checks.sh" >"$out" 2>"$err"
+        cat "$out"
+        cat "$err" >&2
+
+        verdict=$(tail -n1 "$out" | tr -d '\r')
+        case "$verdict" in
+          green|pending|failed) ;;
+          *)
+            echo "::error::checks.sh ended without a verdict (last line: '${verdict}')"
+            exit 1
+            ;;
+        esac
+
+        # Detail is the last stderr line; when the checks could not be read at all, the reason
+        # is the warning printed just before the verdict on stdout instead.
+        detail=$(tail -n1 "$err" | tr -d '\r')
+        if [ -z "$detail" ]; then
+          detail=$(sed '$d' "$out" | tail -n1 | tr -d '\r')
+          detail=${detail#::warning::}
+        fi
+        rm -f "$out" "$err"
+
+        {
+          printf 'verdict=%s\n' "$verdict"
+          printf 'detail=%s\n' "$detail"
+        } >>"$GITHUB_OUTPUT"

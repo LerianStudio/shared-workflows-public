@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.12.5](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.12.5)
+
+🛠️ Fixes:
+- The `codeql-init` and `codeql-analyze` composites now use `github/codeql-action` `v4.39.5`, the same version the workflows use. (#69, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.12.4...v1.12.5)
+
+---
+
 ## [1.12.4](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.12.4)
 
 🧰 Maintenance:

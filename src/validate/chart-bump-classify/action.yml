@@ -1,0 +1,56 @@
+name: Classify Chart Bump
+description: "Decides whether a bot chart-update pull request is a routine version bump that may merge on green CI without a human review."
+
+inputs:
+  github-token:
+    description: GitHub token with pull-requests read and contents read permission
+    required: true
+  pr-number:
+    description: Pull request to classify
+    required: true
+  base-branch:
+    description: Branch a routine bump must target
+    required: false
+    default: "main"
+  charts-path:
+    description: "Directory holding <chart>/Chart.yaml and <chart>/values.yaml (`.` for the repository root)"
+    required: false
+    default: "charts"
+  ci-committer:
+    description: Login every commit of the pull request must be authored and committed by
+    required: true
+  head-sha:
+    description: "Optional 40-character commit the verdict is pinned to: the pull request's head and its last commit must be this commit, or the bump is not routine. Empty judges the live head"
+    required: false
+    default: ""
+
+outputs:
+  routine:
+    description: "Whether the pull request is a routine bump that may merge alone (true/false)"
+    value: ${{ steps.classify.outputs.routine }}
+  reason:
+    description: One-line reason the bump needs a human; empty when routine
+    value: ${{ steps.classify.outputs.reason }}
+  chart:
+    description: Name of the chart the pull request bumps; empty when it could not be determined
+    value: ${{ steps.classify.outputs.chart }}
+
+runs:
+  using: composite
+  steps:
+    # Fails closed: a missing setting, an API error or an unparsable file fails this step
+    # with no outputs, and the caller must read that as "needs a human", never as routine.
+    # The repository is the runner's own GITHUB_REPOSITORY (github.repository).
+    - name: Classify
+      id: classify
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ inputs.pr-number }}
+        BASE_BRANCH: ${{ inputs.base-branch }}
+        CHARTS_PATH: ${{ inputs.charts-path }}
+        CI_COMMITTER: ${{ inputs.ci-committer }}
+        HEAD_SHA: ${{ inputs.head-sha }}
+      run: |
+        set -euo pipefail
+        python3 "${GITHUB_ACTION_PATH}/classify.py"
