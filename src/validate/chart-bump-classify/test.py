@@ -167,6 +167,30 @@ class Classify(Verdicts):
         head = VALUES_HEAD.replace("replicaCount: 1", "replicaCount: 2")
         self.assertManual(self.run_case(values=(VALUES_BASE, head)), "replicaCount")
 
+    # PyYAML loads 1 and true as values Python calls equal (1 == True), and a template does
+    # not read them alike: a change of type is a change.
+    def test_values_int_to_bool_is_manual(self):
+        head = VALUES_HEAD.replace("replicaCount: 1", "replicaCount: true")
+        self.assertManual(self.run_case(values=(VALUES_BASE, head)), "replicaCount")
+
+    def test_chart_yaml_bool_to_int_is_manual(self):
+        base, head = CHART_BASE + "deprecated: false\n", CHART_HEAD + "deprecated: 0\n"
+        self.assertManual(self.run_case(chart=(base, head)), "deprecated")
+
+    def test_chart_yaml_dependency_bool_int_swap_is_manual(self):
+        dep = "dependencies:\n  - name: common\n    version: 1.0.0\n    repository: oci://registry/charts\n    enabled: {}\n"
+        base, head = CHART_BASE + dep.format("true"), CHART_HEAD + dep.format("1")
+        self.assertManual(self.run_case(chart=(base, head)), "dependencies")
+
+    # A list turned into a map keyed "0" must not flatten to the same leaves.
+    def test_list_turned_into_map_is_manual(self):
+        base = VALUES_BASE + "imagePullSecrets:\n  - name: regcred\n"
+        head = VALUES_HEAD + 'imagePullSecrets:\n  "0":\n    name: regcred\n'
+        result = self.run_case(values=(base, head))
+        self.assertManual(result, "adds or removes")
+        self.assertIn("imagePullSecrets[0].name", result[1])
+        self.assertIn("imagePullSecrets.0.name", result[1])
+
     def test_new_values_key_is_manual(self):
         self.assertManual(self.run_case(values=(VALUES_BASE, VALUES_HEAD + "extraEnv:\n  FOO: bar\n")), "adds or removes")
 

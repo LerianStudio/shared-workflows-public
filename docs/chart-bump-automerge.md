@@ -129,7 +129,7 @@ jobs:
 
 Set the repository variable `AUTOMERGE_ENABLED` to `true` to turn auto-merge on. With it off or unset, every bump takes the manual path.
 
-Concurrency belongs in the caller, keyed by the pull request: a new push cancels the run of the previous one. A run that is not cancelled in time and finds the head already moved past `head_sha` judges the bump not routine and tickets it: in doubt, a human looks. Do not give the reusable workflow's run the same group name, or the two cancel each other.
+Concurrency belongs in the caller, keyed by the pull request: a new push cancels the run of the previous one. A run that is not cancelled in time and finds the head already moved past `head_sha` judges the bump not routine and tickets it: in doubt, a human looks. Do not give the reusable workflow's run the same group name, or the two cancel each other. The `Notify Severino` job also sits in the job-level group `chart-bump-ticket-<repository>-<pr>` (`cancel-in-progress: false`), shared with chart-bump-merge's sweep ticket jobs, so two senders never ticket the same pull request at once; do not reuse that group name in the caller either.
 
 ## Testing
 

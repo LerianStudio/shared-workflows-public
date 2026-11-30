@@ -33,7 +33,7 @@ The job runs only when `automerge_enabled` is `true`. Runs for the same `head_sh
 
 ### `sweep`
 
-Safety net for the event-driven merge. An event can be missed: GitHub drops `check_run` for suites tied to Actions, a conflicting pull request runs no CI, an API read fails on the last completion. The sweep lists the bot bumps still open `stale_minutes` after their last push (the head commit's committer date, not the opening date) and without `ticket_label`, and tickets each one in its own matrix job (`fail-fast: false`, so one failed ticket does not stop the others). When no bump is stale, the ticket job is skipped. The sweep never merges.
+Safety net for the event-driven merge. An event can be missed: GitHub drops `check_run` for suites tied to Actions, a conflicting pull request runs no CI, an API read fails on the last completion. The sweep lists the bot bumps still open `stale_minutes` after their last push (the head commit's committer date, not the opening date) and without `ticket_label`, and tickets each one in its own matrix job (`fail-fast: false`, so one failed ticket does not stop the others). When no bump is stale, the ticket job is skipped. The sweep never merges. Each ticket job shares the per pull request group `chart-bump-ticket-<repository>-<pr>` (`cancel-in-progress: false`) with chart-bump-automerge's `Notify Severino`, so the two never send for the same pull request at once: the later one waits, then finds the dedupe label.
 
 ## Requirements on the caller repository
 
@@ -73,6 +73,8 @@ A private repository whose `base_branch` ruleset requires status checks needs, b
 
 - **Checks are matched by name only.** `required_checks`, `ignored_checks` and `non_blocking_pending` compare names. Any check run or commit status with a required name counts as that check, whichever app or workflow reported it. Anyone who can report a status on the repository can therefore satisfy a required check; keep the set of apps and tokens with `statuses: write` or `checks: write` small.
 
+- **A CI-failure ticket and a sweep ticket can still race.** The `merge` job keeps its concurrency keyed by `head_sha`, so it is not in the per pull request ticket group. A `merge` run that tickets a failed CI or a merge failure and a sweep ticket job for the same pull request can run at the same time; each reads `ticket_label`, finds it missing, and both post, so the pull request gets two tickets. The `ticket_label` read in [severino-ticket](../src/notify/severino-ticket/README.md) is the only dedupe between them, and it is a read-then-write, not a lock. The window is small (the sweep only picks a bump left open `stale_minutes` after its last push), but it exists.
+
 ## Inputs
 
 | Input | Type | Required | Default | Description |
@@ -106,6 +108,15 @@ A private repository whose `base_branch` ruleset requires status checks needs, b
 | `SLACK_BOT_SEVERINO` | yes | Slack user ID of Severino |
 
 `mode: merge` fails at its first step when `APP_ID` or `APP_PRIVATE_KEY` is empty, so a secret the repository was not granted shows as a red run instead of a bump that never merges.
+
+## Outputs
+
+| Output | Description |
+|---|---|
+| `has_stale` | `mode: sweep`: `true` when the sweep found at least one bot bump still open `stale_minutes` after its last push without `ticket_label`, else `false`. Empty in `mode: merge` |
+| `stale` | `mode: sweep`: JSON list of those pull request numbers (`[]` when none), the list the ticket jobs run over. Empty in `mode: merge` |
+
+In a dry run both outputs are set the same way; the ticket jobs print their message and send nothing.
 
 ## Permissions
 

@@ -21,8 +21,8 @@ A pull request is routine only when all of these hold:
 | Body carries no note | The body mentions `Attention`, `New environment variables` or `Legacy patch`, or any `New Env Vars` cell of the components table is other than `-` |
 | Every commit is `ci-committer`'s | A commit is authored or committed by anyone else, or its signature is not verified by GitHub |
 | Only `<charts-path>/<chart>/Chart.yaml` and `<charts-path>/<chart>/values.yaml` are modified, for one chart | Any other file, an added or removed file, or two charts |
-| `Chart.yaml` changes only `appVersion` and `description` | `version`, dependencies or any other key changes |
-| `values.yaml` changes only leaves ending in `image.tag`, none added or removed | Any other leaf changes, or a key (an empty `[]` or `{}` included) is added or removed |
+| `Chart.yaml` changes only `appVersion` and `description` | `version`, dependencies or any other key changes, a change of type alone included (`false` to `0`) |
+| `values.yaml` changes only leaves ending in `image.tag`, none added or removed | Any other leaf changes, a change of type alone included (`1` to `true`), or a key (an empty `[]` or `{}` included) is added or removed; a list turned into a map keyed `"0"`, `"1"`... counts as removed and added keys |
 | Every changed version is a plain `X.Y.Z`, strictly higher, same major | A pre-release, a downgrade, a major bump, or no version changed at all |
 
 An empty `image.tag` stands for the chart's `appVersion`: the bot pinning `""` to exactly the new `appVersion` is compared as that upgrade. Pinning it to any other value is not routine, since not every template defaults an empty tag to `appVersion`.

@@ -4,7 +4,7 @@
 # Severino parses the message text into a ticket, so its format is a contract:
 #   <@BOT> helm chart PR review | <url> | Chart: <chart> | Reason: <reason>
 # Labels the pull request REVIEW_LABEL (keeps it off auto-merge) before posting, so the veto holds
-# even if the run dies after Slack accepted, and TICKET_LABEL (dedupe across runs) only once Slack
+# even if the run dies after Slack accepted (a failed veto fails the step, nothing is posted), and TICKET_LABEL (dedupe across runs) only once Slack
 # accepted the message. Writes sent=true|false to GITHUB_OUTPUT.
 #
 # env: GH_TOKEN REPO PR_NUMBER SLACK_BOT_TOKEN BOT_MENTION SLACK_CHANNEL TICKET_LABEL REVIEW_LABEL
@@ -69,9 +69,14 @@ if [ "${DRY_RUN:-false}" = "true" ]; then
 fi
 
 # The veto goes on first: once Slack accepts, a human owns the pull request, and a run that dies
-# right after must not leave it open to auto-merge.
-gh api "repos/${REPO}/issues/${PR_NUMBER}/labels" -f "labels[]=${REVIEW_LABEL}" >/dev/null \
-  || echo "::warning::The ${REVIEW_LABEL} label could not be added; the ticket is still sent, but the pull request is not vetoed off auto-merge"
+# right after must not leave it open to auto-merge. No veto, no ticket: a ticket without the veto
+# (and with the dedupe label) would leave the pull request open to auto-merge for good, while a
+# failed step leaves both labels off, so a later run tries again.
+if ! gh api "repos/${REPO}/issues/${PR_NUMBER}/labels" -f "labels[]=${REVIEW_LABEL}" >/dev/null; then
+  echo "::error::The ${REVIEW_LABEL} label could not be added; the ticket was not sent, so a later run tries again"
+  emit false
+  exit 1
+fi
 
 payload=$(jq -n --arg channel "$SLACK_CHANNEL" --arg text "$TEXT" '{channel: $channel, text: $text}')
 # Bounded: an endpoint that never answers must not hold the run open.

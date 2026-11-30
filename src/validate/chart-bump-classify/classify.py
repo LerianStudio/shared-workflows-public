@@ -98,8 +98,55 @@ def load_settings(env=None):
     return Settings(base, charts_path, committer, chart_file, head_sha)
 
 
+def key(name):
+    """A path element for a mapping key. The key's type is part of it, so `1:` and `"1":` (or
+    `true:` and `1:`, which Python hashes alike) stay apart."""
+    return ("key", type(name).__name__, name)
+
+
+def index(i):
+    """A path element for a list position, never equal to a key element: a list turned into a
+    map keyed "0", "1"... shows up as removed and added paths, not as the same leaves."""
+    return ("index", "int", i)
+
+
+IMAGE_TAG = (key("image"), key("tag"))
+
+
+def render(path):
+    """A path for a human: keys joined by dots, list positions in brackets, a key that is not a
+    string shown with its type (`imagePullSecrets[0].name`, `ports.int:80`)."""
+    out = ""
+    for kind, type_name, value in path:
+        if kind == "index":
+            out += f"[{value}]"
+        else:
+            name = value if type_name == "str" else f"{type_name}:{value!r}"
+            out += f".{name}" if out else name
+    return out or "<document>"
+
+
+def typed_keys(mapping):
+    """A mapping re-keyed by key(): `true:` and `1:` are two keys here, one in a dict."""
+    return {key(k): v for k, v in mapping.items()}
+
+
+def same(a, b):
+    """Equality that also compares types, all the way down. PyYAML loads `1` and `true` as
+    values Python calls equal (1 == True, 0 == False, 1 == 1.0), and a template does not read
+    them alike, so a change of type is a change."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        a_typed, b_typed = typed_keys(a), typed_keys(b)
+        return a_typed.keys() == b_typed.keys() and all(same(a_typed[k], b_typed[k]) for k in a_typed)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+    return a == b
+
+
 def leaves(node, path=()):
-    """Every scalar of a YAML document keyed by its path, lists indexed by position.
+    """Every scalar of a YAML document keyed by its path (a tuple of key()/index() elements).
 
     An empty map or list is a leaf too: adding or dropping `tls: []` changes what a
     template sees through hasKey, so it must show up in the comparison."""
@@ -107,13 +154,13 @@ def leaves(node, path=()):
         return {path: node}
     if isinstance(node, dict):
         out = {}
-        for key, value in node.items():
-            out.update(leaves(value, path + (str(key),)))
+        for name, value in node.items():
+            out.update(leaves(value, path + (key(name),)))
         return out
     if isinstance(node, list):
         out = {}
         for i, value in enumerate(node):
-            out.update(leaves(value, path + (str(i),)))
+            out.update(leaves(value, path + (index(i),)))
         return out
     return {path: node}
 
@@ -192,11 +239,16 @@ def check_files(files, chart_file):
 def check_chart_yaml(base_text, head_text):
     base, head = yaml.safe_load(base_text) or {}, yaml.safe_load(head_text) or {}
     rest = lambda d: {k: v for k, v in d.items() if k not in ("appVersion", "description")}
-    if rest(base) != rest(head):
-        changed = sorted(k for k in set(rest(base)) | set(rest(head)) if base.get(k) != head.get(k))
+    if not same(rest(base), rest(head)):
+        base_typed, head_typed = typed_keys(rest(base)), typed_keys(rest(head))
+        changed = sorted(
+            render((k,))
+            for k in base_typed.keys() | head_typed.keys()
+            if k not in base_typed or k not in head_typed or not same(base_typed[k], head_typed[k])
+        )
         raise NotRoutine(f"Chart.yaml changes more than appVersion/description: {changed}")
     changes = 0
-    if base.get("appVersion") != head.get("appVersion"):
+    if not same(base.get("appVersion"), head.get("appVersion")):
         check_version("Chart.yaml appVersion", base.get("appVersion"), head.get("appVersion"))
         changes += 1
     return changes
@@ -207,14 +259,14 @@ def check_values_yaml(base_text, head_text, base_app, head_app):
     appVersion", so the bot pinning '' to the new appVersion is compared as that upgrade."""
     base, head = leaves(yaml.safe_load(base_text) or {}), leaves(yaml.safe_load(head_text) or {})
     if set(base) != set(head):
-        diff = sorted(".".join(p) for p in set(base) ^ set(head))
+        diff = sorted(render(p) for p in set(base) ^ set(head))
         raise NotRoutine(f"values.yaml adds or removes keys: {diff}")
     changes = 0
     for path in sorted(base):
-        if base[path] == head[path]:
+        if same(base[path], head[path]):
             continue
-        dotted = ".".join(path)
-        if path[-2:] != ("image", "tag"):
+        dotted = render(path)
+        if path[-2:] != IMAGE_TAG:
             raise NotRoutine(f"values.yaml changes {dotted}, which is not an image tag")
         # Not every template defaults an empty tag to appVersion (a migrations image may follow
         # another component's tag), so '' is only read as appVersion when the bot pins it to
@@ -226,7 +278,7 @@ def check_values_yaml(base_text, head_text, base_app, head_app):
         else:
             old = base[path]
         new = head[path] if head[path] not in ("", None) else head_app
-        if old == new:
+        if same(old, new):
             continue
         check_version(f"values.yaml {dotted}", old, new)
         changes += 1

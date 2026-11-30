@@ -143,6 +143,11 @@ jobs:
           || needs.classify.outputs.routine != 'true'
           || !inputs.automerge_enabled)
     runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    # One ticket sender per pull request at a time, shared with chart-bump-merge.yml's
+    # ticket-stale: the second sender waits, then reads the dedupe label the first one added.
+    concurrency:
+      group: chart-bump-ticket-${{ github.repository }}-${{ inputs.pr_number }}
+      cancel-in-progress: false
     permissions:
       contents: read
       issues: write

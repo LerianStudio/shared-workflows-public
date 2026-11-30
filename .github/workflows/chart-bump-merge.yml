@@ -134,6 +134,13 @@ on:
       SLACK_BOT_SEVERINO:
         description: Slack user ID of Severino
         required: true
+    outputs:
+      has_stale:
+        description: "mode=sweep: true when the sweep found at least one bot bump still open past stale_minutes without a ticket; empty when mode=merge"
+        value: ${{ jobs.sweep.outputs.has_stale }}
+      stale:
+        description: "mode=sweep: JSON list of the stale pull request numbers (`[]` when none); empty when mode=merge"
+        value: ${{ jobs.sweep.outputs.stale }}
 
 permissions:
   contents: read
@@ -503,6 +510,11 @@ jobs:
     if: needs.sweep.outputs.has_stale == 'true'
     runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
     timeout-minutes: 5
+    # One ticket sender per pull request at a time, shared with chart-bump-automerge.yml's
+    # notify-severino: the second sender waits, then reads the dedupe label the first one added.
+    concurrency:
+      group: chart-bump-ticket-${{ github.repository }}-${{ matrix.pr }}
+      cancel-in-progress: false
     permissions:
       issues: write
       pull-requests: write

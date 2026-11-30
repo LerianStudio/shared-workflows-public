@@ -13,11 +13,17 @@ Used by [`chart-bump-automerge.yml`](../../../docs/chart-bump-automerge.md) (bum
 
 1. Reads the pull request. A pull request that is no longer open gets no ticket (`sent=false`).
 2. A pull request already carrying `ticket-label` gets no second ticket (`sent=false`).
-3. Adds `review-label`, the veto that keeps the pull request off auto-merge, before posting: a run that dies after Slack accepted still leaves the pull request vetoed. A failed label call is a warning and the ticket is still sent.
+3. Adds `review-label`, the veto that keeps the pull request off auto-merge, before posting: a run that dies after Slack accepted still leaves the pull request vetoed. A failed label call fails the step: nothing is posted to Slack and `ticket-label` is not added, so a later run tries again.
 4. Posts the mention to `slack-channel` with `chat.postMessage`. A refused message (`ok: false`) fails the step, and `ticket-label` is not added, so a later run tries again.
 5. Adds `ticket-label` (dedupe across runs) once Slack accepted. A failed label call is a warning: the ticket was sent, but a later run may send another one.
 
 Empty `slack-bot-token`, `bot-mention` or `slack-channel` fails the step outside a dry run.
+
+### Concurrent senders
+
+The `ticket-label` read in step 2 is the dedupe, and it is a read followed by a later write, not a lock: two runs that read the pull request before either adds the label both send. The callers narrow that window with a job-level concurrency group per pull request, `chart-bump-ticket-<repository>-<pr>` with `cancel-in-progress: false`, shared by chart-bump-automerge's `Notify Severino` and chart-bump-merge's sweep ticket jobs: the second one waits and then finds the label. GitHub keeps one running and one pending job per group, so a third sender cancels the one already pending; the one left still reads the label first, so at most one ticket goes out.
+
+chart-bump-merge's `merge` job is not in that group (its concurrency is keyed by `head_sha`). A ticket it sends for a failed CI or a failed merge can still race a sweep ticket for the same pull request, and then both are sent. That is a known limitation; the label read is the only dedupe between them.
 
 ### Message format
 
@@ -92,4 +98,4 @@ permissions:
 
 ## Tests
 
-`python3 src/notify/severino-ticket/test.py` drives `ticket.sh` with stub `gh` and `curl` on `PATH`, so nothing reaches GitHub or Slack. It pins the exact message bytes and covers: an open pull request sent once, with the veto label added before the Slack call and the dedupe label after it, an empty reason, an already labelled pull request, a closed or merged one, a dry run (no Slack call, no label, no token needed), sanitizing of `|`, newlines and length in `reason`, escaping of `&`, `<` and `>` in `reason` and the chart, the `chart` input over the branch name, a Slack refusal failing the step with only the veto label added, and the missing-config error.
+`python3 src/notify/severino-ticket/test.py` drives `ticket.sh` with stub `gh` and `curl` on `PATH`, so nothing reaches GitHub or Slack. It pins the exact message bytes and covers: an open pull request sent once, with the veto label added before the Slack call and the dedupe label after it, an empty reason, an already labelled pull request, a closed or merged one, a dry run (no Slack call, no label, no token needed), sanitizing of `|`, newlines and length in `reason`, escaping of `&`, `<` and `>` in `reason` and the chart, the `chart` input over the branch name, a Slack refusal failing the step with only the veto label added, a failed veto label failing the step with no Slack call and no dedupe label, and the missing-config error.

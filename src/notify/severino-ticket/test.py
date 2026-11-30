@@ -31,7 +31,11 @@ dir="$(dirname "$0")"
 printf '%s\\x1f' "$@" >> "$dir/gh.calls"; printf '\\x1e' >> "$dir/gh.calls"
 case "$1 $2" in
   "pr view") cat "$dir/pr.json" ;;
-  "api "*) echo "label ${*: -1}" >> "$dir/order"; exit 0 ;;
+  "api "*)
+    if [ -n "${FAIL_LABEL:-}" ] && [ "${*: -1}" = "labels[]=$FAIL_LABEL" ]; then
+      echo "label call refused" >&2; exit 1
+    fi
+    echo "label ${*: -1}" >> "$dir/order"; exit 0 ;;
   *) echo "unexpected gh call: $*" >&2; exit 2 ;;
 esac
 """
@@ -181,6 +185,16 @@ class SeverinoTicket(unittest.TestCase):
         self.assertIn("::error::Failed to send the Severino message", r.stdout)
         # The veto stays (in doubt, no auto-merge); without the dedupe label a later run retries.
         self.assertEqual(r.order, ["label labels[]=needs-human-review", "slack"])
+        self.assertEqual(r.outputs, {"sent": "false"})
+
+    def test_veto_label_failure_exits_1_without_slack(self):
+        r = run(FAIL_LABEL="needs-human-review")
+        self.assertEqual(r.code, 1)
+        self.assertIn("::error::The needs-human-review label could not be added", r.stdout)
+        # No veto, no ticket: neither Slack nor the dedupe label, so a later run tries again.
+        self.assertEqual(r.curl, [])
+        self.assertEqual(r.order, [])
+        self.assertEqual(len(r.label_calls), 1)
         self.assertEqual(r.outputs, {"sent": "false"})
 
     def test_pr_text_is_escaped_for_slack(self):
