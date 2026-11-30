@@ -5,6 +5,10 @@ A routine bump merges once CI is green, without a human review; anything else ke
 manual path. The rule fails closed: every condition below must hold, and an unexpected
 shape is not routine.
 
+The pull request's kind picks the rule. A head branch starting with DOCS_BRANCH_PREFIX is a
+`docs` pull request, judged by the docs rule at the end of this docstring; any other head
+branch is a `chart` bump, judged by this one:
+
     - when HEAD_SHA is set, the pull request's head and its last commit are that commit, so
       the verdict is about the exact commit the caller will act on (a later push is not judged);
     - the pull request targets BASE_BRANCH and is not a legacy chart line patch;
@@ -21,6 +25,15 @@ shape is not routine.
     - every changed version is a plain X.Y.Z, strictly higher and on the same major.
       A downgrade or a major bump goes to a human.
 
+The docs rule (a bot pull request that only adds or edits Markdown under a chart's docs
+directory, such as a generated upgrade guide):
+
+    - the same head pin and complete commit list as above;
+    - the pull request targets BASE_BRANCH and its title starts with `docs:` or `docs(`;
+    - every commit is CI_COMMITTER's, signed and verified;
+    - every file is added or modified (never removed or renamed) and is
+      <CHARTS_PATH>/<chart>/<DOCS_DIR>/<name>.md, all of one chart.
+
 Environment:
     GITHUB_REPOSITORY   owner/repo the pull request belongs to
     PR_NUMBER           pull request to classify
@@ -29,8 +42,12 @@ Environment:
     CHARTS_PATH         directory holding <chart>/Chart.yaml and <chart>/values.yaml
                         (default: charts; `.` for charts at the repository root)
     HEAD_SHA            optional 40-character commit the pull request head must be
+    DOCS_BRANCH_PREFIX  head branch prefix of the bot's docs pull requests
+                        (default: release/upgrade-doc-; never matches when empty)
+    DOCS_DIR            directory under <chart>/ holding the docs (default: docs;
+                        `.` for Markdown directly under <chart>/)
 
-Calls `gh api` (GH_TOKEN) and writes routine, reason and chart to GITHUB_OUTPUT. reason is
+Calls `gh api` (GH_TOKEN) and writes routine, reason, chart and kind to GITHUB_OUTPUT. reason is
 empty when the bump is routine. Any error other than "not routine" (a missing setting, an
 API failure, an unparsable file) exits non-zero, which the caller treats as "needs a human".
 """
@@ -59,6 +76,10 @@ ENV_VARS_ROW = re.compile(r"^\|\s*[^|]+\|\s*[^|]+\|\s*([^|]*?)\s*\|\s*$")
 
 DEFAULT_BASE_BRANCH = "main"
 DEFAULT_CHARTS_PATH = "charts"
+DEFAULT_DOCS_BRANCH_PREFIX = "release/upgrade-doc-"
+DEFAULT_DOCS_DIR = "docs"
+KIND_CHART = "chart"
+KIND_DOCS = "docs"
 
 
 class NotRoutine(Exception):
@@ -80,17 +101,26 @@ class Settings(NamedTuple):
     ci_committer: str
     chart_file: object  # compiled regex: group 1 is the chart name
     head_sha: str = ""  # when set, the pull request head and its last commit must be this commit
+    docs_branch_prefix: str = DEFAULT_DOCS_BRANCH_PREFIX  # "" turns the docs kind off
+    docs_file: object = None  # compiled regex: group 1 is the chart name
 
     def chart_yaml(self, chart):
         return f"{self.charts_path}/{chart}/Chart.yaml" if self.charts_path else f"{chart}/Chart.yaml"
 
 
-def normalize_charts_path(raw):
-    path = (raw or "").strip() or DEFAULT_CHARTS_PATH
+def normalize_charts_path(raw, default=DEFAULT_CHARTS_PATH):
+    path = (raw or "").strip() or default
     while path.startswith("./"):
         path = path[2:]
     path = path.strip("/")
     return "" if path in ("", ".") else path
+
+
+def docs_file_pattern(charts_path, docs_dir):
+    """<charts_path>/<chart>/<docs_dir>/<name>.md; group 1 is the chart name."""
+    prefix = re.escape(charts_path) + "/" if charts_path else ""
+    middle = re.escape(docs_dir) + "/" if docs_dir else ""
+    return re.compile(rf"^{prefix}([^/]+)/{middle}[^/]+\.md$")
 
 
 def load_settings(env=None):
@@ -105,7 +135,15 @@ def load_settings(env=None):
     head_sha = (env.get("HEAD_SHA") or "").strip().lower()
     if head_sha and not FULL_SHA.match(head_sha):
         raise ConfigError(f"HEAD_SHA {head_sha!r} is not a 40-character commit SHA")
-    return Settings(base, charts_path, committer, chart_file, head_sha)
+    # Unset falls back to the default; set to empty (or blank) turns the docs kind off, since an
+    # empty prefix would match every branch.
+    raw_prefix = env.get("DOCS_BRANCH_PREFIX")
+    docs_prefix = DEFAULT_DOCS_BRANCH_PREFIX if raw_prefix is None else raw_prefix.strip()
+    docs_dir = normalize_charts_path(env.get("DOCS_DIR"), DEFAULT_DOCS_DIR)
+    if ".." in docs_dir.split("/"):
+        raise ConfigError(f"DOCS_DIR {docs_dir!r} must stay inside the chart directory")
+    return Settings(base, charts_path, committer, chart_file, head_sha,
+                    docs_prefix, docs_file_pattern(charts_path, docs_dir))
 
 
 # Helm reads values.yaml and Chart.yaml through sigs.k8s.io/yaml, which runs go-yaml v2 and
@@ -418,6 +456,53 @@ def check_commits(commits, ci_committer):
             raise NotRoutine(f"commit {c['sha'][:7]} has no verified signature")
 
 
+def kind_of(pr, settings):
+    """docs when the head branch starts with the docs prefix, chart otherwise (also when the
+    head branch is unknown, which keeps the chart rule, the stricter one, as the fallback)."""
+    head_ref = pr.get("head_ref") or ""
+    prefix = settings.docs_branch_prefix
+    return KIND_DOCS if prefix and head_ref.startswith(prefix) else KIND_CHART
+
+
+def check_docs_metadata(pr, base_branch):
+    if pr["base"] != base_branch:
+        raise NotRoutine(f"base branch is {pr['base']}, not {base_branch}")
+    title = pr["title"]
+    if not (title.startswith("docs:") or title.startswith("docs(")):
+        raise NotRoutine(f"title {title!r} is not a docs: pull request")
+
+
+def check_docs_files(files, docs_file):
+    """Returns the chart name; every file must be an added or modified Markdown file under one
+    chart's docs directory."""
+    if not files:
+        raise NotRoutine("pull request changes no files")
+    charts = set()
+    for f in files:
+        m = docs_file.match(f["filename"])
+        if not m:
+            raise NotRoutine(f"{f['filename']} is outside the charts' docs Markdown")
+        if f["status"] not in ("added", "modified"):
+            raise NotRoutine(f"{f['filename']} is {f['status']}, not added or modified")
+        charts.add(m.group(1))
+    if len(charts) != 1:
+        raise NotRoutine(f"pull request touches the docs of several charts: {sorted(charts)}")
+    return charts.pop()
+
+
+def classify_docs(pr, files, commits, settings):
+    chart = ""
+    try:
+        check_head(settings.head_sha, pr.get("head"), commits)
+        check_commit_list(pr, commits)
+        check_docs_metadata(pr, settings.base_branch)
+        check_commits(commits, settings.ci_committer)
+        chart = check_docs_files(files, settings.docs_file)
+    except NotRoutine as e:
+        return False, str(e), chart
+    return True, f"routine docs update of {chart}: {len(files)} Markdown file(s) by {settings.ci_committer}", chart
+
+
 def check_files(files, chart_file):
     """Returns the chart name; every file must be a modified Chart.yaml or values.yaml of one chart."""
     if not files:
@@ -491,8 +576,13 @@ def classify(pr, files, commits, contents, settings=None):
     verdict either way (main() writes it to the output only when not routine).
 
     settings defaults to load_settings() from the environment, so an unset CI_COMMITTER
-    raises ConfigError instead of returning a verdict."""
+    raises ConfigError instead of returning a verdict.
+
+    A pr whose head_ref starts with the docs prefix is judged by the docs rule instead
+    (kind_of); contents is not read for it."""
     settings = settings or load_settings()
+    if kind_of(pr, settings) == KIND_DOCS:
+        return classify_docs(pr, files, commits, settings)
     chart = ""
     try:
         check_head(settings.head_sha, pr.get("head"), commits)
@@ -542,8 +632,9 @@ def main():
         sys.stderr.write(f"::error::PR_NUMBER {number!r} is not a pull request number\n")
         return 1
     p = json.loads(gh_api(f"repos/{repo}/pulls/{number}"))
-    pr = {"base": p["base"]["ref"], "head": p["head"]["sha"], "title": p["title"], "body": p["body"],
-          "commit_count": p.get("commits")}
+    pr = {"base": p["base"]["ref"], "head": p["head"]["sha"], "head_ref": p["head"].get("ref") or "",
+          "title": p["title"], "body": p["body"], "commit_count": p.get("commits")}
+    kind = kind_of(pr, settings)
     # Commits are read last: a push after the pull request read shows up as a different last
     # commit, which check_head refuses when HEAD_SHA pins the commit.
     files = [f for page in json.loads(gh_api(f"repos/{repo}/pulls/{number}/files", paginate=True)) for f in page]
@@ -558,7 +649,9 @@ def main():
         for c in page
     ]
     chart_file = settings.chart_file
-    paths = {f["filename"] for f in files if f["status"] == "modified" and chart_file.match(f["filename"])}
+    # A docs pull request is judged on its file list alone: nothing is read for it.
+    paths = set() if kind == KIND_DOCS else {
+        f["filename"] for f in files if f["status"] == "modified" and chart_file.match(f["filename"])}
     # The chart's Chart.yaml is read even when unchanged: its appVersion resolves empty image tags.
     paths |= {settings.chart_yaml(chart_file.match(path).group(1)) for path in paths}
     contents = {}
@@ -568,18 +661,19 @@ def main():
 
     routine, reason, chart = classify(pr, files, commits, contents, settings)
     reason = one_line(reason)
-    print(f"routine={routine}: {reason}")
+    print(f"kind={kind} routine={routine}: {reason}")
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
             out.write(
                 f"routine={'true' if routine else 'false'}\n"
                 f"reason={'' if routine else reason}\n"
                 f"chart={one_line(chart)}\n"
+                f"kind={kind}\n"
             )
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
-            verdict = "routine bump: merges when CI is green" if routine else "needs human review"
-            out.write(f"### Chart bump classification\n\n**{verdict}**\n\n{reason}\n")
+            verdict = "routine: merges when the checks are green" if routine else "needs human review"
+            out.write(f"### Chart bump classification ({kind})\n\n**{verdict}**\n\n{reason}\n")
     return 0
 
 

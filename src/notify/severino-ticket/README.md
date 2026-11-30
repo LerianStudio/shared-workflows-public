@@ -7,7 +7,7 @@
 
 Asks Severino, the Slack bot that opens review tickets, to open one for a chart bump pull request that needs a human: a bump the classifier did not call routine, or one whose CI failed. It sends the ticket **once per pull request** and labels the pull request so auto-merge leaves it alone.
 
-Used by [`chart-bump-automerge.yml`](../../../docs/chart-bump-automerge.md) (bump not routine) and [`chart-bump-merge.yml`](../../../docs/chart-bump-merge.md) (CI failed, or a bump left open too long).
+Used by [`chart-bump-automerge.yml`](../../../docs/chart-bump-automerge.md) (bump not routine) and [`chart-bump-merge.yml`](../../../docs/chart-bump-merge.md) (CI failed, or a bump left open too long), for chart bumps and for the bot's docs pull requests alike.
 
 ## Behavior
 
@@ -33,7 +33,7 @@ Severino parses the text, so the format is a contract and must not change:
 <@BOT> helm chart PR review | <pull request url> | Chart: <chart> | Reason: <reason>
 ```
 
-- `<chart>` is the `chart` input; when it is empty, the second segment of the head branch, `update/<chart>/<ref>-<timestamp>`.
+- `<chart>` is the `chart` input; when it is empty, the second segment of the head branch, `update/<chart>/<ref>-<timestamp>`. For a docs pull request (`release/upgrade-doc-<chart>-v<version>`) that fallback is `upgrade-doc-<chart>-v<version>`; the callers pass the classifier's `chart` wherever they have it, and only the sweep's stale ticket relies on the fallback.
 - `| Reason: ...` is left out when `reason` is empty.
 - `|` separates Severino's fields, so in `reason` and `<chart>` every `|` becomes `/`, every newline a space, and the text is cut (300 characters for `reason`, 100 for `<chart>`).
 - Slack reads `&`, `<` and `>` as markup (`<!channel>`, `<@U…>`, links), so in `reason` and `<chart>` they become `&amp;`, `&lt;` and `&gt;`, after the cut. The fixed `<@BOT>` mention and the pull request URL are sent as they are.
