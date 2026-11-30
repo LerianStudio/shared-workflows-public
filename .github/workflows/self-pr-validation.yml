@@ -272,6 +272,21 @@ jobs:
       - name: Run pr-commit-signatures behavioural tests
         run: python3 src/validate/pr-commit-signatures/test.py
 
+  # ----------------- PR Release Note Check Tests -----------------
+  pr-release-note-tests:
+    name: PR Release Note Check Tests
+    runs-on: ${{ vars.PUBLIC_RUNNERS || vars.FALLBACK_RUNNERS }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run PR release note check tests
+        run: node --test src/validate/pr-release-note/test.js
+
   # ----------------- Helm Update Chart Tests -----------------
   helm-update-chart-tests:
     name: Helm Update Chart Tests
@@ -305,6 +320,24 @@ jobs:
 
       - name: Run update_app_version tests
         run: bash tests/helm-update-chart/test-update-app-version.sh
+
+  # ----------------- Release Notes Cap Tests -----------------
+  release-notes-cap-tests:
+    name: Release Notes Cap Tests
+    runs-on: ${{ vars.PUBLIC_RUNNERS || vars.FALLBACK_RUNNERS }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lint release test scripts
+        run: shellcheck tests/release/*.sh
+
+      - name: Run release notes cap tests
+        run: bash tests/release/test-notes-cap.sh
 
   # ----------------- Trivy Installer Tests -----------------
   trivy-install-tests:
@@ -672,6 +705,38 @@ jobs:
           composite-schema-result: ${{ needs.composite-schema.result }}
           composite-schema-files: ${{ needs.changed-files.outputs.composite_files }}
 
+  # ----------------- Chart Bump Composite Tests -----------------
+  chart-bump-tests:
+    name: Chart Bump Composite Tests
+    runs-on: ${{ vars.PUBLIC_RUNNERS || vars.FALLBACK_RUNNERS }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # chart-bump-classify and chart-bump-obsolete parse Chart.yaml and values.yaml with PyYAML.
+      - name: Install dependencies
+        run: |
+          if ! python3 -c "import yaml" 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends python3-yaml
+          fi
+
+      - name: Run chart-bump-classify tests
+        run: python3 src/validate/chart-bump-classify/test.py
+
+      - name: Run chart-bump-checks tests
+        run: python3 src/validate/chart-bump-checks/test.py
+
+      - name: Run chart-bump-obsolete tests
+        run: python3 src/validate/chart-bump-obsolete/test.py
+
+      - name: Run severino-ticket tests
+        run: python3 src/notify/severino-ticket/test.py
+
   # ----------------- Slack Run Summary Tests -----------------
   slack-run-summary-tests:
     name: Slack Run Summary Tests
@@ -713,6 +778,7 @@ jobs:
       - integration-config-tests
       - gitops-chart-tooling-tests
       - pr-commit-signatures-tests
+      - pr-release-note-tests
       - helm-update-chart-tests
       - trivy-install-tests
       - non-doc-changes-tests
@@ -735,6 +801,7 @@ jobs:
       - codeql
       - lint-report
       - slack-run-summary-tests
+      - chart-bump-tests
     if: always() && github.event_name == 'pull_request' && github.event.pull_request.draft != true
     runs-on: ${{ vars.PUBLIC_RUNNERS || vars.FALLBACK_RUNNERS }}
     permissions:
