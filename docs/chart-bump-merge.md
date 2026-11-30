@@ -1,0 +1,242 @@
+<table border="0" cellspacing="0" cellpadding="0">
+  <tr>
+    <td><img src="https://github.com/LerianStudio.png" width="72" alt="Lerian" /></td>
+    <td><h1>chart-bump-merge</h1></td>
+  </tr>
+</table>
+
+Reusable workflow that merges a routine bot chart bump once its CI is green (`mode: merge`), or tickets the bot bumps left open too long (`mode: sweep`). It is the second half of [chart-bump-automerge](chart-bump-automerge.md), which classifies a bump when it is opened and sends the non-routine ones to Severino.
+
+Triggers cannot live in a `workflow_call` workflow, so the caller keeps them, together with the event filter, and passes what this workflow needs as inputs (`mode`, `head_sha`). The workflow never reads the triggering event's payload (`runs-on` reads only the repository's visibility, to keep public repositories on public runners), and nothing from the pull request is checked out or executed: the composites carry their own scripts.
+
+## Modes
+
+A first job, `Validate mode`, fails the run unless `mode` is exactly `merge` or `sweep`. Expressions compare strings ignoring case, so without it `MERGE` would run as `merge` and a typo would run nothing, silently.
+
+### `merge`
+
+Nothing waits on CI. The caller runs this mode for a few seconds each time a check on a bot branch completes, and passes the commit whose check completed as `head_sha`. Only the run that finds every check done does the merge.
+
+Every read is pinned to `head_sha`. A push after the triggering completion is judged by the run of the newer commit, never merged on this run's verdict.
+
+1. Finds the open pull request at `head_sha` that targets `base_branch`, was opened by `bot_login`, has a head branch starting with `branch_prefix` and comes from the same repository. None found: the run ends, successfully.
+2. Classifies it with [chart-bump-classify](../src/validate/chart-bump-classify/README.md) at `head_sha` (`head-sha` input): the pull request head and its last commit must both be `head_sha`. Not routine: the run ends (chart-bump-automerge already sent the ticket, or the head moved and a newer run decides). A classification error fails the run.
+3. Waits 10 seconds, so the completion that triggered the run shows in the checks API, then reads the checks with [chart-bump-checks](../src/validate/chart-bump-checks/README.md) at `head_sha` (a head other than `head_sha` before or after the read is `pending`):
+   - `pending`: the run ends; a later completion decides.
+   - `failed`: sends the Severino ticket with [severino-ticket](../src/notify/severino-ticket/README.md) (`CI failed on a routine bump: <detail>`).
+   - `green`: goes on.
+4. Re-reads the pull request, up to 6 times 5 seconds while GitHub still computes `mergeable`. It carries `review_label`: left to a human. Its head moved, it was retargeted or closed: a newer run decides. Not mergeable: Severino ticket.
+5. Mints the push bot app token (`APP_ID` / `APP_PRIVATE_KEY`) for this repository only, with only `contents: write` and `pull-requests: write`. Reads the checks again and classifies again, both at `head_sha`, and re-reads the labels; a label read that fails stops the run without merging. Then runs `gh pr merge --<merge_method> --admin --match-head-commit <head_sha>` with `merge_marker` as the commit body, and posts an audit comment in the bot's name, in place of the approving review it cannot leave.
+6. A merge attempt that fails (the last classification or label read included) sends a Severino ticket.
+
+The job runs only when `automerge_enabled` is `true`. Runs for the same `head_sha` queue instead of cancelling each other: each reads the live state, so the last one decides.
+
+### `sweep`
+
+Safety net for the event-driven merge. An event can be missed: GitHub drops `check_run` for suites tied to Actions, a conflicting pull request runs no CI, an API read fails on the last completion. The sweep lists the bot bumps still open `stale_minutes` after their last push (the head commit's committer date, not the opening date) and without `ticket_label`, and tickets each one in its own matrix job (`fail-fast: false`, so one failed ticket does not stop the others). When no bump is stale, the ticket job is skipped. The sweep never merges.
+
+## Requirements on the caller repository
+
+**Bypass.** `--admin` makes `gh` use the push bot app's bypass. The app must be an **always-bypass** actor on the ruleset of `base_branch`. The bypass skips the review requirement; CI is enforced by this workflow, which reads the checks twice, the second time right before the merge.
+
+**Required status checks.** A ruleset may require status checks: the workflow merges only when every check in `required_checks` passed, and `--admin` lets the bypass actor merge regardless of the ruleset. List in `required_checks` every check the ruleset requires, or the workflow may merge before one of them has passed. Checks are matched by name only (see [Known limitations](#known-limitations)).
+
+**Merge marker.** The bot's push, unlike `GITHUB_TOKEN`'s, triggers workflows. A release workflow that skips the push bot's own pushes (its release commits) has to let this merge through, and matches `merge_marker` in the head commit message to do so:
+
+```yaml
+if: >-
+  github.event_name == 'push'
+  && (github.actor != '<bot-login>'
+      || contains(github.event.head_commit.message, 'Auto-merged-by: chart-bump-automerge'))
+```
+
+Change `merge_marker` and that condition together, or leave the default. A release workflow that skips every push of the bot releases nothing from an auto-merged bump until it adds this exception.
+
+**One ticket per bump.** [helm-update-chart](helm-update-chart.md) posts the Severino mention for every bump it opens when it receives `SLACK_BOT_SEVERINO`. With auto-merge in place that mention comes from chart-bump-automerge and this workflow, and only for bumps that need a human. In the same change that adds the auto-merge callers, the repository's helm-update-chart caller must withhold `SLACK_BOT_SEVERINO` for mainline updates, or every bump is ticketed twice. A legacy patch targets a maintenance line, which auto-merge does not watch, so it keeps the mention. `LerianStudio/helm` does it in its `app-sync.yml`:
+
+```yaml
+    secrets:
+      SLACK_BOT_SEVERINO: ${{ format('{0}', fromJSON(inputs.payload).is_legacy_patch) == 'true' && secrets.SLACK_BOT_SEVERINO || '' }}
+```
+
+**Ignored checks.** The checks of the auto-merge workflows themselves are left out of the evaluation by name. When a reusable workflow is called from a job, GitHub names its checks `<caller job> / <job name>` (for example `automerge / Classify chart bump`). An entry of `ignored_checks` matches both forms, so the default list covers any caller job id.
+
+### Private caller with required status checks
+
+A private repository whose `base_branch` ruleset requires status checks needs, before `AUTOMERGE_ENABLED` is turned on:
+
+1. The push bot app as an **always-bypass** actor on the `base_branch` ruleset, and every check the ruleset requires listed in `required_checks`.
+2. The merge marker exception in its release workflow, if that workflow skips the bot's pushes.
+3. Its helm-update-chart caller withholding `SLACK_BOT_SEVERINO` for mainline updates (see [One ticket per bump](#requirements-on-the-caller-repository)).
+
+## Known limitations
+
+- **Checks are matched by name only.** `required_checks`, `ignored_checks` and `non_blocking_pending` compare names. Any check run or commit status with a required name counts as that check, whichever app or workflow reported it. Anyone who can report a status on the repository can therefore satisfy a required check; keep the set of apps and tokens with `statuses: write` or `checks: write` small.
+
+## Inputs
+
+| Input | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `mode` | string | yes | — | Exactly `merge` or `sweep`. Anything else fails the `Validate mode` job |
+| `head_sha` | string | for `merge` | `''` | Commit whose check completed; every read and the merge are pinned to it. `mode: merge` fails without a 40-character SHA |
+| `automerge_enabled` | boolean | no | `false` | Kill switch: `mode: merge` does nothing unless `true` |
+| `bot_login` | string | yes | — | Login that opens the chart bump pull requests |
+| `branch_prefix` | string | no | `update/` | Head branch prefix of the bot's pull requests |
+| `base_branch` | string | no | `main` | Branch the bumps target |
+| `charts_path` | string | no | `charts` | Directory holding `<chart>/Chart.yaml` and `<chart>/values.yaml` |
+| `ci_committer` | string | yes | — | Login every commit of a routine bump must be authored and committed by |
+| `required_checks` | string | yes | — | Newline-separated check names that must exist and pass. A missing or skipped one is not green |
+| `ignored_checks` | string | no | `["Classify chart bump","Notify Severino","Validate mode","Merge routine bump"]` | JSON list of check names left out entirely; an entry also matches `<caller job> / <entry>` |
+| `non_blocking_pending` | string | no | `[]` | JSON list of check names that may still be pending at merge time; a failure still blocks |
+| `stale_minutes` | number | no | `90` | Minutes after its last push a bot bump is ticketed by the sweep |
+| `merge_method` | string | no | `merge` | `merge`, `squash` or `rebase` |
+| `merge_marker` | string | no | `Auto-merged-by: chart-bump-automerge` | Merge commit body, matched by the caller's release workflow |
+| `review_label` | string | no | `needs-human-review` | Veto label: a pull request carrying it is never merged |
+| `ticket_label` | string | no | `severino-ticket-sent` | Marks a pull request whose ticket was sent; the sweep skips it |
+| `slack_channel` | string | yes | — | Slack channel ID the Severino mention goes to |
+| `dry_run` | boolean | no | `false` | Every read runs and the run logs what it would do: no merge, no comment, and the tickets print their message without sending it or adding a label |
+
+## Secrets
+
+| Secret | Required | Description |
+|---|---|---|
+| `APP_ID` | for `merge` | Push bot GitHub App ID. The app must bypass the `base_branch` ruleset |
+| `APP_PRIVATE_KEY` | for `merge` | Push bot GitHub App private key |
+| `SLACK_BOT_TOKEN_HELM` | yes | Slack bot token that posts the Severino mention |
+| `SLACK_BOT_SEVERINO` | yes | Slack user ID of Severino |
+
+`mode: merge` fails at its first step when `APP_ID` or `APP_PRIVATE_KEY` is empty, so a secret the repository was not granted shows as a red run instead of a bump that never merges.
+
+## Permissions
+
+The calling job must grant `contents: read`, `checks: read`, `issues: write` and `pull-requests: write` in both modes. GitHub checks the permissions of every job of a called workflow against the caller's grant when the run starts, skipped jobs included, so a sweep caller without `checks: read` is refused even though only the merge job uses it.
+
+The merge itself is made with the push bot app token, not `GITHUB_TOKEN`, scoped to the calling repository and to `contents: write` and `pull-requests: write`.
+
+## Caller
+
+Each caller holds the triggers and the event filter. `workflow_run` and `check_run` run from the default branch with the repository's secrets, and the workflow executes nothing from the pull request, so neither carries untrusted code.
+
+`workflow_run` lists the repository's `pull_request` workflows. `check_run` covers the checks of other apps, whose completion no `workflow_run` reports; GitHub Actions' own check runs are filtered out, as `workflow_run` already reports them and this workflow's own completion would otherwise trigger it again. Checks of `pull_request_target` workflows (a PR title check, for example) reach no `workflow_run` here, so they go in `non_blocking_pending`: they may still be pending at merge time, and a failure still blocks.
+
+The names below are placeholders: `<bot-login>` is the push bot's login (`<app-slug>[bot]`), `<ci-committer>` the login its commits carry, and the workflow and check names are the repository's own.
+
+```yaml
+name: Chart Bump Merge
+
+on:
+  workflow_run:
+    workflows:
+      - Chart Lint
+      - Chart Install Test
+    types: [completed]
+  check_run:
+    types: [completed]
+  schedule:
+    - cron: '23 */2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  merge:
+    # Filtered here so the many unrelated completions cost no runner.
+    if: >-
+      vars.AUTOMERGE_ENABLED == 'true'
+      && ((github.event_name == 'workflow_run'
+           && github.event.workflow_run.event == 'pull_request'
+           && startsWith(github.event.workflow_run.head_branch, 'update/'))
+          || (github.event_name == 'check_run'
+              && github.event.check_run.app.slug != 'github-actions'
+              && startsWith(github.event.check_run.check_suite.head_branch, 'update/')))
+    permissions:
+      contents: read
+      checks: read
+      issues: write
+      pull-requests: write
+    uses: LerianStudio/shared-workflows-public/.github/workflows/chart-bump-merge.yml@tier-1
+    with:
+      mode: merge
+      head_sha: ${{ github.event.workflow_run.head_sha || github.event.check_run.head_sha }}
+      automerge_enabled: ${{ vars.AUTOMERGE_ENABLED == 'true' }}
+      bot_login: <bot-login>
+      ci_committer: <ci-committer>
+      required_checks: |-
+        Lint
+        Install test
+      non_blocking_pending: '["Validate PR title"]'
+      slack_channel: ${{ vars.SLACK_CHANNEL }}
+    secrets:
+      APP_ID: ${{ secrets.PUSH_BOT_APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.PUSH_BOT_PRIVATE_KEY }}
+      SLACK_BOT_TOKEN_HELM: ${{ secrets.SLACK_BOT_TOKEN }}
+      SLACK_BOT_SEVERINO: ${{ secrets.SLACK_BOT_SEVERINO }}
+
+  sweep:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      checks: read
+      issues: write
+      pull-requests: write
+    uses: LerianStudio/shared-workflows-public/.github/workflows/chart-bump-merge.yml@tier-1
+    with:
+      mode: sweep
+      bot_login: <bot-login>
+      ci_committer: <ci-committer>
+      required_checks: |-
+        Lint
+        Install test
+      slack_channel: ${{ vars.SLACK_CHANNEL }}
+    secrets:
+      SLACK_BOT_TOKEN_HELM: ${{ secrets.SLACK_BOT_TOKEN }}
+      SLACK_BOT_SEVERINO: ${{ secrets.SLACK_BOT_SEVERINO }}
+```
+
+`required_checks` and `ci_committer` are required inputs, so the sweep passes them too, although it reads neither. `ignored_checks` keeps its default: it already covers the auto-merge workflows' own checks under any caller job id.
+
+## Testing
+
+The workflow calls its composites at `@v1`, which does not contain them until they are released. Before release, a branch test must temporarily point every composite `uses:` in this workflow (`src/validate/chart-bump-classify@v1`, `src/validate/chart-bump-checks@v1`, `src/notify/severino-ticket@v1`) at the branch, and revert them to `@v1` before merging (`git grep '@feature/' .github/workflows/chart-bump-*.yml` must come out empty).
+
+Then run with `dry_run: true` from a `workflow_dispatch` caller pinned to the branch. Every read runs; the log says which pull request would be merged, and the tickets print their message without sending it:
+
+```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [merge, sweep]
+      head_sha:
+        type: string
+        default: ''
+
+jobs:
+  test:
+    permissions:
+      contents: read
+      checks: read
+      issues: write
+      pull-requests: write
+    uses: LerianStudio/shared-workflows-public/.github/workflows/chart-bump-merge.yml@<branch>
+    with:
+      mode: ${{ inputs.mode }}
+      head_sha: ${{ inputs.head_sha }}
+      automerge_enabled: true
+      dry_run: true
+      bot_login: <bot-login>
+      ci_committer: <ci-committer>
+      required_checks: |-
+        Lint
+        Install test
+      slack_channel: ${{ vars.SLACK_CHANNEL }}
+    secrets:
+      APP_ID: ${{ secrets.PUSH_BOT_APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.PUSH_BOT_PRIVATE_KEY }}
+      SLACK_BOT_TOKEN_HELM: ${{ secrets.SLACK_BOT_TOKEN }}
+      SLACK_BOT_SEVERINO: ${{ secrets.SLACK_BOT_SEVERINO }}
+```
+
+`dry_run` mints the push bot token too, so the run also proves the app secrets are wired.
