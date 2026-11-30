@@ -393,6 +393,7 @@ jobs:
           ROUTINE: ${{ steps.classify-final.outputs.routine }}
           ROUTINE_REASON: ${{ steps.classify-final.outputs.reason }}
           REVIEW_LABEL: ${{ inputs.review_label }}
+          BASE_BRANCH: ${{ inputs.base_branch }}
           MERGE_METHOD: ${{ inputs.merge_method }}
           MERGE_MARKER: ${{ inputs.merge_marker }}
           DRY_RUN: ${{ inputs.dry_run }}
@@ -407,12 +408,19 @@ jobs:
             echo "Not routine at ${HEAD_SHA} on the last classification (${ROUTINE_REASON:-no verdict}); not merging"
             exit 0
           fi
-          # The sweep or a human may have sent it to review since the ready step read the labels.
-          # Fails closed: labels that cannot be read are no proof the veto is absent.
-          if ! labels=$(GH_TOKEN="$CHECKS_TOKEN" gh pr view "$PR_NUMBER" --repo "$REPO" --json labels --jq '.labels[].name'); then
-            echo "::error::Could not read the labels of #${PR_NUMBER}, so the ${REVIEW_LABEL} veto cannot be ruled out; not merging"
+          # The last read before the merge: the sweep or a human may have sent it to review, and a
+          # retarget keeps the head SHA, so --match-head-commit alone would not catch it.
+          # Fails closed: a state that cannot be read is no proof the veto is absent.
+          if ! state=$(GH_TOKEN="$CHECKS_TOKEN" gh pr view "$PR_NUMBER" --repo "$REPO" --json labels,baseRefName,headRefOid,state); then
+            echo "::error::Could not read #${PR_NUMBER}, so the ${REVIEW_LABEL} veto and the base cannot be checked; not merging"
             exit 1
           fi
+          if ! jq -e --arg sha "$HEAD_SHA" --arg base "$BASE_BRANCH" \
+              '.state == "OPEN" and .baseRefName == $base and .headRefOid == $sha' <<<"$state" >/dev/null; then
+            echo "Pull request was retargeted, moved or closed since the last classification; not merging"
+            exit 0
+          fi
+          labels=$(jq -r '.labels[].name' <<<"$state")
           if grep -qxF -- "$REVIEW_LABEL" <<<"$labels"; then
             echo "Pull request now carries ${REVIEW_LABEL}; leaving it to a human"
             exit 0
@@ -493,6 +501,11 @@ jobs:
             pushed=$(gh api "repos/${REPO}/commits/${sha}" --jq '.commit.committer.date')
             [[ "$pushed" < "$cutoff" ]] && stale+=("$n")
           done <<<"$candidates"
+          # A matrix holds at most 256 jobs: ticket the first 256, the next sweep takes the rest.
+          if [ "${#stale[@]}" -gt 256 ]; then
+            echo "::warning::${#stale[@]} stale chart bumps; ticketing the first 256, the next sweep takes the rest"
+            stale=("${stale[@]:0:256}")
+          fi
           json=$(printf '%s\n' "${stale[@]}" | jq -cRn '[inputs | select(length > 0) | tonumber]')
           echo "stale=${json}" >> "$GITHUB_OUTPUT"
           if [ "${#stale[@]}" -eq 0 ]; then

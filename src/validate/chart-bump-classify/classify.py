@@ -326,6 +326,8 @@ def same(a, b):
         return a_typed.keys() == b_typed.keys() and all(same(a_typed[k], b_typed[k]) for k in a_typed)
     if isinstance(a, list):
         return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+    if isinstance(a, float) and a == b:
+        return math.copysign(1.0, a) == math.copysign(1.0, b)  # 0.0 and -0.0 render differently
     return a == b
 
 
@@ -371,6 +373,19 @@ def check_head(head_sha, pr_head, commits):
     last = commits[-1]["sha"] if commits else None
     if last != head_sha:
         raise NotRoutine(f"last commit is {str(last)[:7]}, not the expected head {head_sha[:7]}")
+
+
+def check_commit_list(pr, commits):
+    """The commits endpoint lists at most 250 commits, even paginated, so a longer pull request
+    would be judged on part of its history. When main() read the pull request, the list must be
+    complete (its length is the pull request's commit count) and end at the pull request head."""
+    if "commit_count" not in pr:
+        return
+    if pr["commit_count"] != len(commits):
+        raise NotRoutine(f"commit list has {len(commits)} of {pr['commit_count']} commits (the API caps it at 250)")
+    last = commits[-1]["sha"] if commits else None
+    if last != pr.get("head"):
+        raise NotRoutine(f"last listed commit is {str(last)[:7]}, not the pull request head {str(pr.get('head'))[:7]}")
 
 
 def check_metadata(pr, base_branch):
@@ -481,6 +496,7 @@ def classify(pr, files, commits, contents, settings=None):
     chart = ""
     try:
         check_head(settings.head_sha, pr.get("head"), commits)
+        check_commit_list(pr, commits)
         check_metadata(pr, settings.base_branch)
         check_commits(commits, settings.ci_committer)
         chart = check_files(files, settings.chart_file)
@@ -526,7 +542,8 @@ def main():
         sys.stderr.write(f"::error::PR_NUMBER {number!r} is not a pull request number\n")
         return 1
     p = json.loads(gh_api(f"repos/{repo}/pulls/{number}"))
-    pr = {"base": p["base"]["ref"], "head": p["head"]["sha"], "title": p["title"], "body": p["body"]}
+    pr = {"base": p["base"]["ref"], "head": p["head"]["sha"], "title": p["title"], "body": p["body"],
+          "commit_count": p.get("commits")}
     # Commits are read last: a push after the pull request read shows up as a different last
     # commit, which check_head refuses when HEAD_SHA pins the commit.
     files = [f for page in json.loads(gh_api(f"repos/{repo}/pulls/{number}/files", paginate=True)) for f in page]

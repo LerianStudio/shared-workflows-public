@@ -317,6 +317,9 @@ class StrictYaml(Verdicts):
             with self.subTest(text=text):
                 self.values(f"rate: {text}\n", f"rate: {text}\n", "ambiguous YAML 1.1 scalar")
 
+    def test_zero_float_sign_change_is_manual(self):
+        self.values("rate: 0.0\n", "rate: -0.0\n", "rate")
+
     def test_plain_decimals_stay_routine(self):
         extra = "a: 0.5\nb: -12.25\nc: 100.0\n"
         self.assertRoutine(self.run_case(values=(VALUES_BASE + extra, VALUES_HEAD + extra)))
@@ -439,12 +442,15 @@ class HeadPin(Verdicts):
 class Main(unittest.TestCase):
     """main() against a fake `gh api`: the outputs the composite exposes."""
 
-    def fake_gh(self, title=TITLE, prefix="charts", head="h", last_commit="abcdef1234"):
+    def fake_gh(self, title=TITLE, prefix="charts", head="abcdef1234", last_commit=None, extra_commits=0, count=None):
+        last_commit = head if last_commit is None else last_commit
         chart, values = f"{prefix}/product-console/Chart.yaml", f"{prefix}/product-console/values.yaml"
-        pr = {"base": {"ref": "main", "sha": "b"}, "head": {"sha": head}, "title": title, "body": BODY}
+        pr = {"base": {"ref": "main", "sha": "b"}, "head": {"sha": head}, "title": title, "body": BODY,
+              "commits": (1 + extra_commits) if count is None else count}
         files = [[{"filename": chart, "status": "modified"}, {"filename": values, "status": "modified"}]]
-        commits = [[{"sha": last_commit, "author": {"login": COMMITTER}, "committer": {"login": COMMITTER},
-                     "commit": {"verification": {"verified": True}}}]]
+        bot = lambda sha: {"sha": sha, "author": {"login": COMMITTER}, "committer": {"login": COMMITTER},
+                           "commit": {"verification": {"verified": True}}}
+        commits = [[bot(f"{i:040x}") for i in range(extra_commits)] + [bot(last_commit)]]
         texts = {(chart, "b"): CHART_BASE, (chart, head): CHART_HEAD, (values, "b"): VALUES_BASE, (values, head): VALUES_HEAD}
 
         def gh_api(path, raw=False, paginate=False):
@@ -509,6 +515,17 @@ class Main(unittest.TestCase):
         code, outputs, err = self.run_main({"CI_COMMITTER": COMMITTER, "HEAD_SHA": "main"}, self.fake_gh())
         self.assertEqual((code, outputs), (1, {}))
         self.assertIn("HEAD_SHA", err)
+
+    def test_truncated_commit_list_is_manual(self):
+        # The API answers 250 commits for a longer pull request; unpinned, the gap must still show.
+        code, outputs, _ = self.run_main({"CI_COMMITTER": COMMITTER}, self.fake_gh(extra_commits=249, count=251))
+        self.assertEqual((code, outputs["routine"]), (0, "false"))
+        self.assertIn("250 of 251 commits", outputs["reason"])
+
+    def test_list_not_ending_at_the_head_is_manual(self):
+        code, outputs, _ = self.run_main({"CI_COMMITTER": COMMITTER}, self.fake_gh(head=SHA, last_commit=OTHER_SHA))
+        self.assertEqual(outputs["routine"], "false")
+        self.assertIn("not the pull request head", outputs["reason"])
 
     def test_bad_pr_number_fails(self):
         code, outputs, err = self.run_main({"CI_COMMITTER": COMMITTER, "PR_NUMBER": "7/../../x"}, self.fake_gh())
