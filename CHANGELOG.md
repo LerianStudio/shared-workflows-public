@@ -1,5 +1,91 @@
 # Shared-workflows-public Changelog
 
+## [1.12.5](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.12.5)
+
+🛠️ Fixes:
+- The `codeql-init` and `codeql-analyze` composites now use `github/codeql-action` `v4.39.5`, the same version the workflows use. (#69, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.12.4...v1.12.5)
+
+---
+
+## [1.12.4](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.12.4)
+
+🧰 Maintenance:
+- Updated dependencies, including `actions/create-github-app-token` from `3.3.0` to `3.4.0` and a group of four updates to the GitHub security-related dependencies.
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.12.3...v1.12.4)
+
+---
+
+## [1.12.3](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.12.3)
+
+🧰 Maintenance:
+- Bumped the `actions/setup-go` dependency from `7.0.0` to `7.1.0` in the actions-core group. (#55, @dependabot)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.12.2...v1.12.3)
+
+---
+
+## [1.12.2](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.12.2)
+
+✨ Features:
+- Release notes longer than `release_notes_max_chars` no longer stop the release. The GitHub Release body is cut to the limit and ends with a link to the full list of changes. Set `truncate_oversized_release_notes: false` to keep the previous behavior of failing. (#66, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.12.1...v1.12.2)
+
+---
+
+## [1.12.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.12.1)
+
+🛠️ Fixes:
+- The release-notes size guard no longer crashes with "Argument list too long" when release notes exceed 128 KiB; it now reports the oversize error it was meant to. (#65, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.12.0...v1.12.1)
+
+---
+
+## [1.12.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.12.0)
+
+✨ Features:
+- `pr-validation` now warns, without blocking, when a `feat` or `fix` pull request omits the `## Release note` section or leaves it empty, if the repository's PR template asks for that section. Repositories whose template has no such section see no change. (#64, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.11.0...v1.12.0)
+
+---
+
+## [1.11.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.11.0)
+
+✨ Features:
+- Added a composite in `pr-validation` that checks a pull request's release note section. No workflow calls it yet, so existing runs are unaffected. (#63, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.10.1...v1.11.0)
+
+---
+
+## [1.10.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.10.1)
+
+🛠️ Fixes:
+- Release notes no longer open with an extra line naming the repository and version above the first section, as the notes for `v1.10.0` did. Any text above the first section header is now removed from notes built from pull requests, and notes built only from commit subjects are unchanged. (#62, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.10.0...v1.10.1)
+
+---
+
+## [1.10.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.10.0)
+
+Release notes for shared-workflows-public `v1.10.0`
+
+✨ Features:
+- The changelog generator is now called `release-notes`, because it takes its model from the `CHANGELOG_MODEL` variable and defaults to `anthropic/claude-sonnet-5.5`, not OpenAI. There is a new `release-notes.yml` workflow that takes a `model` input and a `src/changelog/release-notes` composite action that takes a `model` input. `release.yml` also gains a `changelog_model` input. The model is chosen in this order: `changelog_model`, then `openai_model`, then `vars.CHANGELOG_MODEL`, then `anthropic/claude-sonnet-5.5`. (#61, @bedatty)
+
+🔄 Behavior changes:
+- `gptchangelog.yml`, the `src/changelog/gptchangelog` action and the `openai_model` input of `release.yml` are deprecated but still work with all their previous inputs and outputs. The workflow maps `openai_model` to `model`, and the action forwards to `src/changelog/release-notes@v1` and prints a deprecation notice. Move to `release-notes.yml`, `src/changelog/release-notes` and `changelog_model` when convenient, following the migration section in `docs/release-notes.md`. The new `release-notes.yml` no longer has the `runner_type`, `shared_paths` and `path_level` inputs, which already had no effect. (#61, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.9.0...v1.10.0)
+
+---
+
 ## [1.9.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.9.0)
 
 ✨ Features:

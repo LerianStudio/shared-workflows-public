@@ -307,7 +307,9 @@ request:
 
 - the title and author;
 - the `## Release note` section, or `## Description` when there is none, or the first paragraph
-  of a body without headings;
+  of a body without headings. A repository whose PR template carries the `## Release note`
+  section gets a warning from `pr-validation` on each `feat`/`fix` pull request that leaves it
+  out ([`pr-release-note`](../src/validate/pr-release-note/README.md));
 - the `## Breaking Changes` (or `## Action required`) section, unless it says `None`.
 
 Promotion pull requests (head `develop`, `release-candidate`, `main` or `master`) are never a
@@ -321,6 +323,7 @@ follows the number of pull requests, not of lines changed.
 
 **Checks on the answer**, deterministic and never failing the release:
 
+- a title or introduction the model wrote above the first section header is dropped;
 - every `feat`/`fix` pull request must be cited as `#N`; one the model left out is appended under
   `📌 Other changes:` with its title;
 - every backticked name the notes cite (route, environment variable, error code, event) is looked

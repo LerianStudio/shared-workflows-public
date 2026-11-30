@@ -1,0 +1,171 @@
+name: Chart Bump Auto-merge
+
+# Classifies a chart bump pull request opened by a bot, and sends anything that is not
+# routine to a human through the Severino review ticket. "Routine" is decided by the
+# chart-bump-classify composite: only appVersion/image.tag raised within the same major
+# (plus a description reflow), no new env vars, no other key, file or author. Its README
+# is the full rule.
+#
+# A routine bump is merged by chart-bump-merge.yml, which runs each time a CI check
+# completes and merges on the last one, instead of a runner waiting on CI here.
+#
+# Fails closed: a classifier failure, a non-routine bump, or auto-merge turned off all
+# send the ticket. Nothing from the pull request is checked out or executed; the
+# classifier reads the files through the API. That is what makes the caller's
+# pull_request_target trigger safe.
+#
+# workflow_call only. The trigger and the event filter (bot author, branch prefix,
+# same-repository head) live in the caller, which passes pr_number and head_sha explicitly;
+# this file never reads the event payload (runs-on reads the repository's visibility, to keep
+# public repositories on public runners). See docs/chart-bump-automerge.md.
+
+on:
+  workflow_call:
+    inputs:
+      pr_number:
+        description: Pull request to classify
+        required: true
+        type: number
+      head_sha:
+        description: "Optional commit the verdict is pinned to (the caller passes the pull request's head SHA from its event); a pull request whose head or last commit is another commit is not routine. Empty classifies the live head"
+        required: false
+        type: string
+        default: ''
+      automerge_enabled:
+        description: Kill switch. When false every bump is ticketed, routine or not
+        required: false
+        type: boolean
+        default: false
+      ci_committer:
+        description: Login every commit of the bump must be authored and committed by
+        required: true
+        type: string
+      base_branch:
+        description: Branch a routine bump must target
+        required: false
+        type: string
+        default: 'main'
+      charts_path:
+        description: Directory holding <chart>/Chart.yaml and <chart>/values.yaml
+        required: false
+        type: string
+        default: 'charts'
+      review_label:
+        description: Veto label added with the ticket; keeps the pull request off auto-merge
+        required: false
+        type: string
+        default: 'needs-human-review'
+      ticket_label:
+        description: Dedupe label; a pull request carrying it is not ticketed again
+        required: false
+        type: string
+        default: 'severino-ticket-sent'
+      slack_channel:
+        description: Slack channel ID the Severino mention goes to
+        required: true
+        type: string
+      dry_run:
+        description: Classify and print the ticket that would be sent; send nothing, add no label
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      SLACK_BOT_TOKEN_HELM:
+        description: Slack bot token that posts the Severino mention
+        required: true
+      SLACK_BOT_SEVERINO:
+        description: Slack user ID of Severino
+        required: true
+    outputs:
+      routine:
+        description: Whether the bump is routine (true/false); empty when the classifier failed
+        value: ${{ jobs.classify.outputs.routine }}
+      reason:
+        description: Why the bump is not routine (one line, empty when routine)
+        value: ${{ jobs.classify.outputs.reason }}
+
+# Least privilege: read by default, escalate per job.
+permissions:
+  contents: read
+
+jobs:
+  classify:
+    name: Classify chart bump
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      routine: ${{ steps.classify.outputs.routine }}
+      reason: ${{ steps.classify.outputs.reason }}
+      chart: ${{ steps.classify.outputs.chart }}
+    steps:
+      - name: Classify
+        id: classify
+        uses: LerianStudio/shared-workflows-public/src/validate/chart-bump-classify@v1
+        with:
+          github-token: ${{ github.token }}
+          pr-number: ${{ inputs.pr_number }}
+          base-branch: ${{ inputs.base_branch }}
+          charts-path: ${{ inputs.charts_path }}
+          ci-committer: ${{ inputs.ci_committer }}
+          head-sha: ${{ inputs.head_sha }}
+
+      - name: Dry run summary
+        if: ${{ inputs.dry_run }}
+        shell: bash
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          ROUTINE: ${{ steps.classify.outputs.routine }}
+          REASON: ${{ steps.classify.outputs.reason }}
+          CHART: ${{ steps.classify.outputs.chart }}
+          AUTOMERGE_ENABLED: ${{ inputs.automerge_enabled }}
+        run: |
+          echo "::notice::DRY RUN - no ticket is sent and no label is added"
+          echo "  pull request      : #$PR_NUMBER"
+          echo "  head_sha          : ${HEAD_SHA:-<live head>}"
+          echo "  chart             : ${CHART:-<none>}"
+          echo "  routine           : $ROUTINE"
+          echo "  reason            : ${REASON:-<none>}"
+          echo "  automerge_enabled : $AUTOMERGE_ENABLED"
+
+  # Not routine, auto-merge off, or the classifier failed: in doubt, a human looks.
+  # A failed CI on a routine bump is ticketed by chart-bump-merge.yml.
+  notify-severino:
+    name: Notify Severino
+    needs: classify
+    if: >-
+      always()
+      && needs.classify.result != 'skipped'
+      && needs.classify.result != 'cancelled'
+      && (needs.classify.result == 'failure'
+          || needs.classify.outputs.routine != 'true'
+          || !inputs.automerge_enabled)
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    # One ticket sender per pull request at a time, shared with chart-bump-merge.yml's
+    # ticket-stale: the second sender waits, then reads the dedupe label the first one added.
+    concurrency:
+      group: chart-bump-ticket-${{ github.repository }}-${{ inputs.pr_number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Send Severino review ticket
+        uses: LerianStudio/shared-workflows-public/src/notify/severino-ticket@v1
+        with:
+          github-token: ${{ github.token }}
+          pr-number: ${{ inputs.pr_number }}
+          reason: >-
+            ${{ needs.classify.result == 'failure' && 'the classifier failed, so the bump was not checked'
+            || needs.classify.outputs.routine != 'true' && needs.classify.outputs.reason
+            || 'auto-merge is off (AUTOMERGE_ENABLED)' }}
+          chart: ${{ needs.classify.outputs.chart }}
+          slack-bot-token: ${{ secrets.SLACK_BOT_TOKEN_HELM }}
+          bot-mention: ${{ secrets.SLACK_BOT_SEVERINO }}
+          slack-channel: ${{ inputs.slack_channel }}
+          ticket-label: ${{ inputs.ticket_label }}
+          review-label: ${{ inputs.review_label }}
+          dry-run: ${{ inputs.dry_run }}

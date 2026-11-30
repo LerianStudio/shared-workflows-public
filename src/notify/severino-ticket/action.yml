@@ -1,0 +1,66 @@
+name: Severino Ticket
+description: Asks Severino on Slack to open a review ticket for a chart bump pull request, once per pull request, and labels it off auto-merge.
+
+inputs:
+  github-token:
+    description: 'Token with pull-requests: write and issues: write (reads the pull request, adds the labels)'
+    required: true
+  pr-number:
+    description: 'Pull request the ticket is about'
+    required: true
+  reason:
+    description: 'Why a human is needed; sanitized to one line, no "|", 300 characters, & < > escaped for Slack'
+    required: false
+    default: ''
+  chart:
+    description: 'Chart the pull request bumps; empty falls back to the second segment of the head branch (update/<chart>/...)'
+    required: false
+    default: ''
+  slack-bot-token:
+    description: 'Slack bot token that posts the mention (chat:write)'
+    required: true
+  bot-mention:
+    description: 'Slack user ID of Severino'
+    required: true
+  slack-channel:
+    description: 'Slack channel ID the mention goes to'
+    required: true
+  ticket-label:
+    description: 'Dedupe label, added once Slack accepted the ticket: a pull request carrying it gets no second ticket'
+    required: false
+    default: 'severino-ticket-sent'
+  review-label:
+    description: 'Veto label added before the ticket is posted; keeps the pull request off auto-merge'
+    required: false
+    default: 'needs-human-review'
+  dry-run:
+    description: 'Print the message that would be sent; send nothing, add no label'
+    required: false
+    default: 'false'
+
+outputs:
+  sent:
+    description: 'Whether Slack accepted the ticket message (true/false)'
+    value: ${{ steps.ticket.outputs.sent || 'false' }}
+
+runs:
+  using: composite
+  steps:
+    # Every value reaches the shell through `env:`: the reason is text built from the pull
+    # request, and the Slack token sits in the same step.
+    - name: Send the Severino ticket
+      id: ticket
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ inputs.pr-number }}
+        REASON: ${{ inputs.reason }}
+        CHART: ${{ inputs.chart }}
+        SLACK_BOT_TOKEN: ${{ inputs.slack-bot-token }}
+        BOT_MENTION: ${{ inputs.bot-mention }}
+        SLACK_CHANNEL: ${{ inputs.slack-channel }}
+        TICKET_LABEL: ${{ inputs.ticket-label }}
+        REVIEW_LABEL: ${{ inputs.review-label }}
+        DRY_RUN: ${{ inputs.dry-run }}
+      run: bash "$GITHUB_ACTION_PATH/ticket.sh"
