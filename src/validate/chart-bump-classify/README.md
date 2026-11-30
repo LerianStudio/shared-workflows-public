@@ -7,11 +7,13 @@
 
 Decides whether a pull request opened by a push bot to bump a Helm chart is a **routine bump**: a version raise inside the same major that may merge on green CI with no human review. Anything else is left for a human.
 
+The same composite judges the bot's **docs pull requests** (the upgrade guides [helm-upgrade-doc](../../../docs/helm-upgrade-doc.md) opens, for example) by a separate, narrower rule: see [Docs pull requests](#docs-pull-requests). The head branch picks the rule, and the `kind` output says which one was applied.
+
 The rule fails closed. Every condition must hold, and a shape the rule does not expect counts as not routine. The script (`classify.py`) reads the pull request, its files, its commits and the base and head contents of the changed chart files through `gh api`, then writes the verdict to the step outputs and the job summary.
 
 ## The rule
 
-A pull request is routine only when all of these hold:
+This is the `chart` rule, applied to every pull request whose head branch does not start with `docs-branch-prefix`. A pull request is routine only when all of these hold:
 
 | Condition | Not routine when |
 |-----------|------------------|
@@ -33,6 +35,21 @@ Floats are refused by shape rather than case by case: exponents, overflow, a lea
 
 An empty `image.tag` stands for the chart's `appVersion`: the bot pinning `""` to exactly the new `appVersion` is compared as that upgrade. Pinning it to any other value is not routine, since not every template defaults an empty tag to `appVersion`.
 
+## Docs pull requests
+
+A pull request whose head branch starts with `docs-branch-prefix` (default `release/upgrade-doc-`, the branch helm-upgrade-doc pushes) is `kind=docs` and judged by this rule instead. It is routine only when all of these hold:
+
+| Condition | Not routine when |
+|-----------|------------------|
+| With `head-sha` set, the pull request's head and its last commit are `head-sha` | Either is another commit |
+| The commit list read is the whole history | Shorter than the pull request's commit count, or not ending at its head |
+| Targets `base-branch` | Any other base |
+| Title starts with `docs:` or `docs(` | Any other title (`Docs:`, `fix(`, `feat: docs`) |
+| Every commit is `ci-committer`'s and verified | A commit by anyone else, or an unverified signature |
+| Every file is `<charts-path>/<chart>/<docs-dir>/<name>.md`, added or modified, for one chart | Any other file (a template, `values.yaml`, a Markdown file outside `<docs-dir>` or in a subdirectory of it), a removed or renamed file, the docs of two charts, or no file at all |
+
+No file content is read: a docs pull request is judged on its metadata, commits and file list. An empty `docs-branch-prefix` turns the docs rule off, so every pull request is judged by the chart rule; an unknown head branch also falls back to the chart rule.
+
 ## Inputs
 
 | Input | Description | Required | Default |
@@ -43,6 +60,8 @@ An empty `image.tag` stands for the chart's `appVersion`: the bot pinning `""` t
 | `charts-path` | Directory holding `<chart>/Chart.yaml` and `<chart>/values.yaml`. Leading `./` and trailing `/` are stripped; `.` means charts at the repository root | No | `charts` |
 | `ci-committer` | Login every commit of the pull request must be authored and committed by. No default: an empty value fails the step | Yes | |
 | `head-sha` | 40-character commit the verdict is pinned to. Pass the commit the caller will act on (for example the one it merges with `--match-head-commit`), so a later push is never judged in its place. Empty judges the live head | No | `""` |
+| `docs-branch-prefix` | Head branch prefix of the bot's docs pull requests, judged by the [docs rule](#docs-pull-requests). Empty turns the docs rule off | No | `release/upgrade-doc-` |
+| `docs-dir` | Directory under `<charts-path>/<chart>/` a docs pull request may add or edit Markdown in. Leading `./` and trailing `/` are stripped; `.` means the chart directory itself; `..` fails the step | No | `docs` |
 
 The repository is the one the workflow runs in (`github.repository`).
 
@@ -52,15 +71,16 @@ The repository is the one the workflow runs in (`github.repository`).
 |--------|-------------|
 | `routine` | `true` when the pull request is a routine bump, `false` otherwise |
 | `reason` | One line naming the first condition that failed. Empty when `routine` is `true` |
-| `chart` | The chart the pull request bumps. Empty when the verdict was reached before the files were read |
+| `chart` | The chart the pull request bumps (or whose docs it changes). Empty when the verdict was reached before the files were read |
+| `kind` | `docs` when the head branch starts with `docs-branch-prefix`, `chart` otherwise: the rule the verdict comes from |
 
 ## Behavior
 
 | Situation | Result |
 |-----------|--------|
-| Every condition holds | ✅ `routine=true`, the job summary says it merges when CI is green |
+| Every condition holds | ✅ `routine=true`, the job summary says it merges when the checks are green |
 | A condition fails | ✅ step succeeds, `routine=false`, `reason` names the condition |
-| `ci-committer` empty, `head-sha` not a 40-character SHA, `pr-number` not a number, an API call fails, a file does not parse | ❌ step fails with no outputs |
+| `ci-committer` empty, `head-sha` not a 40-character SHA, `docs-dir` leaving the chart directory, `pr-number` not a number, an API call fails, a file does not parse | ❌ step fails with no outputs |
 
 A failed step is **not** a verdict. The caller must treat it as "needs a human", the same as `routine=false`:
 
@@ -96,7 +116,7 @@ No checkout is needed: everything is read through the API. The step needs `pytho
 
 ## Usage as reusable workflow
 
-Called by the `chart-bump-automerge.yml` reusable workflow, which tickets every non-routine bump for a human review.
+Called by the [chart-bump-automerge](../../../docs/chart-bump-automerge.md) reusable workflow, which tickets every non-routine bump for a human review, and by [chart-bump-merge](../../../docs/chart-bump-merge.md), which classifies again before it merges. Both forward `docs-branch-prefix` and `docs-dir` from their `docs_branch_prefix` and `docs_dir` inputs.
 
 ## Required permissions
 
