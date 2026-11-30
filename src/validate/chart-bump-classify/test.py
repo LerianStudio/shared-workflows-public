@@ -309,6 +309,18 @@ class StrictYaml(Verdicts):
         self.values("flag: y\n", "flag: y\n", "ambiguous YAML 1.1 scalar y")
 
     # Where PyYAML and go-yaml v2 agree (yes/on/off, octal 017, plain versions), nothing changes.
+    def test_overflowing_dot_float_is_manual(self):
+        self.values("rate: .1e+999\n", "rate: .2e+999\n", "ambiguous YAML 1.1 scalar .1e+999")
+
+    def test_any_float_but_a_plain_decimal_is_manual(self):
+        for text in (".5", "1.", "1.5e3", "-.5", "+1.5", ".inf", "-.Inf", ".nan", "1_000.5", "01.5"):
+            with self.subTest(text=text):
+                self.values(f"rate: {text}\n", f"rate: {text}\n", "ambiguous YAML 1.1 scalar")
+
+    def test_plain_decimals_stay_routine(self):
+        extra = "a: 0.5\nb: -12.25\nc: 100.0\n"
+        self.assertRoutine(self.run_case(values=(VALUES_BASE + extra, VALUES_HEAD + extra)))
+
     def test_scalars_both_resolvers_agree_on_stay_routine(self):
         extra = "a: yes\nb: off\nc: 017\nd: 0x1F\ne: 1.5\nf: ~\ng: 4.4.1\nh: 100m\ni: 12:60\nports:\n  80: http\n"
         self.assertRoutine(self.run_case(values=(VALUES_BASE + extra, VALUES_HEAD + extra)))

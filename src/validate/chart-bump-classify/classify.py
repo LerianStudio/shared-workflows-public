@@ -127,6 +127,8 @@ GO_PARSE_FLOAT_DOT = re.compile(r"^\.[0-9](_?[0-9])*([eE][-+]?[0-9](_?[0-9])*)?$
 GO_INT_DIGITS = {2: "01", 8: "01234567", 10: "0123456789", 16: "0123456789abcdefABCDEF"}
 INT64_MIN, UINT64_MAX = -(2**63), 2**64 - 1
 MERGE_TAG = "tag:yaml.org,2002:merge"
+# The only float spelling the strict loader accepts: both resolvers read it as the same number.
+PLAIN_DECIMAL = re.compile(r"^-?(0|[1-9][0-9]*)\.[0-9]+$")
 VALUE_TAG = "tag:yaml.org,2002:value"
 STR_TAG = "tag:yaml.org,2002:str"
 
@@ -237,6 +239,12 @@ class StrictLoader(yaml.SafeLoader):
         if isinstance(node, yaml.ScalarNode) and node.style is None:
             if isinstance(value, (datetime.date, datetime.datetime)):
                 raise AmbiguousYaml(f"has an ambiguous YAML 1.1 scalar {node.value} (a timestamp to PyYAML, a string to Helm)")
+            # Floats are where the two resolvers keep disagreeing (exponents, overflow, a leading
+            # dot, inf/nan spellings). Rather than chase every form, only a plain decimal is
+            # accepted; any other float in either reading is not routine.
+            if (isinstance(value, float) or isinstance(go_yaml_v2_resolve(node.value), float)) \
+                    and not PLAIN_DECIMAL.match(node.value):
+                raise AmbiguousYaml(f"has an ambiguous YAML 1.1 scalar {node.value} (only a plain decimal float is accepted)")
             if not same_scalar(value, go_yaml_v2_resolve(node.value)):
                 raise AmbiguousYaml(f"has an ambiguous YAML 1.1 scalar {node.value} (PyYAML reads {value!r}, Helm {go_yaml_v2_resolve(node.value)!r})")
         return value
