@@ -148,14 +148,6 @@ class Obsolete(unittest.TestCase):
             files=files,
         ))
 
-    def test_empty_tag_is_appversion_on_both_sides(self):
-        # Head pins '' to the new appVersion; the tip keeps '' with a higher appVersion.
-        self.assertObsolete(decide(
-            (chart_yaml("1.0.0"), values_yaml("")),
-            (chart_yaml("1.0.1"), values_yaml("1.0.1")),
-            (chart_yaml("1.4.0"), values_yaml("")),
-        ))
-
     def test_description_change_allowed(self):
         self.assertObsolete(decide(
             (chart_yaml("1.0.0", extra="description: old\n"), values_yaml("1.0.0")),
@@ -181,6 +173,21 @@ class KeptOpen(unittest.TestCase):
         self.assertFalse(obsolete, reason)
         self.assertEqual(versions, [])
         self.assertIn(why, reason)
+
+    def test_empty_tag_on_the_tip_is_kept(self):
+        # Not every template reads an empty tag as appVersion, so the tip's version is unknown.
+        self.assertKept(decide(
+            (chart_yaml("1.0.0"), values_yaml("")),
+            (chart_yaml("1.0.1"), values_yaml("1.0.1")),
+            (chart_yaml("1.4.0"), values_yaml("")),
+        ), "is empty")
+
+    def test_empty_tag_on_the_head_is_kept(self):
+        self.assertKept(decide(
+            (chart_yaml("1.0.0"), values_yaml("1.0.0")),
+            (chart_yaml("1.0.1"), values_yaml("")),
+            (chart_yaml("1.4.0"), values_yaml("1.4.0")),
+        ), "is empty")
 
     def test_newer_than_tip(self):
         self.assertKept(decide(

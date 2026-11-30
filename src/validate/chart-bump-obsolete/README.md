@@ -26,7 +26,7 @@ A pull request is obsolete only when all of these hold:
 | Both values are SemVer 2.0 (a leading `v` allowed) | Either is not (`latest`, `1.2`, a number) |
 | **Every** proposed version is lower than or equal to the tip's, by SemVer precedence | Any one is higher: the bump still brings something |
 
-An empty `image.tag` stands for the chart's `appVersion`, on either side: a bump that pins `""` to the new `appVersion` proposes that version, and a tip that keeps `""` has its own `appVersion` there.
+An empty `image.tag` on either side keeps the bump open: not every template reads an empty tag as the chart's `appVersion` (a migrations image may follow another component's tag), so the version it deploys is not known.
 
 SemVer precedence follows [semver.org](https://semver.org/#spec-item-11): major, minor and patch compare numerically; a pre-release is lower than its release (`1.2.0-beta.1` < `1.2.0`) but higher than any earlier release (`1.1.1` < `1.2.0-beta.1`); pre-release identifiers compare numerically when numeric and lexically otherwise; build metadata is ignored, so `1.2.3+a` equals `1.2.3` (and an equal version is obsolete).
 

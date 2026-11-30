@@ -570,6 +570,15 @@ jobs:
           # No --delete-branch: the caller's token has contents: read. A close that fails leaves
           # closed unset, so the bump stays in the stale list and is ticketed.
           gh pr close "$PR_NUMBER" --repo "$REPO" --comment "$body"
+          # gh pr close has no expected-head guard: a push between the read above and the close
+          # would close a bump nobody judged. Re-read and undo it, leaving it to the next sweep.
+          after=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json headRefOid --jq .headRefOid)
+          if [ "$after" != "$HEAD_SHA" ]; then
+            gh pr reopen "$PR_NUMBER" --repo "$REPO" \
+              --comment "Reopened: the branch moved to ${after:0:7} while this sweep closed it on ${HEAD_SHA:0:7}; the next sweep judges the new head."
+            echo "#${PR_NUMBER} moved during the close; reopened, the next sweep decides"
+            exit 0
+          fi
           echo "closed=true" >> "$GITHUB_OUTPUT"
           echo "Closed #${PR_NUMBER}: ${REASON}"
 
@@ -702,7 +711,9 @@ jobs:
   ticket-stale:
     name: Ticket stale chart bump #${{ matrix.pr }}
     needs: sweep
-    if: needs.sweep.outputs.has_stale == 'true'
+    # Explicit status check: a failed close-obsolete leg upstream would otherwise skip every
+    # ticket through the implicit success() of the needs chain.
+    if: ${{ !cancelled() && needs.sweep.result == 'success' && needs.sweep.outputs.has_stale == 'true' }}
     runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
     timeout-minutes: 5
     # One ticket sender per pull request at a time, shared with chart-bump-automerge.yml's

@@ -155,6 +155,10 @@ def proposals(files, contents, charts_path):
                 raise Keep(f"values.yaml changes {dotted}, which is not an image tag")
             if leaf not in tip:
                 raise Keep(f"values.yaml {dotted} is not on the base tip")
+            # Not every template reads an empty tag as appVersion (a migrations image may follow
+            # another component), so an empty tag on either side cannot be compared.
+            if tip[leaf] in ("", None) or head[leaf] in ("", None):
+                raise Keep(f"values.yaml {dotted} is empty, so the version it deploys is not known")
             found.append((f"values.yaml {dotted}", effective(head[leaf], app[HEAD]), effective(tip[leaf], app[TIP])))
     return chart, found
 
