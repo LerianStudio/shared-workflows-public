@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.12.3](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.12.3)
+
+🧰 Maintenance:
+- Bumped the `actions/setup-go` dependency from `7.0.0` to `7.1.0` in the actions-core group. (#55, @dependabot)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.12.2...v1.12.3)
+
+---
+
 ## [1.12.2](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.12.2)
 
 ✨ Features:
