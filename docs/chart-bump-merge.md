@@ -5,7 +5,7 @@
   </tr>
 </table>
 
-Reusable workflow that merges a routine bot chart bump once its CI is green (`mode: merge`), or tickets the bot bumps left open too long (`mode: sweep`). It is the second half of [chart-bump-automerge](chart-bump-automerge.md), which classifies a bump when it is opened and sends the non-routine ones to Severino.
+Reusable workflow that merges a routine bot chart bump once its CI is green (`mode: merge`), or closes the bot bumps the base branch has moved past and tickets the ones left open too long (`mode: sweep`). It is the second half of [chart-bump-automerge](chart-bump-automerge.md), which classifies a bump when it is opened and sends the non-routine ones to Severino.
 
 Triggers cannot live in a `workflow_call` workflow, so the caller keeps them, together with the event filter, and passes what this workflow needs as inputs (`mode`, `head_sha`). The workflow never reads the triggering event's payload (`runs-on` reads only the repository's visibility, to keep public repositories on public runners), and nothing from the pull request is checked out or executed: the composites carry their own scripts.
 
@@ -33,7 +33,19 @@ The job runs only when `automerge_enabled` is `true`. Runs for the same `head_sh
 
 ### `sweep`
 
-Safety net for the event-driven merge. An event can be missed: GitHub drops `check_run` for suites tied to Actions, a conflicting pull request runs no CI, an API read fails on the last completion. The sweep lists the bot bumps still open `stale_minutes` after their last push (the head commit's committer date, not the opening date) and without `ticket_label`, and tickets each one in its own matrix job (`fail-fast: false`, so one failed ticket does not stop the others). When no bump is stale, the ticket job is skipped. The sweep never merges. Each ticket job shares the per pull request group `chart-bump-ticket-<repository>-<pr>` (`cancel-in-progress: false`) with chart-bump-automerge's `Notify Severino`, so the two never send for the same pull request at once: the later one waits, then finds the dedupe label.
+Safety net for the event-driven merge, in two steps: it closes the obsolete bumps, then tickets the stale ones.
+
+**Close obsolete bumps.** A bump can be left open while the base branch moves past it: a newer bump merged, or a version was set by hand (a bump to `3.1.1` while `base_branch` is already on `4.0.2`, a bump to `1.1.1` while it was set to `1.2.0-beta.1`). [chart-bump-classify](../src/validate/chart-bump-classify/README.md) compares a bump with the commit it was opened from, so it never sees this, and the bump would sit there until a human closed it. The `List chart bumps` job lists every open pull request that targets `base_branch`, was opened by `bot_login`, has a head branch starting with `branch_prefix` and comes from the same repository, with or without `ticket_label`. One `Close obsolete chart bump #<pr>` matrix job per pull request (at most 256 per sweep; the next sweep takes the rest; `fail-fast: false`) judges it with [chart-bump-obsolete](../src/validate/chart-bump-obsolete/README.md) against the **current tip** of `base_branch`:
+
+- The rule: the bump changes only versions (`appVersion` in `Chart.yaml`, leaves ending in `image.tag` in `values.yaml`, of one chart under `charts_path`), and **every** version it proposes is lower than or equal to the value at the same path on the tip, by SemVer 2.0 precedence. A pre-release is lower than its release, a leading `v` is allowed, and an empty `image.tag` stands for the chart's `appVersion`.
+- It fails closed. Any of these keeps the bump open: one proposed version higher than the tip's; a value that is not SemVer on either side; a chart, file or path missing on the tip; a file other than `Chart.yaml` and `values.yaml`, or any change besides the versions; a file PyYAML and Helm may read differently; any read error.
+- An obsolete bump is closed with `gh pr close` and a comment that lists each proposed version next to the one `base_branch` already has. The job first re-reads the pull request and closes it only while it is still open, on `base_branch`, with the head the verdict was about; a push since then (a newer bump on the same branch) is left to the next sweep.
+- The head branch is **not deleted**: the job's token has `contents: read`, and the bot's next bump of the chart usually reuses or replaces it. Delete it by hand if it lingers; the comment says the branch is kept, so the pull request can be reopened.
+- With `dry_run: true`, nothing is closed and no comment is posted: the job logs `would close #<pr>` with the reason and prints the comment.
+
+A judgment or close that fails leaves the bump open, and it goes through the stale filter like any other.
+
+**Ticket stale bumps.** An event can be missed: GitHub drops `check_run` for suites tied to Actions, a conflicting pull request runs no CI, an API read fails on the last completion. The `Ticket stale chart bumps` job runs after the close jobs, whatever their result, and lists the bot bumps still open `stale_minutes` after their last push (the head commit's committer date, not the opening date) and without `ticket_label`, and tickets each one in its own matrix job (`fail-fast: false`, so one failed ticket does not stop the others). A bump closed as obsolete in this run (or, in a dry run, one that would have been) is left out, so it is never ticketed. When no bump is stale, the ticket job is skipped. The sweep never merges. Each ticket job shares the per pull request group `chart-bump-ticket-<repository>-<pr>` (`cancel-in-progress: false`) with chart-bump-automerge's `Notify Severino`, so the two never send for the same pull request at once: the later one waits, then finds the dedupe label.
 
 ## Requirements on the caller repository
 
@@ -85,12 +97,12 @@ A private repository whose `base_branch` ruleset requires status checks needs, b
 
 | Input | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `mode` | string | yes | — | Exactly `merge` or `sweep`. Anything else fails the `Validate mode` job |
+| `mode` | string | yes | — | Exactly `merge` or `sweep` (close obsolete bot bumps, then ticket stale ones). Anything else fails the `Validate mode` job |
 | `head_sha` | string | for `merge` | `''` | Commit whose check completed; every read and the merge are pinned to it. `mode: merge` fails without a 40-character SHA |
 | `automerge_enabled` | boolean | no | `false` | Kill switch: `mode: merge` does nothing unless `true` |
 | `bot_login` | string | yes | — | Login that opens the chart bump pull requests |
 | `branch_prefix` | string | no | `update/` | Head branch prefix of the bot's pull requests |
-| `base_branch` | string | no | `main` | Branch the bumps target |
+| `base_branch` | string | no | `main` | Branch the bumps target; the sweep compares each bump with its current tip |
 | `charts_path` | string | no | `charts` | Directory holding `<chart>/Chart.yaml` and `<chart>/values.yaml` |
 | `ci_committer` | string | yes | — | Login every commit of a routine bump must be authored and committed by |
 | `required_checks` | string | yes | — | Newline-separated check names that must exist and pass. A missing or skipped one is not green |
@@ -102,7 +114,7 @@ A private repository whose `base_branch` ruleset requires status checks needs, b
 | `review_label` | string | no | `needs-human-review` | Veto label: a pull request carrying it is never merged |
 | `ticket_label` | string | no | `severino-ticket-sent` | Marks a pull request whose ticket was sent; the sweep skips it |
 | `slack_channel` | string | yes | — | Slack channel ID the Severino mention goes to |
-| `dry_run` | boolean | no | `false` | Every read runs and the run logs what it would do: no merge, no comment, and the tickets print their message without sending it or adding a label |
+| `dry_run` | boolean | no | `false` | Every read runs and the run logs what it would do: no merge, no comment, no pull request closed, and the tickets print their message without sending it or adding a label |
 
 ## Secrets
 
@@ -121,12 +133,13 @@ A private repository whose `base_branch` ruleset requires status checks needs, b
 |---|---|
 | `has_stale` | `mode: sweep`: `true` when the sweep found at least one bot bump still open `stale_minutes` after its last push without `ticket_label`, else `false`. Empty in `mode: merge` |
 | `stale` | `mode: sweep`: JSON list of those pull request numbers (`[]` when none), the list the ticket jobs run over. Empty in `mode: merge` |
+| `closed_obsolete` | `mode: sweep`: JSON list of the bot bumps closed as obsolete in this run, sorted (`[]` when none). Empty in `mode: merge` |
 
-In a dry run both outputs are set the same way; the ticket jobs print their message and send nothing.
+In a dry run the outputs are set the same way: `closed_obsolete` lists the bumps that would have been closed, and `stale` leaves them out. Nothing is closed, and the ticket jobs print their message and send nothing.
 
 ## Permissions
 
-The calling job must grant `contents: read`, `checks: read`, `issues: write` and `pull-requests: write` in both modes. GitHub checks the permissions of every job of a called workflow against the caller's grant when the run starts, skipped jobs included, so a sweep caller without `checks: read` is refused even though only the merge job uses it.
+The calling job must grant `contents: read`, `checks: read`, `issues: write` and `pull-requests: write` in both modes. In `mode: sweep`, closing an obsolete bump and commenting on it use `pull-requests: write` and `issues: write`; deleting its branch would need `contents: write`, which is why the sweep leaves the branch in place. GitHub checks the permissions of every job of a called workflow against the caller's grant when the run starts, skipped jobs included, so a sweep caller without `checks: read` is refused even though only the merge job uses it.
 
 The merge itself is made with the push bot app token, not `GITHUB_TOKEN`, scoped to the calling repository and to `contents: write` and `pull-requests: write`.
 
@@ -215,9 +228,9 @@ jobs:
 
 ## Testing
 
-The workflow calls its composites at `@v1`, which does not contain them until they are released. Before release, a branch test must temporarily point every composite `uses:` in this workflow (`src/validate/chart-bump-classify@v1`, `src/validate/chart-bump-checks@v1`, `src/notify/severino-ticket@v1`) at the branch, and revert them to `@v1` before merging (`git grep '@feature/' .github/workflows/chart-bump-*.yml` must come out empty).
+The workflow calls its composites at `@v1`, which does not contain them until they are released. Before release, a branch test must temporarily point every composite `uses:` in this workflow (`src/validate/chart-bump-classify@v1`, `src/validate/chart-bump-checks@v1`, `src/validate/chart-bump-obsolete@v1`, `src/notify/severino-ticket@v1`) at the branch, and revert them to `@v1` before merging (`git grep '@feature/' .github/workflows/chart-bump-*.yml` must come out empty).
 
-Then run with `dry_run: true` from a `workflow_dispatch` caller pinned to the branch. Every read runs; the log says which pull request would be merged, and the tickets print their message without sending it:
+Then run with `dry_run: true` from a `workflow_dispatch` caller pinned to the branch. Every read runs; the log says which pull request would be merged or closed as obsolete, and the tickets print their message without sending it:
 
 ```yaml
 on:
