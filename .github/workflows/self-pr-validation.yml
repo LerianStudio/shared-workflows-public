@@ -382,6 +382,21 @@ jobs:
       - name: Run non-doc-changes classification tests
         run: python3 src/config/non-doc-changes/test.py
 
+  # ----------------- Changed Charts Tests -----------------
+  changed-charts-tests:
+    name: Changed Charts Tests
+    runs-on: ${{ vars.PUBLIC_RUNNERS || vars.FALLBACK_RUNNERS }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run changed-charts scope tests
+        run: python3 src/config/changed-charts/test.py
+
   # ----------------- Release Notes Tests -----------------
   release-notes-tests:
     name: Release Notes Tests
@@ -782,6 +797,7 @@ jobs:
       - helm-update-chart-tests
       - trivy-install-tests
       - non-doc-changes-tests
+      - changed-charts-tests
       - release-notes-tests
       - lerian-lib-version-tests
       - prerelease-check-tests
