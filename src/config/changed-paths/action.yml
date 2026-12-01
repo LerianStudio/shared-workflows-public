@@ -76,12 +76,29 @@ runs:
       env:
         EVENT_NAME: ${{ github.event_name }}
         PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        BASE_REF: ${{ github.base_ref }}
         EVENT_BEFORE: ${{ github.event.before }}
         EVENT_SHA: ${{ github.sha }}
       run: |
         if [[ "$EVENT_NAME" == "pull_request" || "$EVENT_NAME" == "pull_request_target" ]]; then
-          # For PRs, diff between the base branch and current HEAD
-          FILES=$(git diff --no-renames --name-only "$PR_BASE_SHA" HEAD)
+          # The pull request's own changes, as its Files changed tab shows them: the
+          # three-dot diff from the base branch's tip to the PR head. Not
+          # base.sha..HEAD: HEAD is the merge ref, built on the base branch as it is
+          # now, while the event's base.sha can be an older base commit, so that diff
+          # also lists everything the base branch gained in between
+          # (LerianStudio/helm-internal#300 counted 13 charts for one).
+          if [[ -n "$PR_HEAD_SHA" && -n "$BASE_REF" ]] \
+             && git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null \
+             && git rev-parse -q --verify "refs/remotes/origin/${BASE_REF}" >/dev/null; then
+            # The full ref name: a short origin/<base> would resolve a tag of that
+            # name first, and tags are fetched.
+            FILES=$(git diff --no-renames --name-only "refs/remotes/origin/${BASE_REF}...${PR_HEAD_SHA}")
+          else
+            # The head is not in this clone (a fork's head under pull_request_target):
+            # fall back to the event's base.
+            FILES=$(git diff --no-renames --name-only "$PR_BASE_SHA" HEAD)
+          fi
         elif [[ "$EVENT_BEFORE" == "0000000000000000000000000000000000000000" ]] || [[ -z "$EVENT_BEFORE" ]]; then
           # Tag push or missing before ref
           CURRENT_TAG=$(git describe --tags --exact-match HEAD 2>/dev/null || echo "")
