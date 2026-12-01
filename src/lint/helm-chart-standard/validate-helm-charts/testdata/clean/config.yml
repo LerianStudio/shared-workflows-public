@@ -1,0 +1,9 @@
+# Exceptions the clean fixture repository needs; every list is exercised by a chart above.
+credential_default_waivers:
+  - waived-service:secrets.LEGACY_PASS
+configmap_key_waivers:
+  - waived-service:SECRETS_BACKEND
+external_secrets:
+  - operator-made-secret
+dangling_host_waivers:
+  - collapse-host:DB_HOST

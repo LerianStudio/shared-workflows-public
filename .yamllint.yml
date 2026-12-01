@@ -18,3 +18,7 @@ rules:
 
   # Not enforcing leading `---` — optional in workflow files
   document-start: disable
+
+# Helm chart fixtures are Go templates, not YAML, until helm renders them.
+ignore: |
+  src/**/testdata/

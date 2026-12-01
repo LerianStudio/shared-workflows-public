@@ -1,0 +1,57 @@
+name: Helm Chart Standard
+description: Validate the charts of a Helm chart repository against the Lerian Helm chart standard (static rules, baseline, or render gate).
+
+inputs:
+  root:
+    description: Repository root to validate, relative to the workspace; the charts are read from <root>/charts
+    required: false
+    default: "."
+  mode:
+    description: "strict, baseline, write-baseline or render-gate (see the README's Modes table)"
+    required: false
+    default: "strict"
+  charts:
+    description: render-gate only. Comma-separated chart names to render; empty renders every chart
+    required: false
+    default: ""
+  baseline:
+    description: Baseline YAML path, relative to the workspace. Required by baseline and write-baseline; in strict mode, when set, the baseline must also be empty
+    required: false
+    default: ""
+  allow-stale-baseline:
+    description: baseline only. Pass when baseline entries no longer match a violation (true/false)
+    required: false
+    default: "false"
+  sample-values-dir:
+    description: render-gate only. Directory, relative to the workspace, of <chart>.yaml CI-only values; a missing directory renders every chart with defaults
+    required: false
+    default: ".github/configs/helm-render-values"
+  config:
+    description: Chart exceptions config, relative to the workspace (see README); a missing file means no exceptions
+    required: false
+    default: ".github/configs/helm-chart-standard.yml"
+
+runs:
+  using: composite
+  steps:
+    # ----------------- Setup -----------------
+    # The validator's own go.mod, not the caller's: the composite pins the Go it is
+    # tested with. This also puts that Go first on PATH for the rest of the job.
+    - name: Setup Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache: false
+
+    # ----------------- Validate -----------------
+    - name: Validate Helm chart standard
+      shell: bash
+      env:
+        INPUT_ROOT: ${{ inputs.root }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_CHARTS: ${{ inputs.charts }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_ALLOW_STALE: ${{ inputs.allow-stale-baseline }}
+        INPUT_SAMPLE_VALUES_DIR: ${{ inputs.sample-values-dir }}
+        INPUT_CONFIG: ${{ inputs.config }}
+      run: bash "$GITHUB_ACTION_PATH/run.sh"

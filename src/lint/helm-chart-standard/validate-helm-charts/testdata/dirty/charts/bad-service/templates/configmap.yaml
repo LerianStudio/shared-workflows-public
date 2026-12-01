@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bad
+data:
+  SIGNING_KEY_SECRET: {{ .Values.signing | quote }}
+  FEATURE_TOKEN: {{ .Values.featureToken | default "false" }}

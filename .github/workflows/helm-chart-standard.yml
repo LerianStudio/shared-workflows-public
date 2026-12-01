@@ -1,0 +1,226 @@
+name: "Helm Chart Standard"
+
+# Reusable workflow that holds a chart repository to the Lerian Helm chart standard
+# (docs/helm-chart-standard.md): the static rules over every chart, then the render
+# gate, which builds each chart's dependencies and renders it with its sample values
+# under every release name the collapse rules care about. Both run through the
+# src/lint/helm-chart-standard composite.
+#
+# - A pull request into a chart line (a maintenance branch cut from an old release of
+#   one chart) is held to "no new violations": the line's base commit is validated
+#   first, its violations become the baseline, and the pull request may only fix them.
+#   Anywhere else the static rules run strict (against `baseline` when one is given).
+# - The render scope follows the pull request's own files, read from the API rather
+#   than a diff against base.sha, which drifts as the base moves: the charts it
+#   changed, and the chart of every per-chart sample values file it changed. A changed
+#   library chart renders every chart, since its helpers are exercised by every
+#   consumer. Any other event renders every chart.
+#
+# workflow_call only; the triggers are the caller's.
+#
+# Usage:
+#   jobs:
+#     standard:
+#       uses: LerianStudio/shared-workflows-public/.github/workflows/helm-chart-standard.yml@tier-1
+#       with:
+#         baseline: .github/configs/helm-chart-standard-baseline.yaml
+
+on:
+  workflow_call:
+    inputs:
+      baseline:
+        description: Static baseline file for the strict run, relative to the repository root. Empty runs strict with no baseline. Not used on a chart line, which builds its own.
+        required: false
+        type: string
+        default: ""
+      config:
+        description: Exceptions file for the validator (see src/lint/helm-chart-standard/README.md). A missing file means no exceptions.
+        required: false
+        type: string
+        default: ".github/configs/helm-chart-standard.yml"
+      sample_values_dir:
+        description: Directory of per-chart sample values (<chart>.yaml) the render gate renders with
+        required: false
+        type: string
+        default: ".github/configs/helm-render-values"
+      chart_line_pattern:
+        description: Extended regex a base branch must match to be treated as a chart line (no new violations instead of strict)
+        required: false
+        type: string
+        default: '^(maintenance|hotfix)/.+-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.x$'
+      render_all_paths:
+        description: Newline-separated path prefixes whose change on a pull request renders every chart (e.g. a file the render gate reads for every chart)
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        description: Report the resolved mode and render scope verbosely. The validator still runs; its verdict still decides the job.
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate Helm chart standard
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    permissions:
+      contents: read
+      pull-requests: read # listing the pull request's files for the render scope
+    steps:
+      # ----------------- Setup -----------------
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The chart line baseline is built from the base commit's tree.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      # ----------------- Resolve -----------------
+      - name: Detect chart line pull request
+        id: chart-line
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          PATTERN: ${{ inputs.chart_line_pattern }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "pull_request" || "$EVENT_NAME" == "pull_request_target" ]] \
+             && [[ "$BASE_REF" =~ $PATTERN ]]; then
+            echo "::notice::Pull request into chart line ${BASE_REF}: validated against its base, not against --strict"
+            echo "is_line=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_line=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Determine render scope
+        id: render-scope
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SAMPLE_VALUES_DIR: ${{ inputs.sample_values_dir }}
+          RENDER_ALL_PATHS: ${{ inputs.render_all_paths }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          all() {
+            echo "::notice::Render scope: every chart ($1)"
+            echo "charts=" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          if [[ "$EVENT_NAME" != "pull_request" && "$EVENT_NAME" != "pull_request_target" ]]; then
+            all "${EVENT_NAME} event"
+          fi
+
+          # Every file the pull request changes, both paths of a rename.
+          if ! changed=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}/files" --paginate \
+              --jq '.[] | .filename, (.previous_filename // empty)'); then
+            echo "::error::Failed to list the files of pull request #${PR_NUMBER}"
+            exit 1
+          fi
+          if [[ "$DRY_RUN" == "true" ]]; then
+            echo "::group::Files changed by pull request #${PR_NUMBER}"; printf '%s\n' "$changed"; echo "::endgroup::"
+          fi
+
+          while IFS= read -r prefix; do
+            prefix="${prefix#./}"
+            [[ -z "$prefix" ]] && continue
+            if awk -v p="$prefix" 'index($0, p) == 1 { found = 1 } END { exit !found }' <<< "$changed"; then
+              all "${prefix} changed"
+            fi
+          done <<< "$RENDER_ALL_PATHS"
+
+          # A library chart renders nothing itself; its helpers render in every
+          # consumer, so a change to one renders the whole fleet. Both revisions are
+          # read: a chart deleted, or flipped to or from library, shows as one only
+          # on one side.
+          is_library() {
+            local rev
+            for rev in "$BASE_SHA" HEAD; do
+              if git show "${rev}:charts/$1/Chart.yaml" 2>/dev/null \
+                   | grep -Eq '^[[:space:]]*type:[[:space:]]*library[[:space:]]*$'; then
+                return 0
+              fi
+            done
+            return 1
+          }
+          chart_dirs=$(sed -nE 's#^charts/([^/]+)/.*#\1#p' <<< "$changed" | sort -u)
+          for chart in $chart_dirs; do
+            if is_library "$chart"; then
+              all "library chart ${chart} changed"
+            fi
+          done
+
+          # The charts it changed, and the chart of each sample values file it
+          # changed (<dir>/<chart>.yaml, the only name the render gate reads), kept
+          # only where the chart still exists.
+          dir="${SAMPLE_VALUES_DIR#./}"; dir="${dir%/}"
+          fixtures=$(grep -E "^${dir//./\\.}/[^/]+\.yaml$" <<< "$changed" | sed -E 's#.*/([^/]+)\.yaml$#\1#' || true)
+          scope=""
+          for chart in $(printf '%s\n%s\n' "$chart_dirs" "$fixtures" | sed '/^$/d' | sort -u); do
+            [[ "$chart" =~ ^[A-Za-z0-9._-]+$ && -d "charts/${chart}" ]] || continue
+            scope="${scope:+${scope},}${chart}"
+          done
+          if [[ -z "$scope" ]]; then
+            all "no chart of this pull request still exists"
+          fi
+          echo "::notice::Render scope: ${scope}"
+          echo "charts=${scope}" >> "$GITHUB_OUTPUT"
+
+      # ----------------- Static rules -----------------
+      - name: Validate chart standard
+        if: steps.chart-line.outputs.is_line != 'true'
+        uses: LerianStudio/shared-workflows-public/src/lint/helm-chart-standard@feature/helm-chart-standard
+        with:
+          mode: strict
+          baseline: ${{ inputs.baseline }}
+          config: ${{ inputs.config }}
+          sample-values-dir: ${{ inputs.sample_values_dir }}
+
+      # The baseline is the line's own base commit, computed here rather than
+      # committed: whatever the chart already violated when the pull request was
+      # opened is accepted, anything the pull request adds is not. Stale entries are
+      # allowed, because fixing an old violation is not something to refuse.
+      - name: Check out the chart line base
+        if: steps.chart-line.outputs.is_line == 'true'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git worktree add --detach "${RUNNER_TEMP}/chart-line-base" "$BASE_SHA"
+
+      - name: Write the chart line baseline
+        if: steps.chart-line.outputs.is_line == 'true'
+        uses: LerianStudio/shared-workflows-public/src/lint/helm-chart-standard@feature/helm-chart-standard
+        with:
+          root: ${{ runner.temp }}/chart-line-base
+          mode: write-baseline
+          baseline: ${{ runner.temp }}/chart-line-baseline.yaml
+          config: ${{ inputs.config }}
+
+      - name: Validate chart standard (chart line, no new violations)
+        if: steps.chart-line.outputs.is_line == 'true'
+        uses: LerianStudio/shared-workflows-public/src/lint/helm-chart-standard@feature/helm-chart-standard
+        with:
+          mode: baseline
+          baseline: ${{ runner.temp }}/chart-line-baseline.yaml
+          allow-stale-baseline: "true"
+          config: ${{ inputs.config }}
+
+      # ----------------- Render gate -----------------
+      - name: Render chart templates
+        uses: LerianStudio/shared-workflows-public/src/lint/helm-chart-standard@feature/helm-chart-standard
+        with:
+          mode: render-gate
+          charts: ${{ steps.render-scope.outputs.charts }}
+          config: ${{ inputs.config }}
+          sample-values-dir: ${{ inputs.sample_values_dir }}
