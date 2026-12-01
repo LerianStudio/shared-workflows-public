@@ -34,9 +34,15 @@ HEAD_SHA=$(g rev-parse HEAD)
 g checkout -q main
 # GitHub's merge ref: the PR head merged into the base branch's current tip.
 g checkout -q --detach main
-g merge -q --no-edit "${HEAD_SHA}"
+# --no-ff: the branch already merged main, so a plain merge would fast-forward and
+# HEAD would be the PR head itself instead of a merge commit.
+g merge -q --no-ff --no-edit "${HEAD_SHA}"
 MERGE_SHA=$(g rev-parse HEAD)
 g checkout -q main
+
+[[ "${MERGE_SHA}" != "${HEAD_SHA}" ]] || { echo "not ok - fixture merge ref equals the PR head" >&2; exit 1; }
+# A tag named like the remote base must not shadow it.
+git -C "${ORIGIN}" -c tag.gpgSign=false tag origin/main "${HEAD_SHA}"
 
 CLONE="${WORK}/clone"
 git clone -q "${ORIGIN}" "${CLONE}"

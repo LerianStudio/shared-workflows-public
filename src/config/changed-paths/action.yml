@@ -91,7 +91,9 @@ runs:
           if [[ -n "$PR_HEAD_SHA" && -n "$BASE_REF" ]] \
              && git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null \
              && git rev-parse -q --verify "refs/remotes/origin/${BASE_REF}" >/dev/null; then
-            FILES=$(git diff --no-renames --name-only "origin/${BASE_REF}...${PR_HEAD_SHA}")
+            # The full ref name: a short origin/<base> would resolve a tag of that
+            # name first, and tags are fetched.
+            FILES=$(git diff --no-renames --name-only "refs/remotes/origin/${BASE_REF}...${PR_HEAD_SHA}")
           else
             # The head is not in this clone (a fork's head under pull_request_target):
             # fall back to the event's base.
