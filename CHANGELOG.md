@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.17.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.17.0)
+
+✨ Features:
+- `helm-alpha-release.yml` now works out the chart from the branch name when `chart` is empty, provided the branch follows the `<feature|fix|chore>-<chart>/<goal>` pattern. (#75, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.16.0...v1.17.0)
+
+---
+
 ## [1.16.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.16.0)
 
 ✨ Features:
