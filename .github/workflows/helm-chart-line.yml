@@ -1,0 +1,486 @@
+name: "Helm Chart Line"
+
+# Reusable workflow that seeds a chart line: a <branch_prefix>/<chart>-<X.Y>.x
+# branch, cut from a chart tag inside that range, so an app maintenance line has
+# a chart line to receive its patches. Pushing the branch makes the caller's
+# release pipeline cut the line's next chart tag, which is what
+# helm-update-chart's legacy-patch resolver looks for from then on.
+#
+# Every guard maps to a failure that happened while seeding the first line by
+# hand; docs/helm-chart-line.md lists them as rules 1-7.
+#
+# workflow_call only. The manual entrypoint is a caller in the chart repository:
+#
+#   on:
+#     workflow_dispatch:
+#       inputs:
+#         chart: { type: string, required: true }
+#         app_version: { type: string, required: true }
+#         dry_run: { type: boolean, default: true }
+#   jobs:
+#     create:
+#       uses: LerianStudio/shared-workflows-public/.github/workflows/helm-chart-line.yml@tier-1
+#       with:
+#         chart: ${{ inputs.chart }}
+#         app_version: ${{ inputs.app_version }}
+#         dry_run: ${{ inputs.dry_run }}
+#       secrets: { ... }
+
+on:
+  workflow_call:
+    inputs:
+      chart:
+        description: Chart DIRECTORY name under charts_path (not a product alias, not the Chart.yaml name)
+        required: true
+        type: string
+      app_version:
+        description: App version the line serves, e.g. 1.10.6. Its X.Y is the app line.
+        required: true
+        type: string
+      chart_line:
+        description: Chart line X.Y. Empty resolves it from the stable chart tags whose appVersion is in the app line.
+        required: false
+        type: string
+        default: ''
+      scope_to_chart:
+        description: Prune the tree to this chart (other charts, their values_dirs fixtures and README sections).
+        required: false
+        type: boolean
+        default: true
+      charts_path:
+        description: Directory holding the charts
+        required: false
+        type: string
+        default: 'charts'
+      values_dirs:
+        description: Newline-separated directories of per-chart values files (<dir>/<chart>.yaml) pruned to this chart when scope_to_chart is true
+        required: false
+        type: string
+        default: ''
+      scope_readme:
+        description: With scope_to_chart, keep only this chart's "### ..." section of the root README.md version matrix, under a maintenance-line note
+        required: false
+        type: boolean
+        default: true
+      mainline_branch:
+        description: Branch the mainline chart lives on; .github/ is synced from it and its chart line is refused
+        required: false
+        type: string
+        default: 'main'
+      branch_prefix:
+        description: Prefix of the chart line branch (<prefix>/<chart>-<X.Y>.x); must match what the release pipeline recognises
+        required: false
+        type: string
+        default: 'maintenance'
+      scripts_path:
+        description: Go module holding validate-helm-charts. When <scripts_path>/validate-helm-charts exists, the seeded chart must pass its render gate.
+        required: false
+        type: string
+        default: '.github/scripts'
+      standard_baseline:
+        description: Chart standard baseline file passed to validate-helm-charts. Violations are reported, never enforced.
+        required: false
+        type: string
+        default: ''
+      dry_run:
+        description: Resolve, seed and validate, but do not push. Turning it off pushes the branch, which publishes a chart release.
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      APP_ID:
+        description: GitHub App ID; the App needs contents and workflows write on the caller repository
+        required: true
+      APP_PRIVATE_KEY:
+        description: GitHub App private key
+        required: true
+      GPG_KEY:
+        description: GPG private key that signs the seed commit
+        required: true
+      GPG_KEY_PASSWORD:
+        description: Passphrase of GPG_KEY
+        required: true
+      GIT_USER_NAME:
+        description: Committer name
+        required: true
+      GIT_USER_EMAIL:
+        description: Committer email
+        required: true
+    outputs:
+      branch:
+        description: Chart line branch (<prefix>/<chart>-<X.Y>.x)
+        value: ${{ jobs.create.outputs.branch }}
+      base_tag:
+        description: Chart tag the branch was cut from
+        value: ${{ jobs.create.outputs.base_tag }}
+      chart_line:
+        description: Chart line X.Y
+        value: ${{ jobs.create.outputs.chart_line }}
+      pushed:
+        description: Whether the branch was pushed (true/false)
+        value: ${{ jobs.create.outputs.pushed }}
+
+permissions:
+  contents: read
+
+jobs:
+  create:
+    name: Create chart line
+    # This job holds the GPG signing key and an App token that can push past the
+    # mainline ruleset, so outside a public repository it runs where the caller's
+    # release jobs run (RELEASE_RUNNERS) before the general pool.
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || vars.RELEASE_RUNNERS || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    permissions:
+      contents: read
+    outputs:
+      branch: ${{ steps.resolve.outputs.branch }}
+      base_tag: ${{ steps.resolve.outputs.base_tag }}
+      chart_line: ${{ steps.resolve.outputs.chart_line }}
+      pushed: ${{ steps.push.outputs.pushed || 'false' }}
+    steps:
+      # ----------------- Setup -----------------
+      # Scoped to the caller repository. contents pushes the branch; workflows is
+      # needed because the seeded commit replaces .github/ with the mainline copy,
+      # and GitHub refuses a push that changes workflow files without it.
+      - name: Generate GitHub App Token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-workflows: write
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - name: Set up Go
+        if: hashFiles(format('{0}/go.mod', inputs.scripts_path)) != ''
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ inputs.scripts_path }}/go.mod
+          cache-dependency-path: ${{ inputs.scripts_path }}/go.sum
+
+      # ----------------- Resolve -----------------
+      - name: Resolve chart line and base tag
+        id: resolve
+        shell: bash
+        env:
+          CHART: ${{ inputs.chart }}
+          APP_VERSION: ${{ inputs.app_version }}
+          CHART_LINE_INPUT: ${{ inputs.chart_line }}
+          CHARTS_PATH: ${{ inputs.charts_path }}
+          MAINLINE: ${{ inputs.mainline_branch }}
+          PREFIX: ${{ inputs.branch_prefix }}
+        run: |
+          set -euo pipefail
+          CHARTS_PATH="${CHARTS_PATH%/}"
+          git fetch --tags --force --quiet
+          git fetch --quiet origin "${MAINLINE}"
+
+          # Rule 1: the branch name carries the chart DIRECTORY, because the
+          # release pipeline parses it back out and restricts its matrix to it.
+          if [[ ! "${CHART}" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || [ ! -d "${CHARTS_PATH}/${CHART}" ]; then
+            echo "::error::${CHARTS_PATH}/${CHART} does not exist. Pass the chart directory name, not a product alias; a mismatch releases nothing (rule 1)."
+            exit 1
+          fi
+          if [[ ! "${PREFIX}" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
+            echo "::error::branch_prefix '${PREFIX}' must be a single lowercase path segment"
+            exit 1
+          fi
+          if [[ ! "${APP_VERSION}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\. ]]; then
+            echo "::error::app_version '${APP_VERSION}' is not X.Y.Z"
+            exit 1
+          fi
+          APP_LINE="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+          echo "App line: ${APP_LINE}.x (from ${APP_VERSION})"
+
+          chart_field() {
+            git show "$1" 2>/dev/null | sed -nE "/^$2:/{s/^$2:[[:space:]]*\"?([^\"[:space:]]+)\"?.*/\1/p;q;}"
+          }
+          line_of() { printf '%s' "$1" | sed -nE 's/^([0-9]+\.[0-9]+)\..*/\1/p'; }
+          newest() { printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1; }
+
+          STABLE_TAGS=$(git tag --list "${CHART}-v*" | grep -E "^${CHART//./\\.}-v[0-9]+\.[0-9]+\.[0-9]+$" || true)
+          if [ -z "${STABLE_TAGS}" ]; then
+            echo "::error::No stable '${CHART}-vX.Y.Z' tag exists, so there is no chart line to branch from (rule 2)."
+            exit 1
+          fi
+
+          CHART_LINE="${CHART_LINE_INPUT}"
+          if [ -z "${CHART_LINE}" ]; then
+            # The same scan helm-update-chart performs: the binding is appVersion.
+            BEST=""
+            while IFS= read -r tag; do
+              [ -z "${tag}" ] && continue
+              APP_OF_TAG=$(chart_field "${tag}:${CHARTS_PATH}/${CHART}/Chart.yaml" appVersion)
+              case "${APP_OF_TAG}" in "${APP_LINE}."*) ;; *) continue ;; esac
+              CAND="${tag#"${CHART}-v"}"
+              if [ -z "${BEST}" ] || [ "$(newest "${BEST}" "${CAND}")" = "${CAND}" ]; then
+                BEST="${CAND}"
+              fi
+            done <<< "${STABLE_TAGS}"
+            if [ -z "${BEST}" ]; then
+              echo "::error::No stable '${CHART}' tag carries an appVersion in the ${APP_LINE} line, so the chart line cannot be derived. Re-run with chart_line set, choosing which chart line serves app ${APP_LINE}.x."
+              exit 1
+            fi
+            CHART_LINE=$(line_of "${BEST}")
+            echo "Resolved chart line from appVersion: ${CHART_LINE}.x (tag ${CHART}-v${BEST})"
+          else
+            if [[ ! "${CHART_LINE}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::chart_line '${CHART_LINE}' is not X.Y"
+              exit 1
+            fi
+            echo "Chart line given explicitly: ${CHART_LINE}.x"
+          fi
+
+          # Rule 2: the base must be a tag INSIDE the range, or semantic-release
+          # rejects the maintenance branch with EINVALIDMAINTENANCEMERGE.
+          BASE_VERSION=""
+          while IFS= read -r tag; do
+            [ -z "${tag}" ] && continue
+            CAND="${tag#"${CHART}-v"}"
+            [ "$(line_of "${CAND}")" = "${CHART_LINE}" ] || continue
+            if [ -z "${BASE_VERSION}" ] || [ "$(newest "${BASE_VERSION}" "${CAND}")" = "${CAND}" ]; then
+              BASE_VERSION="${CAND}"
+            fi
+          done <<< "${STABLE_TAGS}"
+          if [ -z "${BASE_VERSION}" ]; then
+            echo "::error::Chart line ${CHART_LINE}.x has no stable release to branch from. semantic-release requires the branch head to carry a release inside >=${CHART_LINE}.0 <${CHART_LINE%%.*}.$(( ${CHART_LINE#*.} + 1 )).0 (rule 2)."
+            exit 1
+          fi
+          BASE_TAG="${CHART}-v${BASE_VERSION}"
+          echo "Base tag: ${BASE_TAG}"
+
+          # Rule 3: a line equal to the mainline chart line is not legacy; the
+          # resolver would fold the patch back into the mainline chart.
+          MAINLINE_VERSION=$(chart_field "origin/${MAINLINE}:${CHARTS_PATH}/${CHART}/Chart.yaml" version)
+          MAINLINE_LINE=$(line_of "${MAINLINE_VERSION}")
+          echo "Mainline chart line: ${MAINLINE_LINE:-none}.x (chart ${MAINLINE_VERSION:-absent} on ${MAINLINE})"
+          if [ "${CHART_LINE}" = "${MAINLINE_LINE}" ]; then
+            echo "::error::Chart line ${CHART_LINE}.x is the mainline chart line on ${MAINLINE}. Patches would land on the mainline chart instead of a legacy line (rule 3). Let the mainline advance a minor first, or pick an older line."
+            exit 1
+          fi
+
+          BRANCH="${PREFIX}/${CHART}-${CHART_LINE}.x"
+          if git ls-remote --exit-code --heads origin "${BRANCH}" >/dev/null 2>&1; then
+            echo "::error::${BRANCH} already exists; nothing to seed. Patches for this line are delivered by helm-update-chart."
+            exit 1
+          fi
+
+          {
+            echo "app_line=${APP_LINE}"
+            echo "chart_line=${CHART_LINE}"
+            echo "base_tag=${BASE_TAG}"
+            echo "branch=${BRANCH}"
+          } >> "$GITHUB_OUTPUT"
+
+      # ----------------- Build the branch -----------------
+      - name: Import GPG key
+        if: ${{ !inputs.dry_run }}
+        uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd # v7
+        with:
+          gpg_private_key: ${{ secrets.GPG_KEY }}
+          passphrase: ${{ secrets.GPG_KEY_PASSWORD }}
+          git_committer_name: ${{ secrets.GIT_USER_NAME }}
+          git_committer_email: ${{ secrets.GIT_USER_EMAIL }}
+          git_config_global: true
+          git_user_signingkey: true
+
+      - name: Seed the chart line
+        shell: bash
+        env:
+          CHART: ${{ inputs.chart }}
+          APP_VERSION: ${{ inputs.app_version }}
+          CHARTS_PATH: ${{ inputs.charts_path }}
+          VALUES_DIRS: ${{ inputs.values_dirs }}
+          SCOPE_TO_CHART: ${{ inputs.scope_to_chart }}
+          SCOPE_README: ${{ inputs.scope_readme }}
+          MAINLINE: ${{ inputs.mainline_branch }}
+          BRANCH: ${{ steps.resolve.outputs.branch }}
+          BASE_TAG: ${{ steps.resolve.outputs.base_tag }}
+          CHART_LINE: ${{ steps.resolve.outputs.chart_line }}
+          APP_LINE: ${{ steps.resolve.outputs.app_line }}
+        run: |
+          set -euo pipefail
+          CHARTS_PATH="${CHARTS_PATH%/}"
+          git checkout -q -B "${BRANCH}" "${BASE_TAG}"
+
+          # Rule 4: the pipeline that runs on this branch is the one committed
+          # here. A tree from an old tag predates chart lines and publishes nothing.
+          git checkout "origin/${MAINLINE}" -- .github/
+          echo ".github/ synced from ${MAINLINE}"
+
+          if [ "${SCOPE_TO_CHART}" = "true" ]; then
+            # Rule 6: a chart standard check validates every chart in the tree,
+            # and an old snapshot carries every other chart frozen too.
+            OTHERS=$(git ls-tree --name-only HEAD "${CHARTS_PATH}/" | grep -vxF "${CHARTS_PATH}/${CHART}" || true)
+            if [ -n "${OTHERS}" ]; then
+              xargs -d '\n' git rm -r -q --ignore-unmatch -- <<< "${OTHERS}"
+              echo "Pruned $(wc -l <<< "${OTHERS}") other chart(s)"
+            fi
+            while IFS= read -r dir; do
+              dir="${dir%/}"
+              [ -z "${dir}" ] && continue
+              # From the index, not HEAD: .github/ was just replaced by the mainline
+              # copy, so the fixtures to prune are the mainline's, already staged
+              # (and git rm refuses a staged file without -f).
+              FIXTURES=$(git ls-files -- "${dir}/" | grep -vE "/${CHART//./\\.}\.ya?ml$" || true)
+              if [ -n "${FIXTURES}" ]; then
+                xargs -d '\n' git rm -f -q --ignore-unmatch -- <<< "${FIXTURES}"
+              fi
+            done <<< "${VALUES_DIRS}"
+
+            # Keep only this chart's section of the root version matrix: the other
+            # entries are frozen and therefore wrong. The heading must survive,
+            # because the README updaters find it by normalised chart name.
+            if [ "${SCOPE_README}" = "true" ] && [ -f README.md ]; then
+              python3 - "${CHART}" "${CHART_LINE}" "${APP_LINE}" <<'PY'
+          import sys
+          chart, chart_line, app_line = sys.argv[1:4]
+          norm = chart.removesuffix("-helm").replace("-", " ").lower()
+          lines = open("README.md").read().split("\n")
+          hits = [i for i, l in enumerate(lines) if l.lower().startswith("### ") and norm in l.lower()]
+          if not hits:
+              print(f"::warning::No '### ...{norm}...' section in README.md; leaving it untouched")
+              sys.exit(0)
+          start = hits[0]
+          head = lines[:next((i for i, l in enumerate(lines) if l.startswith("### ")), start)]
+          note = [
+              f"> **Maintenance line.** This branch is the `{chart_line}.x` chart line of",
+              f"> `{chart}`, serving the app's `{app_line}.x` maintenance line. The chart and",
+              "> app numbers do not match; the binding lives in the chart's `appVersion`.",
+              "> Only this chart is released from here.",
+              "",
+          ]
+          end = next((i for i, l in enumerate(lines[start + 1:], start + 1) if l.startswith("### ")), len(lines))
+          open("README.md", "w").write("\n".join(head + note + lines[start:end]))
+          print("Scoped README.md to the chart line")
+          PY
+              git add README.md
+            fi
+          fi
+
+          # Rule 5: an old tree may ignore Chart.lock without the re-include.
+          CHART_YAML="${CHARTS_PATH}/${CHART}/Chart.yaml"
+          if grep -q '^dependencies:' "${CHART_YAML}"; then
+            if [ -f .gitignore ] && grep -qx 'Chart.lock' .gitignore && ! grep -qxF "!${CHARTS_PATH}/*/Chart.lock" .gitignore; then
+              sed -i "s|^Chart.lock\$|Chart.lock\n!${CHARTS_PATH}/*/Chart.lock|" .gitignore
+              git add .gitignore
+              echo ".gitignore now re-includes ${CHARTS_PATH}/*/Chart.lock"
+            fi
+            helm dependency update "${CHARTS_PATH}/${CHART}" >/dev/null
+            git add -f "${CHARTS_PATH}/${CHART}/Chart.lock"
+            echo "Chart.lock generated"
+          fi
+
+          # The binding the resolver reads. Image tags are left to the first
+          # dispatch, which updates them through its values_key mapping.
+          sed -i -E "s|^appVersion:.*|appVersion: \"${APP_VERSION}\"|" "${CHART_YAML}"
+          grep -E '^(version|appVersion):' "${CHART_YAML}"
+
+          git add -A
+          # sed, not head: under pipefail, head closing the pipe early fails the
+          # step with git's SIGPIPE as soon as more than 40 files changed.
+          echo "Staged changes ($(git diff --cached --name-only | wc -l | tr -d ' ') files):"
+          git status --porcelain | sed -n '1,40p'
+
+      - name: Validate the seeded chart
+        shell: bash
+        env:
+          CHART: ${{ inputs.chart }}
+          CHARTS_PATH: ${{ inputs.charts_path }}
+          SCRIPTS_PATH: ${{ inputs.scripts_path }}
+          BASELINE: ${{ inputs.standard_baseline }}
+        run: |
+          set -euo pipefail
+          CHARTS_PATH="${CHARTS_PATH%/}"
+          helm lint "${CHARTS_PATH}/${CHART}" || echo "::warning::helm lint reported issues (required values are expected to warn)"
+
+          if [ ! -d "${SCRIPTS_PATH}/validate-helm-charts" ]; then
+            echo "::notice::${SCRIPTS_PATH}/validate-helm-charts not found; render gate skipped"
+            exit 0
+          fi
+          cd "${SCRIPTS_PATH}"
+          if ! go run ./validate-helm-charts --root "${GITHUB_WORKSPACE}" --render-gate --charts "${CHART}"; then
+            echo "::error::Render gate failed for ${CHART}: the seeded tree does not render, so its release would fail too."
+            exit 1
+          fi
+          # Reported, not enforced (rule 7): an old chart carries violations of
+          # standards that postdate it, and fixing them can change deploy behaviour.
+          args=(--root "${GITHUB_WORKSPACE}" --charts "${CHART}")
+          if [ -n "${BASELINE}" ] && [ -f "${GITHUB_WORKSPACE}/${BASELINE}" ]; then
+            args+=(--baseline "${GITHUB_WORKSPACE}/${BASELINE}")
+          fi
+          go run ./validate-helm-charts "${args[@]}" \
+            || echo "::warning::Chart standard violations remain on this line; fix them before the first patch PR (rule 7)"
+
+      - name: Push the chart line
+        id: push
+        if: ${{ !inputs.dry_run }}
+        shell: bash
+        env:
+          CHART: ${{ inputs.chart }}
+          APP_VERSION: ${{ inputs.app_version }}
+          BRANCH: ${{ steps.resolve.outputs.branch }}
+          BASE_TAG: ${{ steps.resolve.outputs.base_tag }}
+          CHART_LINE: ${{ steps.resolve.outputs.chart_line }}
+          APP_LINE: ${{ steps.resolve.outputs.app_line }}
+        run: |
+          set -euo pipefail
+          git commit -q -F - <<EOF
+          fix(${CHART}): seed the ${CHART_LINE}.x chart line at app ${APP_VERSION}
+
+          Gives the app's ${APP_LINE}.x maintenance line a chart line to receive its
+          patches. Cut from ${BASE_TAG} so the branch head carries a release inside the
+          ${CHART_LINE}.x range, with .github/ synced from the mainline so the release
+          fires here.
+
+          appVersion is what helm-update-chart's resolver matches against the app line;
+          image tags are left to the first dispatch.
+          EOF
+          git push -q -u origin "${BRANCH}"
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+          echo "::notice::Pushed ${BRANCH}; the release pipeline cuts the line's next chart tag"
+
+      # ----------------- Summary -----------------
+      - name: Summary
+        if: always()
+        shell: bash
+        env:
+          CHART: ${{ inputs.chart }}
+          APP_VERSION: ${{ inputs.app_version }}
+          BRANCH: ${{ steps.resolve.outputs.branch }}
+          BASE_TAG: ${{ steps.resolve.outputs.base_tag }}
+          CHART_LINE: ${{ steps.resolve.outputs.chart_line }}
+          APP_LINE: ${{ steps.resolve.outputs.app_line }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          SCOPED: ${{ inputs.scope_to_chart }}
+        run: |
+          {
+            echo "## Chart line"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Chart | \`${CHART}\` |"
+            echo "| App line served | \`${APP_LINE:-unresolved}.x\` (appVersion \`${APP_VERSION}\`) |"
+            echo "| Chart line | \`${CHART_LINE:-unresolved}.x\` |"
+            echo "| Branch | \`${BRANCH:-unresolved}\` |"
+            echo "| Cut from | \`${BASE_TAG:-unresolved}\` |"
+            echo "| Pruned to this chart | \`${SCOPED}\` |"
+            echo "| Dry run | \`${DRY_RUN}\` |"
+            echo ""
+            if [ "${DRY_RUN}" = "true" ]; then
+              echo "Nothing was pushed. Re-run with **dry_run off** to create the line."
+            else
+              echo "Next: the release pipeline cuts the line's chart tag, and from then on"
+              echo "helm-update-chart routes that app line's patches here."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
