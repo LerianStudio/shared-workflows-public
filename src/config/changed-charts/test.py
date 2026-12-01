@@ -32,9 +32,13 @@ FAKE_GH = '''#!/usr/bin/env python3
 import json, os, pathlib, subprocess, sys
 args = sys.argv[1:]
 assert args[0] == "api", args
-assert args[1].endswith("/pulls/42/files"), args
 payload = json.loads(pathlib.Path(os.environ["FIXTURE_JSON"]).read_text())
 query = args[args.index("--jq") + 1]
+if args[1].endswith("/pulls/42"):
+    total = os.environ.get("FIXTURE_TOTAL") or str(len(payload))
+    payload = {"changed_files": int(total)}
+else:
+    assert args[1].endswith("/pulls/42/files"), args
 result = subprocess.run(["jq", "-r", query], input=json.dumps(payload), text=True,
                         capture_output=True)
 sys.stdout.write(result.stdout)
@@ -90,7 +94,7 @@ class ChangedChartsTests(unittest.TestCase):
         (d / "Chart.yaml").write_text(body)
 
     def run_step(self, payload=None, charts="", values_dirs=f"{RENDER}\n{INSTALL}",
-                 pr_event="42", self_path="", expect_failure=False):
+                 pr_event="42", self_path="", total="", expect_failure=False):
         bindir = self.root / "bin"
         bindir.mkdir(exist_ok=True)
         gh = bindir / "gh"
@@ -114,6 +118,7 @@ class ChangedChartsTests(unittest.TestCase):
             "PR_EVENT": pr_event,
             "REPO": "example/charts",
             "FIXTURE_JSON": str(fixture),
+            "FIXTURE_TOTAL": total,
         }
         done = subprocess.run(["bash", "-c", run_body("Resolve changed charts")], cwd=self.repo,
                               env=env, capture_output=True, text=True, timeout=30)
@@ -178,7 +183,44 @@ class ChangedChartsTests(unittest.TestCase):
         self.assertIn("::warning::", out["log"])
         self.assertEqual(out["has-charts"], "false")
 
+    def test_mode_values_file_scopes_its_chart(self):
+        out = self.run_step(files(f"{INSTALL}/console.ha.yaml"))
+        self.assertEqual(json.loads(out["charts"]), ["console"])
+
+    def test_chained_libraries_reach_their_apps(self):
+        self.chart("libb", library=True)
+        liba = self.repo / "charts/liba"
+        liba.mkdir()
+        (liba / "Chart.yaml").write_text(
+            "apiVersion: v2\nname: liba\nversion: 1.0.0\ntype: library\n"
+            "dependencies:\n  - name: libb\n    version: 1.0.0\n    repository: file://../libb\n")
+        app = self.repo / "charts/app"
+        app.mkdir()
+        (app / "Chart.yaml").write_text(
+            "apiVersion: v2\nname: app\nversion: 1.0.0\n"
+            "dependencies:\n  - name: liba\n    version: 1.0.0\n    repository: file://../liba\n")
+        out = self.run_step(files("charts/libb/templates/_x.tpl"))
+        self.assertEqual(json.loads(out["charts"]), ["app"])
+
+    def test_unsafe_discovered_name_fails(self):
+        bad = self.repo / "charts" / "evil\ncharts=[]"
+        bad.mkdir()
+        (bad / "Chart.yaml").write_text(
+            "apiVersion: v2\nname: evil\nversion: 1.0.0\n"
+            "dependencies:\n  - name: common\n    version: 1.0.0\n    repository: file://../common\n")
+        log = self.run_step(files("charts/common/values.yaml"), expect_failure=True)
+        self.assertIn("Refusing chart names", log)
+
+    def test_more_than_3000_files_fails_closed(self):
+        log = self.run_step(files("charts/console/values.yaml"), total="3001", expect_failure=True)
+        self.assertIn("at most 3000", log)
+
     # ---- explicit scope ----
+
+    def test_requested_library_chart_fails(self):
+        log = self.run_step(charts="common", expect_failure=True)
+        self.assertIn("library chart", log)
+
 
     def test_requested_charts_skip_the_pull_request(self):
         out = self.run_step(charts="ledger console ledger", pr_event="")

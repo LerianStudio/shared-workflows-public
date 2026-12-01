@@ -10,11 +10,11 @@ inputs:
     required: false
     default: "charts"
   values-dirs:
-    description: 'Newline-separated directories of per-chart values files. A change to <dir>/<chart>.yaml (or .yml) puts <chart> in scope, e.g. ".github/configs/helm-render-values".'
+    description: 'Newline-separated directories of per-chart values files. A change to <dir>/<chart>.yaml, or a mode variant <dir>/<chart>.<mode>.yaml (.yml too), puts <chart> in scope, e.g. ".github/configs/helm-render-values".'
     required: false
     default: ""
   charts:
-    description: 'Space-separated chart directory names. When set, the pull request is not read and these charts are the scope, so a workflow_dispatch can rerun one chart without a commit. Each must exist under charts-path.'
+    description: 'Space-separated chart directory names. When set, the pull request is not read and these charts are the scope, so a workflow_dispatch can rerun one chart without a commit. Each must exist under charts-path and must not be a library chart.'
     required: false
     default: ""
   pr-number:
@@ -70,6 +70,11 @@ runs:
               echo "::error::No such chart: ${CHARTS_PATH}/${c}"
               exit 1
             fi
+            # has-charts promises installable charts; a library cannot be installed.
+            if grep -Eq '^type:[[:space:]]*["'"'"']?library' "${CHARTS_PATH}/${c}/Chart.yaml"; then
+              echo "::error::${CHARTS_PATH}/${c} is a library chart and cannot be installed; name the charts that consume it"
+              exit 1
+            fi
           done
           # shellcheck disable=SC2086
           list=$(printf '%s\n' $REQUESTED | sort -u)
@@ -99,6 +104,17 @@ runs:
         if ! gh api "repos/${REPO}/pulls/${PR_NUMBER}/files" --paginate \
             --jq '.[] | .filename, (.previous_filename // empty)' > "$changed"; then
           echo "::error::Failed to list the files of pull request #${PR_NUMBER}"
+          exit 1
+        fi
+        # The files endpoint lists at most 3000 files, and says so only by
+        # stopping there. A chart changed past the cut would drop out of scope
+        # and a required gate would pass on nothing, so fail closed instead.
+        if ! total=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.changed_files'); then
+          echo "::error::Failed to read pull request #${PR_NUMBER}"
+          exit 1
+        fi
+        if [[ ! "$total" =~ ^[0-9]+$ ]] || (( total > 3000 )); then
+          echo "::error::Pull request #${PR_NUMBER} changes ${total:-an unknown number of} files; the files API lists at most 3000. Pass charts explicitly."
           exit 1
         fi
         echo "Files changed by pull request #${PR_NUMBER}:"

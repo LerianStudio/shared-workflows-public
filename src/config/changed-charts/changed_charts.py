@@ -17,14 +17,17 @@ A pull request is scoped to the charts it changed, never to the repository.
 These paths put a chart in scope:
 
   <charts-path>/<name>/**        that chart
-  <values-dir>/<name>.yaml       that chart, for every directory in VALUES_DIRS
+  <values-dir>/<name>[.<mode>].yaml
+                                 that chart (its values, or a mode variant's),
+                                 for every directory in VALUES_DIRS
 
 A chart's README, CHANGELOG and docs/ are left out: they never reach a rendered
 manifest.
 
 A changed library chart is the one indirection. It has no images and cannot be
 installed, so it is replaced by the charts that consume it from the working
-tree through a file:// dependency, and only those. A chart pinning the library
+tree through a file:// dependency, and only those, followed through chained
+libraries until an installable chart is reached. A chart pinning the library
 from a registry receives the published version whatever the working tree says,
 and comes into scope by the ordinary rule when its dependency is bumped.
 
@@ -47,6 +50,10 @@ except ImportError:  # pragma: no cover - depends on the runner image
     sys.exit(1)
 
 
+SAFE_NAME = re.compile(r"\A[A-Za-z0-9._-]+\Z")
+SAFE_PATH = re.compile(r"\A[A-Za-z0-9._/-]+\Z")
+
+
 def load(path):
     try:
         return yaml.safe_load(path.read_text()) or {}
@@ -63,7 +70,7 @@ class Scope:
             rf"^{prefix}/[^/]+/(?:README(?:\.params)?\.md|CHANGELOG\.md|docs/.*)$"
         )
         self.values = [
-            re.compile(rf"^{re.escape(d.strip().strip('/'))}/([^/]+)\.ya?ml$")
+            re.compile(rf"^{re.escape(d.strip().strip('/'))}/([^/.]+)(?:\.[^/]+)?\.ya?ml$")
             for d in values_dirs
             if d.strip()
         ]
@@ -108,9 +115,18 @@ class Scope:
         # Anything in scope that is not an installable chart is asked what
         # depends on it: a library, and a chart the pull request DELETED, whose
         # file:// consumers are the ones most certainly broken.
+        # A worklist, not a pass over a snapshot: a library added as the
+        # consumer of another library must itself be expanded, or the apps at
+        # the end of the chain never come into scope.
         notices = []
         fixtures = []
-        for name in sorted(scope):
+        pending = sorted(scope)
+        seen = set()
+        while pending:
+            name = pending.pop(0)
+            if name in seen:
+                continue
+            seen.add(name)
             gone = not (self.charts / name / "Chart.yaml").exists()
             if gone or self.is_library(name):
                 fixtures += sorted(
@@ -125,6 +141,7 @@ class Scope:
                     f"dependent(s) ({', '.join(sorted(deps))})"
                 )
                 scope.update(deps)
+                pending.extend(sorted(deps - seen))
 
         # Existence before the library test: a pull request can delete
         # Chart.yaml and leave the directory, which must drop out, not raise.
@@ -157,6 +174,15 @@ def main(argv):
     final, fixtures, notices = scope.resolve(changed)
     for n in notices:
         print(f"::notice::{n}")
+
+    # Names come from the pull request and the working tree, and each lands on
+    # its own GITHUB_OUTPUT line: a name holding a newline or a shell
+    # metacharacter would forge another output or reach a caller's script.
+    bad = [n for n in final if not SAFE_NAME.match(n)]
+    bad += [f for f in fixtures if not SAFE_PATH.match(f)]
+    if bad:
+        print(f"::error::Refusing chart names outside [A-Za-z0-9._-]: {bad!r}")
+        return 1
 
     if final:
         print(f"::notice::Charts in scope: {' '.join(final)}")
