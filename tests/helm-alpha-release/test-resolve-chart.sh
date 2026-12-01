@@ -48,14 +48,15 @@ branch() {
 # run <branch> <ref_type>: runs both steps the way Actions does (bash -e); sets RC,
 # OUT and CHART.
 run() {
+  local charts_path="${CHARTS_PATH_IN:-charts}"
   : > "${WORK}/out"
   set +e
   OUT=$(cd "${REPO}" && BRANCH="$1" REF_TYPE="${2:-branch}" PREFIXES="feature fix chore" \
-    CHARTS_PATH=charts GITHUB_OUTPUT="${WORK}/out" bash -e "${WORK}/resolve.sh" 2>&1)
+    CHARTS_PATH="${charts_path}" GITHUB_OUTPUT="${WORK}/out" bash -e "${WORK}/resolve.sh" 2>&1)
   RC=$?
   CHART=$(sed -n 's/^chart=//p' "${WORK}/out")
   if [[ ${RC} -eq 0 ]]; then
-    OUT=$(cd "${REPO}" && CHART="${CHART}" BRANCH="$1" DEFAULT_BRANCH=main CHARTS_PATH=charts \
+    OUT=$(cd "${REPO}" && CHART="${CHART}" BRANCH="$1" DEFAULT_BRANCH=main CHARTS_PATH="${charts_path}" \
       bash -e "${WORK}/cross.sh" 2>&1)
     RC=$?
   fi
@@ -73,6 +74,7 @@ expect_fail() { # <label> <branch> <message fragment> [ref_type]
 
 branch feature-chart-a/x 'echo "b: 2" >> charts/chart-a/values.yaml'
 expect_ok "branch touching its own chart publishes it" feature-chart-a/x chart-a
+CHARTS_PATH_IN=./charts/ expect_ok "a ./charts/ charts_path resolves the same chart" feature-chart-a/x chart-a
 
 branch chore-chart-a/revert 'true'
 expect_ok "branch with no chart change publishes" chore-chart-a/revert chart-a

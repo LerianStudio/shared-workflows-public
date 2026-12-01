@@ -83,6 +83,8 @@ jobs:
           CHARTS_PATH: ${{ inputs.charts_path }}
         run: |
           set -euo pipefail
+          # git prints repository-relative paths: ./charts/ and charts name the same directory.
+          while [[ "$CHARTS_PATH" == ./* ]]; do CHARTS_PATH="${CHARTS_PATH#./}"; done
           CHARTS_PATH="${CHARTS_PATH%/}"
           if [ "$REF_TYPE" != "branch" ]; then
             echo "::error::chart is empty and ${BRANCH} is not a branch; pass chart explicitly"
@@ -132,6 +134,8 @@ jobs:
           CHARTS_PATH: ${{ inputs.charts_path }}
         run: |
           set -euo pipefail
+          # git prints repository-relative paths: ./charts/ and charts name the same directory.
+          while [[ "$CHARTS_PATH" == ./* ]]; do CHARTS_PATH="${CHARTS_PATH#./}"; done
           CHARTS_PATH="${CHARTS_PATH%/}"
           # The merge base with the default branch, never the push's "before":
           # after the default branch is merged into a chart branch, before..HEAD
