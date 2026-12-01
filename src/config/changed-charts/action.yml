@@ -1,0 +1,124 @@
+name: Changed Helm Charts
+description: Resolves the Helm charts a pull request changes, from the pull request's own file list, with library charts replaced by their local consumers.
+
+inputs:
+  github-token:
+    description: GitHub token used to list the pull request's files (pull-requests read).
+    required: true
+  charts-path:
+    description: Directory holding the charts, relative to the repository root.
+    required: false
+    default: "charts"
+  values-dirs:
+    description: 'Newline-separated directories of per-chart values files. A change to <dir>/<chart>.yaml, or a mode variant <dir>/<chart>.<mode>.yaml (.yml too), puts <chart> in scope, e.g. ".github/configs/helm-render-values".'
+    required: false
+    default: ""
+  charts:
+    description: 'Space-separated chart directory names. When set, the pull request is not read and these charts are the scope, so a workflow_dispatch can rerun one chart without a commit. Each must exist under charts-path and must not be a library chart.'
+    required: false
+    default: ""
+  pr-number:
+    description: Pull request whose files are read. Empty uses the pull request of the triggering event.
+    required: false
+    default: ""
+  self-path:
+    description: A path (usually the calling workflow) whose change emits a warning that no chart is verified by it, instead of widening the scope.
+    required: false
+    default: ""
+
+outputs:
+  charts:
+    description: Charts in scope as a JSON array (for a job matrix). [] when none.
+    value: ${{ steps.resolve.outputs.charts }}
+  charts-list:
+    description: Charts in scope, space-separated (for a shell loop). Empty when none.
+    value: ${{ steps.resolve.outputs.charts-list }}
+  has-charts:
+    description: Whether any installable chart is in scope (true/false).
+    value: ${{ steps.resolve.outputs.has-charts }}
+  fixtures:
+    description: Space-separated test fixture charts (<charts-path>/<lib>/tests/*) of a changed or deleted library chart.
+    value: ${{ steps.resolve.outputs.fixtures }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve changed charts
+      id: resolve
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        CHARTS_PATH: ${{ inputs.charts-path }}
+        VALUES_DIRS: ${{ inputs.values-dirs }}
+        REQUESTED: ${{ inputs.charts }}
+        SELF_PATH: ${{ inputs.self-path }}
+        PR_INPUT: ${{ inputs.pr-number }}
+        PR_EVENT: ${{ github.event.pull_request.number }}
+        REPO: ${{ github.repository }}
+      run: |
+        set -euo pipefail
+        CHARTS_PATH="${CHARTS_PATH:-charts}"
+        CHARTS_PATH="${CHARTS_PATH%/}"
+
+        # ----------------- Explicit scope -----------------
+        # A requested list wins: it is how a chart is rerun without pushing a
+        # commit that touches it. Both shapes are written, same contract as the
+        # resolver below; writing one of them only would read as "nothing to test".
+        if [[ -n "${REQUESTED// }" ]]; then
+          for c in $REQUESTED; do
+            if [[ ! "$c" =~ ^[A-Za-z0-9._-]+$ ]] || [[ ! -f "${CHARTS_PATH}/${c}/Chart.yaml" ]]; then
+              echo "::error::No such chart: ${CHARTS_PATH}/${c}"
+              exit 1
+            fi
+            # has-charts promises installable charts; a library cannot be installed.
+            if grep -Eq '^type:[[:space:]]*["'"'"']?library' "${CHARTS_PATH}/${c}/Chart.yaml"; then
+              echo "::error::${CHARTS_PATH}/${c} is a library chart and cannot be installed; name the charts that consume it"
+              exit 1
+            fi
+          done
+          # shellcheck disable=SC2086
+          list=$(printf '%s\n' $REQUESTED | sort -u)
+          {
+            printf 'charts=%s\n' "$(jq -Rsc 'split("\n") | map(select(length > 0))' <<< "$list")"
+            echo "charts-list=$(tr '\n' ' ' <<< "$list" | sed 's/ $//')"
+            echo "has-charts=true"
+            echo "fixtures="
+          } >> "$GITHUB_OUTPUT"
+          echo "::notice::Charts in scope (requested): $(tr '\n' ' ' <<< "$list")"
+          exit 0
+        fi
+
+        # ----------------- Pull request files -----------------
+        PR_NUMBER="${PR_INPUT:-$PR_EVENT}"
+        if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+          echo "::error::No pull request to read. Pass pr-number, or charts for a run outside a pull request."
+          exit 1
+        fi
+
+        # The API, not a local diff: pull_request.base.sha is the base branch's
+        # current head rather than the merge base, so a diff against it also
+        # reports whatever landed on the base after the branch was cut. This
+        # endpoint returns exactly what the Files changed tab shows. A rename
+        # counts under both paths, so moving a chart scopes its old consumers too.
+        changed="$RUNNER_TEMP/changed-charts-files.txt"
+        if ! gh api "repos/${REPO}/pulls/${PR_NUMBER}/files" --paginate \
+            --jq '.[] | .filename, (.previous_filename // empty)' > "$changed"; then
+          echo "::error::Failed to list the files of pull request #${PR_NUMBER}"
+          exit 1
+        fi
+        # The files endpoint lists at most 3000 files, and says so only by
+        # stopping there. A chart changed past the cut would drop out of scope
+        # and a required gate would pass on nothing, so fail closed instead.
+        if ! total=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.changed_files'); then
+          echo "::error::Failed to read pull request #${PR_NUMBER}"
+          exit 1
+        fi
+        if [[ ! "$total" =~ ^[0-9]+$ ]] || (( total > 3000 )); then
+          echo "::error::Pull request #${PR_NUMBER} changes ${total:-an unknown number of} files; the files API lists at most 3000. Pass charts explicitly."
+          exit 1
+        fi
+        echo "Files changed by pull request #${PR_NUMBER}:"
+        sed 's/^/  /' "$changed"
+
+        # ----------------- Resolve -----------------
+        CHARTS_PATH="$CHARTS_PATH" python3 "$GITHUB_ACTION_PATH/changed_charts.py" "$changed"

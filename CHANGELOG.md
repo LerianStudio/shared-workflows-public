@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.15.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.15.0)
+
+✨ Features:
+- `chart-bump-automerge` and `chart-bump-merge` can now auto-merge push-bot Helm upgrade-guide pull requests when `docs_automerge_enabled` is set. These pull requests have their own required checks and go through the same merge and ticket flow as chart bumps. (#72, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.14.0...v1.15.0)
+
+---
+
 ## [1.14.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.14.0)
 
 🔄 Behavior changes:
