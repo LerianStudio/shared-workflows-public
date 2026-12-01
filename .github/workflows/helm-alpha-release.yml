@@ -16,14 +16,24 @@ name: Helm Alpha Release
 #       uses: LerianStudio/shared-workflows-public/.github/workflows/helm-alpha-release.yml@v1
 #       with:
 #         chart: flowker
+#
+# With `chart` empty, the chart is resolved from a push to a branch named
+# <prefix>-<chart>/<goal> (prefixes in branch_prefixes), and the branch's changes
+# against the default branch must touch that chart and only that one.
 
 on:
   workflow_call:
     inputs:
       chart:
-        description: Chart directory name under charts_path
-        required: true
+        description: Chart directory name under charts_path. Empty resolves it from the branch name (<prefix>-<chart>/<goal>); see branch_prefixes.
+        required: false
         type: string
+        default: ""
+      branch_prefixes:
+        description: Space-separated branch prefixes accepted when chart is resolved from the branch (<prefix>-<chart>/<goal>)
+        required: false
+        type: string
+        default: "feature fix chore"
       charts_path:
         description: Path to the charts directory
         required: false
@@ -45,8 +55,118 @@ permissions:
   contents: read
 
 jobs:
+  # ----------------- Resolve chart from the branch -----------------
+  resolve:
+    name: Resolve chart from branch
+    if: inputs.chart == ''
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    permissions:
+      contents: read
+    outputs:
+      chart: ${{ steps.resolve.outputs.chart }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The cross-check diffs the branch against its merge base with the
+          # default branch, so one commit is not enough.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve chart name from branch
+        id: resolve
+        shell: bash
+        env:
+          BRANCH: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          PREFIXES: ${{ inputs.branch_prefixes }}
+          CHARTS_PATH: ${{ inputs.charts_path }}
+        run: |
+          set -euo pipefail
+          # git prints repository-relative paths: ./charts/ and charts name the same directory.
+          while [[ "$CHARTS_PATH" == ./* ]]; do CHARTS_PATH="${CHARTS_PATH#./}"; done
+          CHARTS_PATH="${CHARTS_PATH%/}"
+          if [ "$REF_TYPE" != "branch" ]; then
+            echo "::error::chart is empty and ${BRANCH} is not a branch; pass chart explicitly"
+            exit 1
+          fi
+
+          # Strip exactly one <prefix>- (the first that matches, so a chart named
+          # like a prefix, e.g. feature-fix-orders/goal -> fix-orders, is not
+          # stripped twice) and take everything before the first "/" as the chart.
+          # Never split on "-": chart names are hyphenated.
+          without_prefix=""
+          for p in $PREFIXES; do
+            case "$BRANCH" in
+              "${p}-"*) without_prefix="${BRANCH#"${p}-"}"; break ;;
+            esac
+          done
+          if [ -z "$without_prefix" ]; then
+            echo "::error::Branch \"${BRANCH}\" does not match <prefix>-<chart>/<goal> (prefixes: ${PREFIXES})"
+            exit 1
+          fi
+          if [[ "$without_prefix" != */* ]]; then
+            echo "::error::Branch \"${BRANCH}\" is missing the /<goal> segment; expected <prefix>-<chart>/<goal>"
+            exit 1
+          fi
+          chart="${without_prefix%%/*}"
+          goal="${without_prefix#*/}"
+          if [ -z "$chart" ] || [ -z "$goal" ]; then
+            echo "::error::Branch \"${BRANCH}\" has an empty chart or goal segment; expected <prefix>-<chart>/<goal>"
+            exit 1
+          fi
+          if [[ ! "$chart" =~ ^[A-Za-z0-9._-]+$ ]] || [ ! -d "${CHARTS_PATH}/${chart}" ]; then
+            echo "::error::Branch name resolved to chart \"${chart}\" but ${CHARTS_PATH}/${chart}/ does not exist"
+            exit 1
+          fi
+          echo "chart=${chart}" >> "$GITHUB_OUTPUT"
+
+      # The branch name is a claim about what the branch touches. A
+      # feature-chart-a/... branch that edits chart-b would publish an alpha of
+      # chart-a identical to the default branch, and the change under review
+      # would never be packaged. Refuse the mismatch instead.
+      - name: Cross-check the branch name against the changed charts
+        shell: bash
+        env:
+          CHART: ${{ steps.resolve.outputs.chart }}
+          BRANCH: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CHARTS_PATH: ${{ inputs.charts_path }}
+        run: |
+          set -euo pipefail
+          # git prints repository-relative paths: ./charts/ and charts name the same directory.
+          while [[ "$CHARTS_PATH" == ./* ]]; do CHARTS_PATH="${CHARTS_PATH#./}"; done
+          CHARTS_PATH="${CHARTS_PATH%/}"
+          # The merge base with the default branch, never the push's "before":
+          # after the default branch is merged into a chart branch, before..HEAD
+          # carries every chart it changed in the meantime.
+          base="$(git merge-base "origin/${DEFAULT_BRANCH}" HEAD)"
+          # <charts>/*/* and not <charts>/: a file directly under the charts
+          # directory belongs to no chart. --no-renames: a rename is listed by
+          # its destination only, so a file moved out of another chart would
+          # hide that chart from the one-chart rule.
+          depth=$(( $(tr -cd '/' <<< "${CHARTS_PATH}/" | wc -c) + 1 ))
+          changed="$(git diff --no-renames --name-only "${base}" HEAD -- "${CHARTS_PATH}/*/*" | cut -d/ -f"${depth}" | sort -u)"
+          if [ -z "${changed}" ]; then
+            echo "::notice::No chart change on this branch against ${DEFAULT_BRANCH}; skipping the cross-check"
+            exit 0
+          fi
+          if [ "$(printf '%s\n' "${changed}" | wc -l | tr -d ' ')" -gt 1 ]; then
+            echo "::error::This branch changes more than one chart ($(printf '%s' "${changed}" | tr '\n' ' ')). One chart per branch: split the work, or pass chart explicitly."
+            exit 1
+          fi
+          if [ "${changed}" != "${CHART}" ]; then
+            echo "::error::Branch \"${BRANCH}\" resolves to chart \"${CHART}\" but this branch changes ${CHARTS_PATH}/${changed}. Rename the branch to <prefix>-${changed}/<goal>."
+            exit 1
+          fi
+          echo "::notice::Branch and changed paths agree on ${CHART}"
+
+  # ----------------- Publish -----------------
   alpha:
-    name: "Publish alpha • ${{ inputs.chart }}"
+    name: "Publish alpha • ${{ inputs.chart || needs.resolve.outputs.chart }}"
+    needs: [resolve]
+    # !cancelled(), not always(): a cancelled run must not go on to push a package.
+    if: ${{ !cancelled() && (inputs.chart != '' || needs.resolve.result == 'success') }}
     runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
     permissions:
       contents: read # checkout the chart source
@@ -62,7 +182,7 @@ jobs:
         id: alpha
         uses: LerianStudio/shared-workflows-public/src/build/helm-alpha-publish@v1
         with:
-          chart: ${{ inputs.chart }}
+          chart: ${{ inputs.chart || needs.resolve.outputs.chart }}
           charts-path: ${{ inputs.charts_path }}
           registry: ${{ inputs.registry }}
           registry-host: ghcr.io
