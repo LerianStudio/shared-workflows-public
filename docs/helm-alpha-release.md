@@ -25,10 +25,19 @@ Because the checkout uses the caller's ref, **a chart that only exists on a work
 
 | Input | Type | Required | Default | Description |
 |---|---|:---:|---|---|
-| `chart` | `string` | Yes | — | Chart directory name under `charts_path` |
+| `chart` | `string` | No | `""` | Chart directory name under `charts_path`. Empty resolves it from the branch (see below) |
+| `branch_prefixes` | `string` | No | `feature fix chore` | Space-separated prefixes accepted when the chart comes from the branch name |
 | `charts_path` | `string` | No | `charts` | Path to the charts directory |
 | `registry` | `string` | No | `oci://ghcr.io/lerianstudio/alpha` | OCI namespace to push to |
 | `dry_run` | `boolean` | No | `false` | Package/validate but do not push |
+
+## Chart from the branch name
+
+With `chart` empty, a `resolve` job reads the chart from the branch: `<prefix>-<chart>/<goal>`, with one prefix from `branch_prefixes` stripped and everything before the first `/` taken as the chart directory (chart names may contain `-`). The chart must exist under `charts_path`.
+
+The branch's changes against the default branch's merge base must touch that chart and no other. A branch named after one chart that edits another fails instead of publishing an alpha without the change under review, and a branch touching several charts fails too. A branch with no chart change (a reverted one) publishes.
+
+A run that is not on a branch (a tag) with `chart` empty fails.
 
 ## Secrets
 
@@ -67,6 +76,40 @@ jobs:
 ```
 
 > Dispatch from your work branch (the branch selector in **Run workflow**) so the checkout uses that ref and picks up new charts.
+
+### Push and dispatch caller
+
+A push to a `<feature|fix|chore>-<chart>/<goal>` branch publishes that chart's alpha on every commit; a dispatch publishes the chart it is given.
+
+```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      chart:
+        description: "Chart (dir under charts/)"
+        required: true
+        type: string
+      dry_run:
+        type: boolean
+        default: false
+  push:
+    branches: ['feature-*/**', 'fix-*/**', 'chore-*/**']
+    paths: ['charts/*/**']
+
+permissions:
+  contents: read
+
+jobs:
+  alpha:
+    permissions:
+      contents: read
+      packages: write
+    uses: LerianStudio/shared-workflows-public/.github/workflows/helm-alpha-release.yml@tier-1
+    with:
+      # Empty on push: resolved from the branch name.
+      chart: ${{ inputs.chart }}
+      dry_run: ${{ inputs.dry_run || false }}
+```
 
 ## Permissions required
 
