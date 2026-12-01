@@ -61,18 +61,27 @@ def load(path):
         return {}
 
 
+def repo_path(path):
+    """`./charts/` and `charts` name the same directory; the API spells it `charts/...`."""
+    path = path.strip()
+    while path.startswith("./"):
+        path = path[2:]
+    return path.strip("/")
+
+
 class Scope:
     def __init__(self, charts_path, values_dirs):
+        charts_path = repo_path(charts_path) or "charts"
         self.charts = Path(charts_path)
-        prefix = re.escape(charts_path.strip("/"))
+        prefix = re.escape(charts_path)
         self.chart_path = re.compile(rf"^{prefix}/([^/]+)/")
         self.chart_docs = re.compile(
             rf"^{prefix}/[^/]+/(?:README(?:\.params)?\.md|CHANGELOG\.md|docs/.*)$"
         )
         self.values = [
-            re.compile(rf"^{re.escape(d.strip().strip('/'))}/([^/.]+)(?:\.[^/]+)?\.ya?ml$")
+            re.compile(rf"^{re.escape(repo_path(d))}/([^/.]+)(?:\.[^/]+)?\.ya?ml$")
             for d in values_dirs
-            if d.strip()
+            if repo_path(d)
         ]
 
     def is_library(self, name):

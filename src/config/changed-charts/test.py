@@ -94,7 +94,8 @@ class ChangedChartsTests(unittest.TestCase):
         (d / "Chart.yaml").write_text(body)
 
     def run_step(self, payload=None, charts="", values_dirs=f"{RENDER}\n{INSTALL}",
-                 pr_event="42", self_path="", total="", expect_failure=False):
+                 pr_event="42", self_path="", total="", charts_path="charts",
+                 expect_failure=False):
         bindir = self.root / "bin"
         bindir.mkdir(exist_ok=True)
         gh = bindir / "gh"
@@ -110,7 +111,7 @@ class ChangedChartsTests(unittest.TestCase):
             "GITHUB_ACTION_PATH": str(HERE),
             "RUNNER_TEMP": str(self.root),
             "GH_TOKEN": "fixture-token",
-            "CHARTS_PATH": "charts",
+            "CHARTS_PATH": charts_path,
             "VALUES_DIRS": values_dirs,
             "REQUESTED": charts,
             "SELF_PATH": self_path,
@@ -141,6 +142,11 @@ class ChangedChartsTests(unittest.TestCase):
 
     def test_values_fixture_puts_its_chart_in_scope(self):
         out = self.run_step(files(f"{RENDER}/console.yaml", f"{INSTALL}/ledger.yml"))
+        self.assertEqual(json.loads(out["charts"]), ["console", "ledger"])
+
+    def test_dot_slash_paths_match_the_api_spelling(self):
+        out = self.run_step(files("charts/console/values.yaml", f"{RENDER}/ledger.yaml"),
+                            values_dirs=f"./{RENDER}/", charts_path="./charts/")
         self.assertEqual(json.loads(out["charts"]), ["console", "ledger"])
 
     def test_values_dir_outside_the_input_is_ignored(self):
