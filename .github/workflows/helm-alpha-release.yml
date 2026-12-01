@@ -138,9 +138,11 @@ jobs:
           # carries every chart it changed in the meantime.
           base="$(git merge-base "origin/${DEFAULT_BRANCH}" HEAD)"
           # <charts>/*/* and not <charts>/: a file directly under the charts
-          # directory belongs to no chart.
+          # directory belongs to no chart. --no-renames: a rename is listed by
+          # its destination only, so a file moved out of another chart would
+          # hide that chart from the one-chart rule.
           depth=$(( $(tr -cd '/' <<< "${CHARTS_PATH}/" | wc -c) + 1 ))
-          changed="$(git diff --name-only "${base}" HEAD -- "${CHARTS_PATH}/*/*" | cut -d/ -f"${depth}" | sort -u)"
+          changed="$(git diff --no-renames --name-only "${base}" HEAD -- "${CHARTS_PATH}/*/*" | cut -d/ -f"${depth}" | sort -u)"
           if [ -z "${changed}" ]; then
             echo "::notice::No chart change on this branch against ${DEFAULT_BRANCH}; skipping the cross-check"
             exit 0
@@ -159,7 +161,8 @@ jobs:
   alpha:
     name: "Publish alpha • ${{ inputs.chart || needs.resolve.outputs.chart }}"
     needs: [resolve]
-    if: always() && (inputs.chart != '' || needs.resolve.result == 'success')
+    # !cancelled(), not always(): a cancelled run must not go on to push a package.
+    if: ${{ !cancelled() && (inputs.chart != '' || needs.resolve.result == 'success') }}
     runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
     permissions:
       contents: read # checkout the chart source
