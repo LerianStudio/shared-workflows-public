@@ -210,9 +210,11 @@ Changed file `components/app/cmd/main.go` with `filter-paths: '["components/app"
 
 | Event | Diff strategy |
 |---|---|
-| `pull_request` / `pull_request_target` | Base SHA vs HEAD |
+| `pull_request` / `pull_request_target` | Three-dot: `refs/remotes/origin/<base_ref>...<PR head>`, the pull request's own changes as **Files changed** shows them. Falls back to `base.sha` vs HEAD when the head is not in the clone (a fork's head under `pull_request_target`) |
 | `push` | `before` SHA vs `sha` |
 | Tag / first commit | `HEAD^` vs HEAD (fallback: `ls-tree`) |
+
+The pull request diff does not use `base.sha` vs HEAD: HEAD is the merge ref, built on the base branch's current tip, and the event's `base.sha` can be an older base commit, so that diff would also list what the base branch gained in between.
 
 Every diff runs with `--no-renames`. A file moved from one directory to another counts as a deletion in the source and an addition in the destination, so **both** directories are reported. With rename detection, only the destination appears: a file moved from `charts/a` to `charts/b` would leave `charts/a` out of the matrix, so it would not be validated and its release would not be republished.
 
