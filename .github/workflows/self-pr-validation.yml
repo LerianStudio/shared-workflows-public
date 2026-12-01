@@ -321,6 +321,25 @@ jobs:
       - name: Run update_app_version tests
         run: bash tests/helm-update-chart/test-update-app-version.sh
 
+  # ----------------- Changed Paths Tests -----------------
+  changed-paths-tests:
+    name: Changed Paths Tests
+    runs-on: ${{ vars.PUBLIC_RUNNERS || vars.FALLBACK_RUNNERS }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The shellcheck job lints `run:` blocks inside YAML, not standalone scripts.
+      - name: Lint changed-paths test scripts
+        run: shellcheck tests/changed-paths/*.sh
+
+      - name: Run pull request diff tests
+        run: bash tests/changed-paths/test-pr-diff.sh
+
   # ----------------- Release Notes Cap Tests -----------------
   release-notes-cap-tests:
     name: Release Notes Cap Tests
@@ -795,6 +814,7 @@ jobs:
       - pr-commit-signatures-tests
       - pr-release-note-tests
       - helm-update-chart-tests
+      - changed-paths-tests
       - trivy-install-tests
       - non-doc-changes-tests
       - changed-charts-tests
