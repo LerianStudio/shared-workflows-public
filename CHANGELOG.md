@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.16.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.16.0)
+
+✨ Features:
+- A new composite, `src/config/changed-charts`, works out which charts a pull request changes and returns them as a JSON matrix and as a list, so you can run per-chart pull request gates. (#73, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.15.0...v1.16.0)
+
+---
+
 ## [1.15.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.15.0)
 
 ✨ Features:
