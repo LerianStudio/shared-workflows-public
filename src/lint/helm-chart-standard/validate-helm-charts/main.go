@@ -90,12 +90,10 @@ func main() {
 	writeBaseline := flag.Bool("write-baseline", false, "write current static violations to the baseline path")
 	strict := flag.Bool("strict", false, "fail on any static violation or baseline entry")
 	allowStaleBaseline := flag.Bool("allow-stale-baseline", false, "allow stale baseline entries in baseline mode")
-	renderInventory := flag.Bool("render-inventory", false, "generate render inventory instead of static validation")
 	renderGate := flag.Bool("render-gate", false, "run blocking helm dependency build and template validation")
 	allCharts := flag.Bool("all", false, "select all charts for render gate")
 	selectedCharts := flag.String("charts", "", "comma-separated chart names for render gate")
 	sampleValuesDir := flag.String("sample-values-dir", "", "directory containing per-chart sample values for render gate")
-	outputPath := flag.String("output", "", "output path for render inventory")
 	configPath := flag.String("config", "", "chart exceptions config YAML path (missing file = no exceptions)")
 	flag.Parse()
 
@@ -112,21 +110,6 @@ func main() {
 		fmt.Fprintf(os.Stderr, "no config at %s: no chart exceptions applied\n", *configPath)
 	}
 	activeWaivers = loaded
-
-	if *renderInventory {
-		if *outputPath == "" {
-			fatal(errors.New("--output is required with --render-inventory"))
-		}
-		rows, err := buildRenderInventory(repoRoot)
-		if err != nil {
-			fatal(err)
-		}
-		if err := writeRenderInventory(*outputPath, rows); err != nil {
-			fatal(err)
-		}
-		fmt.Printf("render inventory written to %s (%d charts)\n", *outputPath, len(rows))
-		return
-	}
 
 	if *renderGate {
 		chartSelection, err := parseRenderGateSelection(*allCharts, *selectedCharts)
@@ -838,14 +821,14 @@ func isCredentialLikeDefault(value string) bool {
 
 func isSecretValueKey(key string) bool {
 	normalized := strings.NewReplacer("_", "", "-", "", ".", "").Replace(strings.ToLower(key))
-	// Every *secretkey is left out, as in the original validator: the spelling
-	// alone does not separate a reference (caSecretKey: "ca.crt") from a secret
-	// (seaweedSecretKey, LCRYPTO_ENCRYPT_SECRET_KEY). Tracked in
-	// LerianStudio/shared-workflows-public#78.
-	if normalized == "automountserviceaccounttoken" || strings.Contains(normalized, "secretname") || strings.Contains(normalized, "existingsecret") || strings.HasSuffix(normalized, "secretkey") || strings.HasSuffix(normalized, "passwordkey") {
+	// A *secretkey key is the secret itself (LCRYPTO_ENCRYPT_SECRET_KEY,
+	// seaweedSecretKey). Only the bare secretKey, the field of a secretKeyRef, is
+	// exempt; a prefixed reference (caSecretKey: "ca.crt") cannot be told apart by
+	// its name and takes a credential_default_waivers entry.
+	if normalized == "automountserviceaccounttoken" || strings.Contains(normalized, "secretname") || strings.Contains(normalized, "existingsecret") || normalized == "secretkey" || strings.HasSuffix(normalized, "passwordkey") {
 		return false
 	}
-	if strings.Contains(normalized, "password") || strings.HasSuffix(normalized, "pass") || strings.Contains(normalized, "privatekey") || strings.Contains(normalized, "clientsecret") {
+	if strings.Contains(normalized, "password") || strings.HasSuffix(normalized, "pass") || strings.Contains(normalized, "privatekey") || strings.Contains(normalized, "clientsecret") || strings.HasSuffix(normalized, "secretkey") {
 		return true
 	}
 	// erlangCookie / *-cookie carry the RabbitMQ clustering secret.
@@ -1031,10 +1014,6 @@ func printViolations(title string, violations []violation) {
 	for _, item := range violations {
 		fmt.Printf("- %s %s %s: %s\n", item.Chart, item.Rule, item.Path, item.Reason)
 	}
-}
-
-func buildRenderInventory(root string) ([]renderRow, error) {
-	return buildRenderRows(root, nil, "")
 }
 
 func isLibraryChart(chartDir string) bool {
@@ -1826,22 +1805,6 @@ func classifyTemplateFailure(output string) string {
 	return "template-error"
 }
 
-func writeRenderInventory(path string, rows []renderRow) error {
-	var builder strings.Builder
-	builder.WriteString("# Helm Render Inventory\n\n")
-	builder.WriteString("Generated on demand by the Helm chart standard validator (`--render-inventory`).\n\n")
-	builder.WriteString("| Chart | Status | Class | Detail |\n")
-	builder.WriteString("|-------|--------|-------|--------|\n")
-	for _, row := range rows {
-		builder.WriteString(fmt.Sprintf("| `%s` | %s | `%s` | %s |\n", row.Chart, row.Status, row.Class, escapeTable(row.Detail)))
-	}
-
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, []byte(builder.String()), 0o644)
-}
-
 // materializeLocalDependencies copies each `file://<relpath>` dependency source
 // into the temp workspace at the same relative path the chart references, so an
 // isolated `helm dependency build` resolves local library charts (a
@@ -1957,10 +1920,6 @@ func oneLine(value string) string {
 		return text[:220] + "..."
 	}
 	return text
-}
-
-func escapeTable(value string) string {
-	return strings.ReplaceAll(value, "|", "\\|")
 }
 
 func rel(root, path string) string {
