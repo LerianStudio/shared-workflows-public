@@ -131,7 +131,18 @@ Paths are relative to the workspace; an absolute path (as above) is used as give
 
 ## Usage through its reusable workflow
 
-No reusable workflow wraps this composite yet; call it as a step as shown above.
+[`helm-chart-standard.yml`](../../../docs/helm-chart-standard.md#reusable-workflow) runs this composite as a pull request gate: strict or "no new violations" on a chart line, then the render gate scoped to the pull request's charts. Prefer it to wiring the modes by hand:
+
+```yaml
+jobs:
+  standard:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: LerianStudio/shared-workflows-public/.github/workflows/helm-chart-standard.yml@tier-1
+    with:
+      baseline: .github/configs/helm-chart-standard-baseline.yaml
+```
 
 ## Development
 

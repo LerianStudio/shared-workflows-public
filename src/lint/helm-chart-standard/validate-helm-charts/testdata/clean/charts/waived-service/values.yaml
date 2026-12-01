@@ -1,16 +1,16 @@
-    image:
-      repository: nginx
-      tag: "1.27"
+image:
+  repository: nginx
+  tag: "1.27"
 
-    securityContext:
-      runAsNonRoot: true
-      runAsUser: 1000
-      allowPrivilegeEscalation: false
-      readOnlyRootFilesystem: true
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
 
-    configmap:
-      LOG_LEVEL: info
-    secrets:
-      API_TOKEN: ""
-      LEGACY_PASS: "dev-only-value"
+configmap:
+  LOG_LEVEL: info
+secrets:
+  API_TOKEN: ""
+  LEGACY_PASS: "dev-only-value"
 secretsBackend: vault

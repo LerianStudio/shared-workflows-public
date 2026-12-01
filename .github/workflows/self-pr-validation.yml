@@ -379,6 +379,15 @@ jobs:
       - name: Test composite input handling
         run: bash test.sh
 
+      # The reusable's render-scope and chart-line steps, run as written (yq from the runner image).
+      - name: Lint reusable workflow test scripts
+        working-directory: ${{ github.workspace }}
+        run: shellcheck tests/helm-chart-standard/*.sh
+
+      - name: Test reusable render scope and chart line detection
+        working-directory: ${{ github.workspace }}
+        run: bash tests/helm-chart-standard/test-render-scope.sh
+
   # ----------------- Changed Paths Tests -----------------
   changed-paths-tests:
     name: Changed Paths Tests

@@ -838,10 +838,12 @@ func isCredentialLikeDefault(value string) bool {
 
 func isSecretValueKey(key string) bool {
 	normalized := strings.NewReplacer("_", "", "-", "", ".", "").Replace(strings.ToLower(key))
-	if normalized == "automountserviceaccounttoken" || strings.Contains(normalized, "secretname") || strings.Contains(normalized, "existingsecret") || strings.HasSuffix(normalized, "secretkey") || strings.HasSuffix(normalized, "passwordkey") {
+	// Only the bare secretKey is a reference (a secretKeyRef field naming a key);
+	// FOO_SECRET_KEY is the secret itself (LCRYPTO_ENCRYPT_SECRET_KEY, OBJECT_STORAGE_SECRET_KEY).
+	if normalized == "automountserviceaccounttoken" || strings.Contains(normalized, "secretname") || strings.Contains(normalized, "existingsecret") || normalized == "secretkey" || strings.HasSuffix(normalized, "passwordkey") {
 		return false
 	}
-	if strings.Contains(normalized, "password") || strings.HasSuffix(normalized, "pass") || strings.Contains(normalized, "privatekey") || strings.Contains(normalized, "clientsecret") {
+	if strings.Contains(normalized, "password") || strings.HasSuffix(normalized, "pass") || strings.Contains(normalized, "privatekey") || strings.Contains(normalized, "clientsecret") || strings.HasSuffix(normalized, "secretkey") {
 		return true
 	}
 	// erlangCookie / *-cookie carry the RabbitMQ clustering secret.
@@ -1143,7 +1145,11 @@ func buildRenderRows(root string, chartSelection map[string]bool, sampleValuesDi
 			continue
 		}
 
-		templateArgs := []string{"template", chartName, tmpChart}
+		// The render assertions assume the release lands in "default" (the
+		// ServiceAccount namespace check), so the render is pinned there instead of
+		// taking HELM_NAMESPACE or a local kube context. The collapse renders reuse
+		// these arguments from index 3.
+		templateArgs := []string{"template", chartName, tmpChart, "--namespace", "default"}
 		hasFixture := false
 		if sampleValuesDir != "" {
 			sampleValuesPath := filepath.Join(sampleValuesDir, chartName+".yaml")

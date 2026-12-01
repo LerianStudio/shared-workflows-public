@@ -58,6 +58,13 @@ on:
         required: false
         type: boolean
         default: false
+    outputs:
+      is_chart_line:
+        description: Whether the pull request targets a chart line and was held to "no new violations" (true/false)
+        value: ${{ jobs.validate.outputs.is_chart_line }}
+      render_scope:
+        description: Comma-separated charts the render gate rendered; empty means every chart
+        value: ${{ jobs.validate.outputs.render_scope }}
 
 permissions:
   contents: read
@@ -69,6 +76,9 @@ jobs:
     permissions:
       contents: read
       pull-requests: read # listing the pull request's files for the render scope
+    outputs:
+      is_chart_line: ${{ steps.chart-line.outputs.is_line }}
+      render_scope: ${{ steps.render-scope.outputs.charts }}
     steps:
       # ----------------- Setup -----------------
       - name: Checkout
@@ -89,11 +99,17 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
           PATTERN: ${{ inputs.chart_line_pattern }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          if [[ "$EVENT_NAME" == "pull_request" || "$EVENT_NAME" == "pull_request_target" ]] \
-             && [[ "$BASE_REF" =~ $PATTERN ]]; then
-            echo "::notice::Pull request into chart line ${BASE_REF}: validated against its base, not against --strict"
+          # Under pull_request_target the checkout is the base branch, so the gate
+          # would validate the base's charts and pass without reading the proposal.
+          if [[ "$EVENT_NAME" == "pull_request_target" ]]; then
+            echo "::error::helm-chart-standard validates the pull request's charts and cannot run on pull_request_target; trigger it on pull_request"
+            exit 1
+          fi
+          if [[ "$EVENT_NAME" == "pull_request" ]] && [[ "$BASE_REF" =~ $PATTERN ]]; then
+            [[ "$DRY_RUN" == "true" ]] && echo "::notice::Pull request into chart line ${BASE_REF}: validated against its base, not against --strict"
             echo "is_line=true" >> "$GITHUB_OUTPUT"
           else
             echo "is_line=false" >> "$GITHUB_OUTPUT"
@@ -113,12 +129,13 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
+          note() { if [[ "$DRY_RUN" == "true" ]]; then echo "::notice::$1"; fi; }
           all() {
-            echo "::notice::Render scope: every chart ($1)"
+            note "Render scope: every chart ($1)"
             echo "charts=" >> "$GITHUB_OUTPUT"
             exit 0
           }
-          if [[ "$EVENT_NAME" != "pull_request" && "$EVENT_NAME" != "pull_request_target" ]]; then
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
             all "${EVENT_NAME} event"
           fi
 
@@ -127,6 +144,15 @@ jobs:
               --jq '.[] | .filename, (.previous_filename // empty)'); then
             echo "::error::Failed to list the files of pull request #${PR_NUMBER}"
             exit 1
+          fi
+          # The files endpoint stops at 3000 entries without saying so; a chart or a
+          # library past the cut would drop out of scope, so render everything.
+          if ! total=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.changed_files'); then
+            echo "::error::Failed to read pull request #${PR_NUMBER}"
+            exit 1
+          fi
+          if [[ ! "$total" =~ ^[0-9]+$ ]] || (( total > 3000 )); then
+            all "the pull request changes ${total:-an unknown number of} files, more than the files API lists"
           fi
           if [[ "$DRY_RUN" == "true" ]]; then
             echo "::group::Files changed by pull request #${PR_NUMBER}"; printf '%s\n' "$changed"; echo "::endgroup::"
@@ -147,8 +173,9 @@ jobs:
           is_library() {
             local rev
             for rev in "$BASE_SHA" HEAD; do
+              # Quoted and commented forms are libraries to Helm too.
               if git show "${rev}:charts/$1/Chart.yaml" 2>/dev/null \
-                   | grep -Eq '^[[:space:]]*type:[[:space:]]*library[[:space:]]*$'; then
+                   | grep -Eq '^[[:space:]]*type:[[:space:]]*["'"'"']?library["'"'"']?[[:space:]]*(#.*)?$'; then
                 return 0
               fi
             done
@@ -174,7 +201,7 @@ jobs:
           if [[ -z "$scope" ]]; then
             all "no chart of this pull request still exists"
           fi
-          echo "::notice::Render scope: ${scope}"
+          note "Render scope: ${scope}"
           echo "charts=${scope}" >> "$GITHUB_OUTPUT"
 
       # ----------------- Static rules -----------------

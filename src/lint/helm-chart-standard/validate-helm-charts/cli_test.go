@@ -49,9 +49,10 @@ type runResult struct {
 func runValidator(t *testing.T, args ...string) runResult {
 	t.Helper()
 	cmd := exec.Command(validatorBin, args...)
-	// The render gate reads the release namespace from the current kube context;
-	// pin it so a developer's context does not leak into the assertions.
-	cmd.Env = append(os.Environ(), "HELM_NAMESPACE=default", "KUBECONFIG="+filepath.Join(t.TempDir(), "none"))
+	// A namespace other than "default" on purpose: the validator pins its renders
+	// to "default", so a developer's HELM_NAMESPACE or kube context must not change
+	// any verdict below.
+	cmd.Env = append(os.Environ(), "HELM_NAMESPACE=not-default", "KUBECONFIG="+filepath.Join(t.TempDir(), "none"))
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
