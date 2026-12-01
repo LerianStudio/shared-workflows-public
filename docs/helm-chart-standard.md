@@ -33,7 +33,14 @@ The runner needs network access to the charts' dependency repositories. Helm is 
 | `render_all_paths` | `string` | `""` | Newline-separated path prefixes whose change renders every chart |
 | `dry_run` | `boolean` | `false` | Print the pull request's file list and the resolved scope. The validator still runs and still decides |
 
-No secrets, no outputs. Permissions: `contents: read`, `pull-requests: read`.
+No secrets. Permissions: `contents: read`, `pull-requests: read`.
+
+### Outputs
+
+| Output | Description |
+|---|---|
+| `is_chart_line` | `true` when the pull request targets a chart line and was held to "no new violations" |
+| `render_scope` | Comma-separated charts the render gate rendered; empty means every chart |
 
 ### Caller
 

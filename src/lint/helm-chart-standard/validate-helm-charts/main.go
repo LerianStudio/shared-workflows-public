@@ -836,14 +836,22 @@ func isCredentialLikeDefault(value string) bool {
 	return true
 }
 
+// envSecretKey matches a key ending in SECRET_KEY / secret-key / secret.key with a
+// separator before "secret", the env-var spelling of a secret's value.
+var envSecretKey = regexp.MustCompile(`(?i)(^|[_.-])secret[_.-]key$`)
+
 func isSecretValueKey(key string) bool {
 	normalized := strings.NewReplacer("_", "", "-", "", ".", "").Replace(strings.ToLower(key))
-	// Only the bare secretKey is a reference (a secretKeyRef field naming a key);
-	// FOO_SECRET_KEY is the secret itself (LCRYPTO_ENCRYPT_SECRET_KEY, OBJECT_STORAGE_SECRET_KEY).
-	if normalized == "automountserviceaccounttoken" || strings.Contains(normalized, "secretname") || strings.Contains(normalized, "existingsecret") || normalized == "secretkey" || strings.HasSuffix(normalized, "passwordkey") {
+	// FOO_SECRET_KEY, spelled with a separator as env vars are, is the secret
+	// itself (LCRYPTO_ENCRYPT_SECRET_KEY, OBJECT_STORAGE_SECRET_KEY). secretKey and
+	// a camelCase fooSecretKey (caSecretKey: "ca.crt") name a key inside a Secret.
+	if envSecretKey.MatchString(key) {
+		return true
+	}
+	if normalized == "automountserviceaccounttoken" || strings.Contains(normalized, "secretname") || strings.Contains(normalized, "existingsecret") || strings.HasSuffix(normalized, "secretkey") || strings.HasSuffix(normalized, "passwordkey") {
 		return false
 	}
-	if strings.Contains(normalized, "password") || strings.HasSuffix(normalized, "pass") || strings.Contains(normalized, "privatekey") || strings.Contains(normalized, "clientsecret") || strings.HasSuffix(normalized, "secretkey") {
+	if strings.Contains(normalized, "password") || strings.HasSuffix(normalized, "pass") || strings.Contains(normalized, "privatekey") || strings.Contains(normalized, "clientsecret") {
 		return true
 	}
 	// erlangCookie / *-cookie carry the RabbitMQ clustering secret.

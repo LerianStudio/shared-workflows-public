@@ -207,7 +207,7 @@ jobs:
       # ----------------- Static rules -----------------
       - name: Validate chart standard
         if: steps.chart-line.outputs.is_line != 'true'
-        uses: LerianStudio/shared-workflows-public/src/lint/helm-chart-standard@feature/helm-chart-standard
+        uses: LerianStudio/shared-workflows-public/src/lint/helm-chart-standard@v1
         with:
           mode: strict
           baseline: ${{ inputs.baseline }}
@@ -227,7 +227,7 @@ jobs:
 
       - name: Write the chart line baseline
         if: steps.chart-line.outputs.is_line == 'true'
-        uses: LerianStudio/shared-workflows-public/src/lint/helm-chart-standard@feature/helm-chart-standard
+        uses: LerianStudio/shared-workflows-public/src/lint/helm-chart-standard@v1
         with:
           root: ${{ runner.temp }}/chart-line-base
           mode: write-baseline
@@ -236,7 +236,7 @@ jobs:
 
       - name: Validate chart standard (chart line, no new violations)
         if: steps.chart-line.outputs.is_line == 'true'
-        uses: LerianStudio/shared-workflows-public/src/lint/helm-chart-standard@feature/helm-chart-standard
+        uses: LerianStudio/shared-workflows-public/src/lint/helm-chart-standard@v1
         with:
           mode: baseline
           baseline: ${{ runner.temp }}/chart-line-baseline.yaml
@@ -245,7 +245,7 @@ jobs:
 
       # ----------------- Render gate -----------------
       - name: Render chart templates
-        uses: LerianStudio/shared-workflows-public/src/lint/helm-chart-standard@feature/helm-chart-standard
+        uses: LerianStudio/shared-workflows-public/src/lint/helm-chart-standard@v1
         with:
           mode: render-gate
           charts: ${{ steps.render-scope.outputs.charts }}
