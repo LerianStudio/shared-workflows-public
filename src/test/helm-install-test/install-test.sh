@@ -117,9 +117,21 @@ all_applied() { # <release>
   local m
   m="$(helm get manifest "$1" -n "$NS" 2>/dev/null)" || return 1
   [[ -n "${m//[[:space:]]/}" ]] || return 1
-  # -n: objects rendered without a namespace live in the release namespace, not in
-  # the kubeconfig's; explicitly namespaced ones still go to their own.
-  kubectl get -n "$NS" -f - -o name <<<"$m" >/dev/null 2>&1
+  # The release namespace as the DEFAULT, not enforced: objects rendered without a
+  # namespace live in $NS, not in the kubeconfig's, while a chart that pins its own
+  # (namespaceOverride) keeps its objects there. `-n "$NS"` would enforce it and make
+  # kubectl reject every pinned object, so a temporary kubeconfig carries the default.
+  local kc rc
+  kc="$(mktemp)"
+  if ! kubectl config view --raw >"$kc" 2>/dev/null \
+     || ! KUBECONFIG="$kc" kubectl config set-context --current --namespace "$NS" >/dev/null 2>&1; then
+    rm -f "$kc"
+    return 1
+  fi
+  KUBECONFIG="$kc" kubectl get -f - -o name <<<"$m" >/dev/null 2>&1
+  rc=$?
+  rm -f "$kc"
+  return "$rc"
 }
 
 # Validates the arguments and sets CHART_DIR, CHART, VARIANT, INSTALL_NAME, REL, NS.

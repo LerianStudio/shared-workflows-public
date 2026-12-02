@@ -133,13 +133,26 @@ eq "IT_NO_HOOKS forces shallow" "${MODE}" "shallow"
 eq "readiness_rc: an admission webhook timeout is not readiness" "$(readiness_rc 'failed calling webhook "x": context deadline exceeded')" "1"
 NS=it-app
 helm() { [[ "$1 $2" == "get manifest" ]] && printf '%s' "${FAKE_MANIFEST:-}"; }
-# Only a lookup in the release namespace finds the objects: a manifest without
-# metadata.namespace lives in $NS, not in the kubeconfig's namespace.
-kubectl() { [[ "$*" == "get -n $NS -f - -o name" ]] || return 1; cat >/dev/null; return "${FAKE_GET_RC:-0}"; }
+# The lookup must default to the release namespace without enforcing it: the stub
+# records the namespace set on the temporary kubeconfig, refuses an explicit -n (which
+# would reject objects pinned to their own namespace), and finds the objects only when
+# the default is $NS.
+kubectl() {
+  case "$*" in
+    "config view --raw") echo "apiVersion: v1" ;;
+    "config set-context --current --namespace "*) echo "${@: -1}" >"${KUBECONFIG}.ns" ;;
+    "get -f - -o name")
+      cat >/dev/null
+      [[ "$(cat "${KUBECONFIG}.ns" 2>/dev/null)" == "$NS" ]] || return 1
+      return "${FAKE_GET_RC:-0}" ;;
+    *) return 1 ;;
+  esac
+}
 FAKE_MANIFEST=$'kind: Deployment\nmetadata:\n  name: x' FAKE_GET_RC=0
 eq "readiness_rc: a wait timeout with every object applied is readiness" "$(readiness_rc 'Error: context deadline exceeded' app)" "2"
 FAKE_GET_RC=1
 eq "readiness_rc: a timeout before every object exists is not readiness" "$(readiness_rc 'Error: context deadline exceeded' app)" "1"
+FAKE_GET_RC=0
 eq "readiness_rc: an upgrade patch that timed out is not readiness" "$(readiness_rc 'Error: UPGRADE FAILED: cannot patch "x" with kind Deployment: Timeout: request did not complete within requested timeout - context deadline exceeded' app)" "1"
 eq "readiness_rc: a create the API refused is not readiness" "$(readiness_rc 'Error: failed to create resource: context deadline exceeded' app)" "1"
 FAKE_MANIFEST="" FAKE_GET_RC=0
