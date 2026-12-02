@@ -221,41 +221,54 @@ dry=$(grep -c 'baseline_plan' "${SCRIPT}")
 if [[ ${dry} -ge 3 ]]; then ok "the dry run and the real run both use baseline_plan"; else no "baseline_plan used ${dry} times"; fi
 
 # ----------------- A readiness timeout still runs the upgrade legs -----------------
-# Every helm/kubectl touch is stubbed: the install (and the baseline install) times
-# out waiting for Ready, and the legs after it must still run. An upgrade that then
-# breaks fails with 1, not the 2 the `readiness` class absorbs.
-legs() { # <baseline plan> <upgrade-from-base rc>
+# Every helm/kubectl touch is stubbed. An install of the release named in TIMEOUT_ON
+# times out only while helm waits, the way real helm does; without the wait it
+# succeeds and the release is deployed. The legs after a timeout must still run, and
+# an upgrade that then breaks fails with 1, not the 2 the `readiness` class absorbs.
+legs() { # <baseline plan> <release that never becomes Ready> <upgrade-from-base rc>
   (
     LOG="${WORK}/legs.log"; : >"${LOG}"
+    PLAN="$1" TIMEOUT_ON="$2" UP_BASE_RC="$3"
     build_deps() { :; }; render() { :; }; cleanup() { :; }; pull_watch_start() { :; }; pull_watch_stop() { :; }
     extract_base_tree() { mkdir -p "$3/$2"; }
-    PLAN="$1"; baseline_plan() { echo "$PLAN"; }
+    baseline_plan() { echo "$PLAN"; }
     # shellcheck disable=SC2317,SC2329 # called by leg_failed in the sourced script
     readiness_rc() { if grep -q 'context deadline exceeded' <<<"$1"; then echo 2; else echo 1; fi; }
-    do_install() { echo "install $1 wait=${#WAIT[@]}" >>"${LOG}"; echo 'Error: context deadline exceeded'; return 1; }
-    # The baseline release is deployed once an upgrade of it went through.
-    deployed() { [[ "$1" != *-base ]] || grep -q "^upgrade $1 " "${LOG}"; }
+    do_install() {
+      echo "install $1 wait=${#WAIT[@]}" >>"${LOG}"
+      if [[ "$1" == "$TIMEOUT_ON" && ${#WAIT[@]} -gt 0 ]]; then echo 'Error: context deadline exceeded'; return 1; fi
+      echo "deployed $1" >>"${LOG}"
+    }
+    deployed() { grep -q "^deployed $1\$" "${LOG}"; }
     kubectl() { [[ "$1 $2" == "get all" ]] && echo "deployment.apps/x"; return 0; }
     # shellcheck disable=SC2317,SC2329 # called by run in the sourced script
     select_mode() { MODE=deep; WAIT=(--wait); HOOKS=(); }
     helm() {
       [[ "$1" == upgrade ]] || return 0
-      echo "upgrade $2 $3 wait=${#WAIT[@]}" >>"${LOG}"
-      if [[ "$2" == *-base ]]; then return "$UP_BASE_RC"; fi
+      echo "upgrade $2 wait=${#WAIT[@]}" >>"${LOG}"
+      if [[ "$2" == *-base && "$UP_BASE_RC" != 0 ]]; then return "$UP_BASE_RC"; fi
+      echo "deployed $2" >>"${LOG}"
     }
-    UP_BASE_RC="$2"
-    IT_BASE_REF=HEAD IT_INSTALL_VALUES_DIR=cfg/install IT_BASE_VALUES_DIRS="" IT_NO_HOOKS=1 \
+    IT_BASE_REF=HEAD IT_INSTALL_VALUES_DIR=cfg/install IT_BASE_VALUES_DIRS="" \
       run charts/app >/dev/null 2>&1
   ) </dev/null
 }
+legs_log() { grep -E '^(install|upgrade) ' "${WORK}/legs.log" | paste -sd, -; }
 set +e
-legs none-chart 0; rc=$?
-eq "readiness: an install timeout exits 2 only after the in-place upgrade ran" "${rc} $(grep -c '^upgrade app ' "${WORK}/legs.log")" "2 1"
-legs run 0; rc=$?
-eq "readiness: a baseline install timeout still runs the upgrade from it" "${rc} $(grep -c '^upgrade .*-base ' "${WORK}/legs.log")" "2 1"
-eq "readiness: after a timeout the later legs skip helm's wait" "$(grep -c 'wait=1' "${WORK}/legs.log")" "1"
-legs run 1; rc=$?
+legs none-chart app 0; rc=$?
+eq "readiness: an install timeout exits 2 only after the in-place upgrade ran" "${rc} $(legs_log)" \
+  "2 install app wait=1,upgrade app wait=0"
+legs run app 0; rc=$?
+eq "readiness: after an install timeout the baseline installs without the wait and is upgraded" "${rc} $(legs_log)" \
+  "2 install app wait=1,upgrade app wait=0,install app-base wait=0,upgrade app-base wait=0"
+legs run app-base 0; rc=$?
+eq "readiness: a baseline install timeout still runs the upgrade from it" "${rc} $(legs_log)" \
+  "2 install app wait=1,upgrade app wait=1,install app-base wait=1,upgrade app-base wait=0"
+legs run app 1; rc=$?
 eq "readiness: an upgrade that breaks after an install timeout fails with 1" "${rc}" "1"
+legs run "" 0; rc=$?
+eq "readiness: a chart that becomes Ready runs every leg with the wait and passes" "${rc} $(legs_log)" \
+  "0 install app wait=1,upgrade app wait=1,install app-base wait=1,upgrade app-base wait=1"
 set -e
 
 exit "${fail}"
