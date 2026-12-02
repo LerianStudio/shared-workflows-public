@@ -133,11 +133,15 @@ eq "IT_NO_HOOKS forces shallow" "${MODE}" "shallow"
 eq "readiness_rc: an admission webhook timeout is not readiness" "$(readiness_rc 'failed calling webhook "x": context deadline exceeded')" "1"
 NS=it-app
 helm() { [[ "$1 $2" == "get manifest" ]] && printf '%s' "${FAKE_MANIFEST:-}"; }
-kubectl() { [[ "$1 $2" == "get -f" ]] && { cat >/dev/null; return "${FAKE_GET_RC:-0}"; }; }
+# Only a lookup in the release namespace finds the objects: a manifest without
+# metadata.namespace lives in $NS, not in the kubeconfig's namespace.
+kubectl() { [[ "$*" == "get -n $NS -f - -o name" ]] || return 1; cat >/dev/null; return "${FAKE_GET_RC:-0}"; }
 FAKE_MANIFEST=$'kind: Deployment\nmetadata:\n  name: x' FAKE_GET_RC=0
 eq "readiness_rc: a wait timeout with every object applied is readiness" "$(readiness_rc 'Error: context deadline exceeded' app)" "2"
 FAKE_GET_RC=1
 eq "readiness_rc: a timeout before every object exists is not readiness" "$(readiness_rc 'Error: context deadline exceeded' app)" "1"
+eq "readiness_rc: an upgrade patch that timed out is not readiness" "$(readiness_rc 'Error: UPGRADE FAILED: cannot patch "x" with kind Deployment: Timeout: request did not complete within requested timeout - context deadline exceeded' app)" "1"
+eq "readiness_rc: a create the API refused is not readiness" "$(readiness_rc 'Error: failed to create resource: context deadline exceeded' app)" "1"
 FAKE_MANIFEST="" FAKE_GET_RC=0
 eq "readiness_rc: no stored manifest is not readiness" "$(readiness_rc 'Error: context deadline exceeded' app)" "1"
 unset -f helm kubectl

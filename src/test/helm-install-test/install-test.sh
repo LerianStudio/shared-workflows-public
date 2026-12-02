@@ -97,12 +97,16 @@ with_license() { # <values-file>: prints the file helm reads
 # "pre-upgrade hooks failed: ..."), and that is a hook defect, not readiness.
 #
 # The wording alone is not enough: an API server or admission webhook that times out
-# before every manifest is applied also says "context deadline exceeded". So with a
+# before every manifest is applied also says "context deadline exceeded", and so does
+# an upgrade whose patch timed out ("cannot patch ... request did not complete"). So with a
 # release name, exit 2 also needs every object of the release's stored manifest to
 # exist in the cluster, which is what "applied, then waited" leaves behind.
 readiness_rc() { # <helm output> [release]
   grep -qE 'failed (pre|post)-(install|upgrade|rollback|delete)|hooks? failed' <<<"$1" && { echo 1; return; }
-  grep -qiE 'failed calling webhook|admission webhook' <<<"$1" && { echo 1; return; }
+  # An API write that failed (an upgrade's patch timing out, a create refused) never
+  # reached the wait: the objects can all exist from the earlier install and the
+  # release still was not applied.
+  grep -qiE 'failed calling webhook|admission webhook|cannot (patch|create|update)|failed to (create|replace|update)|request did not complete' <<<"$1" && { echo 1; return; }
   grep -qE 'not ready|context deadline exceeded|timed out waiting' <<<"$1" || { echo 1; return; }
   if [[ -n "${2:-}" ]] && ! all_applied "$2"; then echo 1; return; fi
   echo 2
@@ -113,7 +117,9 @@ all_applied() { # <release>
   local m
   m="$(helm get manifest "$1" -n "$NS" 2>/dev/null)" || return 1
   [[ -n "${m//[[:space:]]/}" ]] || return 1
-  kubectl get -f - -o name <<<"$m" >/dev/null 2>&1
+  # -n: objects rendered without a namespace live in the release namespace, not in
+  # the kubeconfig's; explicitly namespaced ones still go to their own.
+  kubectl get -n "$NS" -f - -o name <<<"$m" >/dev/null 2>&1
 }
 
 # Validates the arguments and sets CHART_DIR, CHART, VARIANT, INSTALL_NAME, REL, NS.
