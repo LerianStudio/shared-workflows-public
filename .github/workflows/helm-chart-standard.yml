@@ -28,8 +28,13 @@ name: "Helm Chart Standard"
 on:
   workflow_call:
     inputs:
+      static_mode:
+        description: 'How the static rules gate a pull request that is not into a chart line: strict (no violation; a baseline given must be empty) or baseline (only violations missing from `baseline` fail, for a repository adopting the standard with existing debt)'
+        required: false
+        type: string
+        default: "strict"
       baseline:
-        description: Static baseline file for the strict run, relative to the repository root. Empty runs strict with no baseline. Not used on a chart line, which builds its own.
+        description: Static baseline file, relative to the repository root. With static_mode strict it must be empty (or omitted); with static_mode baseline it lists the accepted violations and is required. Not used on a chart line, which builds its own.
         required: false
         type: string
         default: ""
@@ -205,11 +210,32 @@ jobs:
           echo "charts=${scope}" >> "$GITHUB_OUTPUT"
 
       # ----------------- Static rules -----------------
+      # strict: no violation at all. baseline: only what the committed baseline does
+      # not list, with stale entries refused, so a fixed violation leaves the baseline
+      # in the same pull request.
+      - name: Check static mode
+        if: steps.chart-line.outputs.is_line != 'true'
+        shell: bash
+        env:
+          STATIC_MODE: ${{ inputs.static_mode }}
+          BASELINE: ${{ inputs.baseline }}
+        run: |
+          set -euo pipefail
+          case "$STATIC_MODE" in
+            strict) ;;
+            baseline)
+              if [[ -z "$BASELINE" ]]; then
+                echo "::error::static_mode baseline needs the baseline input"
+                exit 1
+              fi ;;
+            *) echo "::error::static_mode must be strict or baseline, got '${STATIC_MODE}'"; exit 1 ;;
+          esac
+
       - name: Validate chart standard
         if: steps.chart-line.outputs.is_line != 'true'
         uses: LerianStudio/shared-workflows-public/src/lint/helm-chart-standard@v1
         with:
-          mode: strict
+          mode: ${{ inputs.static_mode }}
           baseline: ${{ inputs.baseline }}
           config: ${{ inputs.config }}
           sample-values-dir: ${{ inputs.sample_values_dir }}

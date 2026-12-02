@@ -91,4 +91,22 @@ if [[ ${RC} -eq 0 && ${IS_LINE} == false ]]; then ok "a leading-zero range is no
 line pull_request_target main
 if [[ ${RC} -ne 0 ]] && grep -q "cannot run on pull_request_target" "${WORK}/log"; then ok "pull_request_target is refused"; else no "pull_request_target (rc=${RC}): $(cat "${WORK}/log")"; fi
 
+MODE=$(step "Check static mode")
+[[ -n ${MODE} && ${MODE} != null ]] || { echo "not ok - Check static mode step not found" >&2; exit 1; }
+printf '%s\n' "${MODE}" > "${WORK}/mode.sh"
+mode() { # <static_mode> <baseline>; sets RC
+  set +e
+  STATIC_MODE="$1" BASELINE="$2" bash -e "${WORK}/mode.sh" > "${WORK}/log" 2>&1
+  RC=$?
+  set -e
+}
+mode strict ""
+if [[ ${RC} -eq 0 ]]; then ok "strict needs no baseline"; else no "strict (rc=${RC})"; fi
+mode baseline .github/configs/b.yaml
+if [[ ${RC} -eq 0 ]]; then ok "baseline mode with a baseline passes"; else no "baseline with file (rc=${RC})"; fi
+mode baseline ""
+if [[ ${RC} -ne 0 ]] && grep -q "needs the baseline input" "${WORK}/log"; then ok "baseline mode without a baseline fails"; else no "baseline without file (rc=${RC})"; fi
+mode lenient ""
+if [[ ${RC} -ne 0 ]] && grep -q "must be strict or baseline" "${WORK}/log"; then ok "an unknown static_mode fails"; else no "unknown mode (rc=${RC})"; fi
+
 exit "${fail}"
