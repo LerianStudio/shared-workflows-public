@@ -1,0 +1,395 @@
+name: Helm Image Refs
+
+# Blocks a pull request whose chart points at an image that does not exist.
+#
+# `helm lint` and a render gate prove a chart is well-formed; neither looks at
+# whether the images it renders were ever published. A chart whose migrations tag
+# is inherited from the app tag can bump the app and leave a hook Job pointing at
+# an image nobody built: it renders, lints and publishes clean, and fails on the
+# first pull.
+#
+# Jobs: scope (which charts the pull request changes) -> verify (one matrix job
+# per chart, src/validate/helm-image-refs) -> report (matrix in the run summary
+# and one sticky comment) and gate (`Chart Image Refs`, the one stable check name
+# a ruleset can require).
+#
+# The caller must run this on EVERY pull request, with no `paths:` filter: a
+# required check that does not run leaves the pull request pending forever. When
+# no chart changed, `verify` is skipped and the gate still reports success.
+
+on:
+  workflow_call:
+    inputs:
+      charts_path:
+        description: Directory holding the charts, relative to the repository root
+        required: false
+        type: string
+        default: charts
+      values_dirs:
+        description: Newline-separated directories of per-chart values files; a change to <dir>/<chart>.yaml puts <chart> in scope
+        required: false
+        type: string
+        default: |
+          .github/configs/helm-render-values
+          .github/configs/helm-install-values
+      render_values_dir:
+        description: Directory of the <chart>.yaml values file each chart is rendered with; a chart without one renders with its defaults
+        required: false
+        type: string
+        default: .github/configs/helm-render-values
+      self_path:
+        description: Path of the caller workflow; a change to it warns that no chart is verified by it instead of widening the scope
+        required: false
+        type: string
+        default: ''
+      on_unknown:
+        description: What to do when a registry answer is inconclusive (auth failure, rate limit, network error), fail or warn. Forks always warn
+        required: false
+        type: string
+        default: fail
+      include_dependencies:
+        description: Also verify third-party subchart images, not only ghcr.io/lerianstudio and docker.io/lerianstudio
+        required: false
+        type: boolean
+        default: true
+      comment_on_pr:
+        description: Post the matrix as a pull request comment; the run summary is written either way
+        required: false
+        type: boolean
+        default: true
+      dry_run:
+        description: Report every reference and its verdict without failing the check
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      DOCKERHUB_USERNAME:
+        description: Docker Hub user; without it and DOCKERHUB_TOKEN, Docker Hub is queried anonymously
+        required: false
+      DOCKERHUB_TOKEN:
+        description: Docker Hub read token
+        required: false
+      GHCR_USERNAME:
+        description: GHCR user for GHCR_TOKEN; defaults to the workflow actor
+        required: false
+      GHCR_TOKEN:
+        description: GHCR token with read:packages; without it github.token is used, which reads only the packages this repository was granted
+        required: false
+      APP_ID:
+        description: GitHub App ID the pull request comment is posted as; without it the comment uses github.token
+        required: false
+      APP_PRIVATE_KEY:
+        description: Private key of the GitHub App in APP_ID
+        required: false
+    outputs:
+      has_charts:
+        description: Whether any chart was in scope (true/false)
+        value: ${{ jobs.scope.outputs.has_charts }}
+      charts:
+        description: JSON array of the charts in scope
+        value: ${{ jobs.scope.outputs.charts }}
+      missing:
+        description: JSON array of every image reference confirmed absent; [] when nothing is missing or no chart was in scope
+        value: ${{ jobs.report.outputs.missing || '[]' }}
+      failed_charts:
+        description: JSON array of the charts that did not pass, including any whose job never reported
+        value: ${{ jobs.report.outputs.failed_charts || '[]' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # ----------------- Scope -----------------
+  scope:
+    name: Determine chart scope
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    permissions:
+      contents: read
+      pull-requests: read # listing the pull request's changed files
+    outputs:
+      charts: ${{ steps.scope.outputs.charts }}
+      has_charts: ${{ steps.scope.outputs.has-charts }}
+    steps:
+      # Shallow: the scope asks the API for the file list, and reads the working
+      # tree only to find library charts and their file:// consumers.
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The directory charts are rendered from is a values dir too: a pull request
+      # that changes only <render_values_dir>/<chart>.yaml changes what is checked.
+      - name: Resolve values directories
+        id: values-dirs
+        env:
+          VALUES_DIRS: ${{ inputs.values_dirs }}
+          RENDER_VALUES_DIR: ${{ inputs.render_values_dir }}
+        run: |
+          set -euo pipefail
+          {
+            echo 'dirs<<VALUES_DIRS_EOF'
+            printf '%s\n%s\n' "$VALUES_DIRS" "$RENDER_VALUES_DIR" | sed 's:/*$::; /^[[:space:]]*$/d' | awk '!seen[$0]++'
+            echo 'VALUES_DIRS_EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      # The scope comes from the pull request's own file list, not a local diff:
+      # pull_request.base.sha is the base branch's current head rather than the
+      # merge base, so a diff against it drifts as the base moves. A changed
+      # library is replaced by its file:// consumers.
+      - name: Determine chart scope
+        id: scope
+        uses: LerianStudio/shared-workflows-public/src/config/changed-charts@v1
+        with:
+          github-token: ${{ github.token }}
+          charts-path: ${{ inputs.charts_path }}
+          values-dirs: ${{ steps.values-dirs.outputs.dirs }}
+          self-path: ${{ inputs.self_path }}
+
+      - name: Dry run summary
+        if: ${{ inputs.dry_run }}
+        env:
+          CHARTS: ${{ steps.scope.outputs.charts }}
+          CHARTS_PATH: ${{ inputs.charts_path }}
+          RENDER_VALUES_DIR: ${{ inputs.render_values_dir }}
+          ON_UNKNOWN: ${{ inputs.on_unknown }}
+          INCLUDE_DEPENDENCIES: ${{ inputs.include_dependencies }}
+          COMMENT_ON_PR: ${{ inputs.comment_on_pr }}
+        run: |
+          echo "::notice::DRY RUN — image references are reported, not enforced"
+          echo "  charts               : ${CHARTS}"
+          echo "  charts_path          : ${CHARTS_PATH}"
+          echo "  render_values_dir    : ${RENDER_VALUES_DIR}"
+          echo "  on_unknown           : ${ON_UNKNOWN}"
+          echo "  include_dependencies : ${INCLUDE_DEPENDENCIES}"
+          echo "  comment_on_pr        : ${COMMENT_ON_PR}"
+
+  # ----------------- Verify -----------------
+  # The job name is part of the check name callers see:
+  # `<caller job> / images (<chart>)`.
+  verify:
+    name: images (${{ matrix.chart }})
+    needs: scope
+    if: needs.scope.outputs.has_charts == 'true'
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        chart: ${{ fromJson(needs.scope.outputs.charts) }}
+    # Secrets cannot be tested in a step's `if:`; their presence is.
+    env:
+      HAS_DOCKERHUB: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+      IS_FORK: ${{ github.event.pull_request.head.repo.fork == true }}
+    steps:
+      # ----------------- Setup -----------------
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      # `docker manifest inspect` reads the Docker CLI credential store, which
+      # `helm registry login` does not write to. A pull request from a fork gets
+      # no secrets, so the logins are skipped there and unverifiable references
+      # are downgraded to a warning below — a fork must not be blocked by a
+      # credential it was never going to have. Under on_unknown: warn a failed
+      # login is tolerated the same way: what it could not verify is reported as
+      # unverified instead of failing the job before a verdict exists.
+      - name: Log in to Docker Hub
+        id: dockerhub-login
+        if: env.IS_FORK != 'true' && env.HAS_DOCKERHUB == 'true'
+        continue-on-error: ${{ inputs.on_unknown == 'warn' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Log in to GitHub Container Registry
+        id: ghcr-login
+        if: env.IS_FORK != 'true'
+        continue-on-error: ${{ inputs.on_unknown == 'warn' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ secrets.GHCR_USERNAME || github.actor }}
+          password: ${{ secrets.GHCR_TOKEN || github.token }}
+
+      - name: Report login failure
+        if: steps.dockerhub-login.outcome == 'failure' || steps.ghcr-login.outcome == 'failure'
+        env:
+          DOCKERHUB: ${{ steps.dockerhub-login.outcome }}
+          GHCR: ${{ steps.ghcr-login.outcome }}
+        run: |
+          [ "$DOCKERHUB" = "failure" ] && echo "::warning::Docker Hub login failed; its references are checked anonymously and may be reported unverified"
+          [ "$GHCR" = "failure" ] && echo "::warning::GHCR login failed; its private references will be reported unverified"
+          exit 0
+
+      # ----------------- Verify -----------------
+      # continue-on-error so the verdict is recorded even when the gate trips: the
+      # explicit failure comes after, from the recorded verdict. Without this a
+      # missing image would fail the job here and the report would never say
+      # which chart or which image.
+      - name: Verify referenced images exist
+        id: refs
+        continue-on-error: true
+        uses: LerianStudio/shared-workflows-public/src/validate/helm-image-refs@v1
+        with:
+          chart-path: ${{ inputs.charts_path }}/${{ matrix.chart }}
+          values-file: ${{ inputs.render_values_dir }}/${{ matrix.chart }}.yaml
+          on-unknown: ${{ github.event.pull_request.head.repo.fork && 'warn' || inputs.on_unknown }}
+          include-dependencies: ${{ inputs.include_dependencies }}
+          dry-run: ${{ inputs.dry_run }}
+
+      # ----------------- Record -----------------
+      - name: Record the verdict
+        env:
+          CHART: ${{ matrix.chart }}
+          IMAGES: ${{ steps.refs.outputs.images }}
+          MISSING: ${{ steps.refs.outputs.missing }}
+          HAS_MISSING: ${{ steps.refs.outputs.has-missing }}
+          PRESENT: ${{ steps.refs.outputs.present }}
+          UNKNOWN: ${{ steps.refs.outputs.unknown }}
+          SKIPPED: ${{ steps.refs.outputs.skipped }}
+          OUTCOME: ${{ steps.refs.outcome }}
+        # Written outside the workspace, and uploaded as that one file: the
+        # workspace is the pull request's checkout, and a verdicts/ directory
+        # committed there would otherwise ride along and vouch for other charts.
+        run: |
+          set -euo pipefail
+          dir="${RUNNER_TEMP}/image-refs-verdict"
+          mkdir -p "$dir"
+          jq -n \
+            --arg chart "$CHART" \
+            --arg outcome "$OUTCOME" \
+            --argjson images "${IMAGES:-[]}" \
+            --argjson missing "${MISSING:-[]}" \
+            --argjson present "${PRESENT:-[]}" \
+            --argjson unknown "${UNKNOWN:-[]}" \
+            --argjson skipped "${SKIPPED:-[]}" \
+            --arg has_missing "${HAS_MISSING:-unknown}" \
+            '{chart: $chart, outcome: $outcome, images: $images, missing: $missing, present: $present, unknown: $unknown, skipped: $skipped, has_missing: $has_missing}' \
+            > "${dir}/${CHART}.json"
+          cat "${dir}/${CHART}.json"
+
+      # Uploaded before the job fails, so the report has it either way.
+      - name: Upload the verdict
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: image-refs-${{ matrix.chart }}
+          path: ${{ runner.temp }}/image-refs-verdict/${{ matrix.chart }}.json
+          retention-days: 3
+          overwrite: true
+
+      # The composite already annotated every absent reference. This turns the
+      # recorded verdict back into the job's own result, now that the report is safe.
+      - name: Fail when an image is missing
+        env:
+          CHART: ${{ matrix.chart }}
+          OUTCOME: ${{ steps.refs.outcome }}
+        run: |
+          [ "$OUTCOME" = "success" ] && exit 0
+          echo "::error::${CHART} references an image that does not exist — see the annotations above"
+          exit 1
+
+  # ----------------- Report -----------------
+  # Not a dependency of the gate: a comment that cannot be posted never blocks a
+  # merge. `always()` so the report runs, and says which charts never reported,
+  # when matrix jobs failed or died.
+  report:
+    name: Report to the pull request
+    needs: [scope, verify]
+    if: always() && needs.scope.outputs.has_charts == 'true'
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      missing: ${{ steps.report.outputs.missing }}
+      failed_charts: ${{ steps.report.outputs.failed-charts }}
+    env:
+      HAS_APP: ${{ secrets.APP_ID != '' && secrets.APP_PRIVATE_KEY != '' }}
+    steps:
+      # continue-on-error: a run where every matrix job died before uploading has
+      # no artifacts at all, and the report below is exactly what should say so —
+      # not a failed download step that skips the report entirely.
+      - name: Download every verdict
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: image-refs-*
+          path: ${{ runner.temp }}/verdicts
+          merge-multiple: true
+
+      - name: Report download failure
+        if: steps.download.outcome == 'failure'
+        run: echo "::warning::No verdict could be downloaded; every chart is reported as not having reported"
+
+      # The comment is posted as the caller's App when it passes one, so it carries
+      # the same identity as everything else that writes to its pull requests. The
+      # token can only comment on this repository: nothing that could push.
+      - name: Generate GitHub App token
+        id: app-token
+        if: env.HAS_APP == 'true' && github.event.pull_request.head.repo.fork != true
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: write
+
+      - name: Report App token failure
+        if: steps.app-token.outcome == 'failure'
+        run: echo "::warning::GitHub App token could not be created; commenting with github.token instead"
+
+      # No comment on a fork or a Dependabot pull request: both run with a
+      # read-only github.token whatever the permissions block says (Dependabot's
+      # branch lives in this repository, so the fork check alone misses it), and
+      # neither gets the App secrets. The summary is written either way.
+      - name: Comment the matrix on the pull request
+        id: report
+        uses: LerianStudio/shared-workflows-public/src/notify/helm-image-refs-reporter@v1
+        with:
+          github-token: ${{ steps.app-token.outputs.token || github.token }}
+          expected: ${{ needs.scope.outputs.charts }}
+          verdicts-dir: ${{ runner.temp }}/verdicts
+          # The login the sticky comment must carry to be updated, not replaced.
+          comment-author: ${{ steps.app-token.outputs.app-slug && format('{0}[bot]', steps.app-token.outputs.app-slug) || 'github-actions[bot]' }}
+          can-comment: ${{ inputs.comment_on_pr && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
+          dry-run: ${{ inputs.dry_run }}
+
+  # ----------------- Gate -----------------
+  # The one stable check name for a ruleset: `<caller job> / Chart Image Refs`.
+  # The matrix jobs' names carry the chart and change from pull request to pull
+  # request, so they cannot be required. This job always runs and always reports:
+  # `skipped` upstream (no chart changed) counts as a pass, which keeps a
+  # docs-only pull request from waiting on a check that had nothing to do.
+  gate:
+    # Part of the required status check. Changing it silently detaches every
+    # ruleset that requires it.
+    name: Chart Image Refs
+    needs: [scope, verify]
+    if: always()
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    steps:
+      # Gated first, and separately: a scope job that died leaves `verify`
+      # skipped, and skipped counts as a pass. Without this the check would go
+      # green on a run that never looked at a single chart.
+      - name: Gate on the scope result
+        uses: LerianStudio/shared-workflows-public/src/validate/result-gate@v1
+        with:
+          result: ${{ needs.scope.result }}
+          label: Chart scope detection
+
+      - name: Gate on the verification result
+        uses: LerianStudio/shared-workflows-public/src/validate/result-gate@v1
+        with:
+          result: ${{ needs.verify.result }}
+          label: Chart image references

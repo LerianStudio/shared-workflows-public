@@ -45,6 +45,15 @@ outputs:
   has-missing:
     description: "'true' when at least one reference is confirmed absent."
     value: ${{ steps.verify.outputs.has-missing }}
+  present:
+    description: JSON array of the references confirmed present in their registry.
+    value: ${{ steps.verify.outputs.present }}
+  unknown:
+    description: JSON array of the references whose registry answer was inconclusive (auth failure, rate limit, network error).
+    value: ${{ steps.verify.outputs.unknown }}
+  skipped:
+    description: JSON array of the references not checked because they are outside registry-allowlist.
+    value: ${{ steps.verify.outputs.skipped }}
 
 runs:
   using: composite
@@ -145,9 +154,14 @@ runs:
 
         if [ "${#RAW_REFS[@]}" -eq 0 ]; then
           echo "::notice::${CHART_PATH} renders no image references"
-          echo 'images=[]' >> "$GITHUB_OUTPUT"
-          echo 'missing=[]' >> "$GITHUB_OUTPUT"
-          echo 'has-missing=false' >> "$GITHUB_OUTPUT"
+          {
+            echo 'images=[]'
+            echo 'missing=[]'
+            echo 'has-missing=false'
+            echo 'present=[]'
+            echo 'unknown=[]'
+            echo 'skipped=[]'
+          } >> "$GITHUB_OUTPUT"
           exit 0
         fi
 
@@ -215,8 +229,10 @@ runs:
         }
 
         ALL_REFS=()
+        PRESENT_REFS=()
         MISSING_REFS=()
         UNKNOWN_REFS=()
+        SKIPPED_REFS=()
         ROWS=""
 
         for raw in "${RAW_REFS[@]}"; do
@@ -225,6 +241,7 @@ runs:
           ALL_REFS+=("$ref")
 
           if ! in_allowlist "$ref"; then
+            SKIPPED_REFS+=("$ref")
             ROWS="${ROWS}| \`${ref}\` | skipped (outside allowlist) |"$'\n'
             [ "$DRY_RUN" = "true" ] && echo "::notice::skipped ${ref}"
             continue
@@ -233,6 +250,7 @@ runs:
           verdict="$(classify_tag "$ref")"
           case "$verdict" in
             present)
+              PRESENT_REFS+=("$ref")
               ROWS="${ROWS}| \`${ref}\` | present |"$'\n'
               [ "$DRY_RUN" = "true" ] && echo "::notice::present ${ref}"
               ;;
@@ -260,6 +278,9 @@ runs:
           echo "images=$(to_json ${ALL_REFS[@]+"${ALL_REFS[@]}"})"
           echo "missing=$(to_json ${MISSING_REFS[@]+"${MISSING_REFS[@]}"})"
           echo "has-missing=$([ "${#MISSING_REFS[@]}" -gt 0 ] && echo true || echo false)"
+          echo "present=$(to_json ${PRESENT_REFS[@]+"${PRESENT_REFS[@]}"})"
+          echo "unknown=$(to_json ${UNKNOWN_REFS[@]+"${UNKNOWN_REFS[@]}"})"
+          echo "skipped=$(to_json ${SKIPPED_REFS[@]+"${SKIPPED_REFS[@]}"})"
         } >> "$GITHUB_OUTPUT"
 
         {
