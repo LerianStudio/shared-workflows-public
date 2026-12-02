@@ -27,4 +27,15 @@ func TestBaselineMatchingCounts(t *testing.T) {
 	if got := staleViolations(current, baseline); len(got) != 1 {
 		t.Fatalf("staleViolations = %d, want 1", len(got))
 	}
+
+	// A swap: the baseline records fragment A, the README now has A but lacks B.
+	// Fixing A leaves its entry stale, and B is a new violation.
+	baseline = []violation{fragment("missing fragment A")}
+	current = []violation{fragment("missing fragment B")}
+	if got := diffViolations(current, baseline); len(got) != 1 {
+		t.Fatalf("swap: diffViolations = %d, want 1 (fragment B)", len(got))
+	}
+	if got := staleViolations(current, baseline); len(got) != 1 {
+		t.Fatalf("swap: staleViolations = %d, want 1 (fragment A)", len(got))
+	}
 }
