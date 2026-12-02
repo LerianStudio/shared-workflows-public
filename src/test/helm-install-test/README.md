@@ -16,15 +16,15 @@ The work is [`install-test.sh`](install-test.sh). The [`helm-install-test.yml`](
 | deep | `pull-secret` is set and the runner's docker config exists | Hooks run and `--wait` holds until every pod is Ready |
 | shallow | otherwise (a fork pull request never logs in) | `--no-hooks`, no waiting; manifests are still validated server-side |
 
-The pull secret is built from the runner's docker config, so one Secret covers every registry the job logged in to. It becomes the `default` ServiceAccount's `imagePullSecrets` in every namespace the chart renders, so no chart has to expose a value for it.
+The pull secret is built from the runner's docker config, so one Secret covers every registry the job logged in to. It is added to the `imagePullSecrets` of every ServiceAccount in the namespaces the chart renders, so no chart has to expose a value for it. A watcher keeps doing that while helm runs, for the ServiceAccounts the chart itself creates, and recreates a controller-owned pod with no pull secrets that is stuck on an image pull because it was created first. A Secret the chart names in `imagePullSecrets` but does not render (`regcred`, say) is created from the same config. Failures are warnings, never silent.
 
 ## Values
 
 Without an explicit values file, each `base-values-dirs` entry's `<chart>.yaml` is layered first, in order, then `<install-values-dir>/<chart>.yaml`, or `<chart>.<mode>.yaml` in its place for a mode. Absent files are skipped. A mode name must be a DNS label, since it names the release (`<chart>-<mode>`) and the namespace (`it-<chart>-<mode>`).
 
-The baseline is installed with the values files as they exist on `base-ref`, read from git, so a file the pull request added or changed never reaches the old chart. A chart absent on `base-ref` skips the baseline upgrade, and so does a mode whose file is absent there.
+The baseline chart is extracted from `base-ref` with its `file://` dependencies, recursively and in the repository's layout, so `file://../lib` resolves. It is installed with the values files as they exist on `base-ref`, read from git, so a file the pull request added or changed never reaches the old chart. A chart absent on `base-ref` skips the baseline upgrade, and so does a mode whose file is absent there.
 
-A values file may hold the quoted placeholders `"IT_LICENSE_KEY"` and `"IT_LICENSE_KEY_CARADHRAS"`; the script writes `license-key` and `license-key-caradhras` over them in a temporary copy.
+A values file may hold the quoted placeholders `"IT_LICENSE_KEY"` and `"IT_LICENSE_KEY_CARADHRAS"`; the script writes `license-key` and `license-key-caradhras` over them in a temporary copy, an explicit values file included.
 
 ## Exit codes
 
@@ -32,7 +32,7 @@ A values file may hold the quoted placeholders `"IT_LICENSE_KEY"` and `"IT_LICEN
 |------|---------|
 | 0 | Installed, Ready, upgraded in place and from the baseline (or a library chart, skipped) |
 | 1 | Any other failure: render, admission, hook, immutable field, dependency build |
-| 2 | Every manifest was applied but a workload never became Ready. The only failure an allow-list entry of class `readiness` absorbs |
+| 2 | Helm's wait timed out and every object of the release's stored manifest exists in the cluster: a workload never became Ready. A webhook or API timeout before that is 1. The only failure an allow-list entry of class `readiness` absorbs |
 
 The script also answers two questions without a cluster: `install-test.sh --variants <chart>` lists the chart's modes and `install-test.sh --allow-class <chart>[.<mode>]` prints its allow-list class.
 
@@ -112,7 +112,7 @@ permissions:
 
 ## Tests
 
-`test.sh` covers what needs no cluster: argument handling, mode discovery, allow-list parsing, values layering, license placeholders, mode selection and the readiness exit class.
+`test.sh` covers what needs no cluster: argument handling, mode discovery, allow-list parsing, values layering, license placeholders, mode selection, the readiness exit class, the pull-credential helpers, the baseline plan and the baseline tree with its `file://` dependencies.
 
 ```bash
 bash src/test/helm-install-test/test.sh

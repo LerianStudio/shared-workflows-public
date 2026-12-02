@@ -12,10 +12,10 @@ The per-chart work is [`src/test/helm-install-test`](../src/test/helm-install-te
 ## How it works
 
 1. **Scope.** [`src/config/changed-charts`](../src/config/changed-charts/) reads the pull request's own file list: the charts it changed, the chart of every values file it changed under `values_dirs`, and the `file://` consumers of a changed library chart. `charts` overrides it (a `workflow_dispatch` rerun). With no chart in scope the job passes without creating a cluster, so it can be a required check with no `paths:` filter.
-2. **Registry logins.** Docker Hub (when `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` are set) and GHCR (with the job token, `packages: read`) write to the runner's docker config, which becomes one image pull Secret per namespace.
+2. **Registry logins.** Docker Hub (when `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` are set) and GHCR (with `GHCR_TOKEN` when set, otherwise the job token with `packages: read`) write to the runner's docker config. That becomes one image pull Secret per namespace, added to every ServiceAccount there, including the ones the chart creates; a pod created before its ServiceAccount had it, stuck on an image pull, is recreated. A Secret the chart names in `imagePullSecrets` without rendering it (`regcred`, say) is created from the same config.
 3. **Chart tests.** For each chart in scope and each fixture chart of a changed library: `<dir>/tests/test_*.py` run with `python3`, `<dir>/tests/*_test.yaml` run with helm-unittest v1.1.2, pinned by commit.
 4. **kind.** Downloaded with retries and checked against `kind_sha256` before `helm/kind-action` runs, because the action downloads with `curl -sSL` and no `-f`: an error page from the release download shows up only as "no properly formatted checksum lines found". The action skips its own download when kind is already in its tool-cache path, and it gets the same `kind_version`.
-5. **Install + upgrade.** For each chart, the default install and then one install per mode file (`<install_values_dir>/<chart>.<mode>.yaml`): install, Ready, upgrade in place, then install the baseline's chart with the baseline's values and upgrade it to the pull request's chart. Only one release is installed at a time.
+5. **Install + upgrade.** For each chart, the default install and then one install per mode file (`<install_values_dir>/<chart>.<mode>.yaml`): install, Ready, upgrade in place, then install the baseline's chart with the baseline's values and upgrade it to the pull request's chart. The baseline chart is extracted from the base branch together with its `file://` dependencies (recursively, from the base branch's own `Chart.yaml`), in the repository's layout, so `file://../lerian-common` resolves. Only one release is installed at a time.
 
 ### Fork pull requests
 
@@ -41,7 +41,7 @@ app.multi-tenant any  # one mode only; `app` alone covers the default install, n
 | Class | Absorbs |
 |-------|---------|
 | `any` (or none) | every failure |
-| `readiness` | only exit 2: every manifest was applied and a workload never became Ready. A render, admission, hook or upgrade error still fails |
+| `readiness` | only exit 2: helm's wait timed out and every object of the release's stored manifest exists in the cluster, so a workload never became Ready. A render, admission (a webhook timeout included), hook or upgrade error still fails |
 
 A failure that is absorbed is a warning and is listed in the `allowed_failures` output. An allow-listed chart that installs and becomes Ready in deep mode gets a notice to remove its line: the list is a queue of work, not a permanent exemption.
 
@@ -125,7 +125,7 @@ The check now reports as `install-test / Install + upgrade (kind)`: a called wor
 
 ### LerianStudio/helm-boilerplates (internal)
 
-The repository has no Docker Hub pull token and no license secrets: Docker Hub is pulled anonymously and GHCR with the job token. Add the secrets mapping once those exist.
+The repository has no Docker Hub pull token and no license secrets, so Docker Hub is pulled anonymously. Its charts' images are private GHCR packages the job token may not be granted, so GHCR logs in with the org secret `HELM_INTERNAL_READ_PACKAGES` (a `read:packages` token).
 
 ```yaml
 name: Helm Install Test
@@ -155,11 +155,13 @@ jobs:
     uses: LerianStudio/shared-workflows-public/.github/workflows/helm-install-test.yml@tier-1
     with:
       charts: ${{ inputs.charts }}
+    secrets:
+      GHCR_TOKEN: ${{ secrets.HELM_INTERNAL_READ_PACKAGES }}
 ```
 
 ### LerianStudio/helm-internal (internal)
 
-Same secrets situation as helm-boilerplates. Its charts are many small internal services; start with an allow-list for the ones that need backing services kind does not run.
+Same secrets as helm-boilerplates: GHCR through `HELM_INTERNAL_READ_PACKAGES`, Docker Hub anonymous. Its charts are many small internal services; start with an allow-list for the ones that need backing services kind does not run.
 
 ```yaml
 name: Helm Install Test
@@ -189,6 +191,8 @@ jobs:
     uses: LerianStudio/shared-workflows-public/.github/workflows/helm-install-test.yml@tier-1
     with:
       charts: ${{ inputs.charts }}
+    secrets:
+      GHCR_TOKEN: ${{ secrets.HELM_INTERNAL_READ_PACKAGES }}
 ```
 
 ### Dry run
@@ -229,6 +233,8 @@ All optional. The workflow declares them, so map them by name; do not use `secre
 |--------|-------------|
 | `DOCKERHUB_USERNAME` | Docker Hub user the cluster pulls with. Without it and `DOCKERHUB_TOKEN`, Docker Hub is pulled anonymously |
 | `DOCKERHUB_TOKEN` | Docker Hub read token for that user |
+| `GHCR_USERNAME` | GHCR user for `GHCR_TOKEN`. Defaults to the workflow actor |
+| `GHCR_TOKEN` | GHCR token with `read:packages`. Without it the job token is used, which reads only the packages this repository was granted. The internal chart repositories pass `HELM_INTERNAL_READ_PACKAGES` |
 | `CHART_LICENSE_KEYS` | JSON object, chart directory name to CI license, written over `"IT_LICENSE_KEY"` |
 | `CARADHRAS_LICENSE_KEY` | CI license written over `"IT_LICENSE_KEY_CARADHRAS"`, for charts that bundle Caradhras |
 

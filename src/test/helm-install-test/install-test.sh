@@ -95,9 +95,25 @@ with_license() { # <values-file>: prints the file helm reads
 # that fact. A hook Job that never completes ALSO says "timed out waiting", but
 # helm names the hook in the same message ("failed pre-install: ...",
 # "pre-upgrade hooks failed: ..."), and that is a hook defect, not readiness.
-readiness_rc() {
+#
+# The wording alone is not enough: an API server or admission webhook that times out
+# before every manifest is applied also says "context deadline exceeded". So with a
+# release name, exit 2 also needs every object of the release's stored manifest to
+# exist in the cluster, which is what "applied, then waited" leaves behind.
+readiness_rc() { # <helm output> [release]
   grep -qE 'failed (pre|post)-(install|upgrade|rollback|delete)|hooks? failed' <<<"$1" && { echo 1; return; }
-  grep -qE 'not ready|context deadline exceeded|timed out waiting' <<<"$1" && echo 2 || echo 1
+  grep -qiE 'failed calling webhook|admission webhook' <<<"$1" && { echo 1; return; }
+  grep -qE 'not ready|context deadline exceeded|timed out waiting' <<<"$1" || { echo 1; return; }
+  if [[ -n "${2:-}" ]] && ! all_applied "$2"; then echo 1; return; fi
+  echo 2
+}
+
+# Every object in the release's last stored manifest exists in the cluster.
+all_applied() { # <release>
+  local m
+  m="$(helm get manifest "$1" -n "$NS" 2>/dev/null)" || return 1
+  [[ -n "${m//[[:space:]]/}" ]] || return 1
+  kubectl get -f - -o name <<<"$m" >/dev/null 2>&1
 }
 
 # Validates the arguments and sets CHART_DIR, CHART, VARIANT, INSTALL_NAME, REL, NS.
@@ -136,7 +152,7 @@ resolve_values() {
   local install_file candidate dir
   VARGS=()
   if [[ -n "$EXPLICIT_VALUES" ]]; then
-    VARGS=(-f "$EXPLICIT_VALUES"); echo "  values (explicit): $EXPLICIT_VALUES"
+    VARGS=(-f "$(with_license "$EXPLICIT_VALUES")"); echo "  values (explicit): $EXPLICIT_VALUES"
     return 0
   fi
   install_file="${IT_INSTALL_VALUES_DIR}/${INSTALL_NAME}.yaml"
@@ -223,19 +239,20 @@ fail() { # <message> [exit-code]
     kubectl get events -n "$NS" --sort-by=.lastTimestamp 2>/dev/null | tail -15
     [[ "$MODE" == deep ]] && diagnose
   fi
+  local base_dirs
+  base_dirs="$(printf '%s' "$IT_BASE_VALUES_DIRS" | awk 'NF' | paste -sd, - | sed 's/,/, /g')"
   # These fixtures are written as charts break, not up front — nobody can guess
   # what a service needs at boot. So the failure has to say where the answer goes,
   # or the next person re-derives the whole thing from a pod log.
   cat <<HINT
 ::notice::[$INSTALL_NAME] If this is missing configuration rather than a chart defect:
   create ${IT_INSTALL_VALUES_DIR}/${INSTALL_NAME}.yaml with the values the
-  workload needs to start. It is layered ON TOP of the base values
-  (${IT_BASE_VALUES_DIRS//$'\n'/, }: <dir>/${CHART}.yaml), so only the delta belongs
-  there. The describe/logs output above is what it should be derived from.
+  workload needs to start. It is layered ON TOP of <dir>/${CHART}.yaml for each base
+  values dir (${base_dirs:-none}), so only the delta belongs there. The describe/logs output above is what it should be derived from.
   If the chart is genuinely broken, add ${INSTALL_NAME} to
   ${IT_ALLOW_FAILURE_FILE} with a one-line reason.
 HINT
-  [[ "${IT_DRY_RUN:-0}" != "1" ]] && cleanup
+  if [[ "${IT_DRY_RUN:-0}" != "1" ]]; then pull_watch_stop; cleanup; fi
   exit "${2:-1}"
 }
 # Deletion is waited on, not fired and forgotten. do_install runs straight after
@@ -275,17 +292,125 @@ ensure_ns() { # <namespace>
   done
 }
 
-# Create the pull secret in a namespace and make it the default for every pod
-# scheduled there, so no chart has to expose an imagePullSecrets value for this.
-# Built from the runner's own docker config, which already holds a login for every
-# registry the job authenticated to — one Secret covers GHCR and Docker Hub alike.
+# Image pull credentials. The pull Secret is built from the runner's own docker
+# config, which already holds a login for every registry the job authenticated to,
+# so one Secret covers GHCR and Docker Hub alike. Every ServiceAccount in the
+# namespaces the chart renders gets it in imagePullSecrets, so no chart has to
+# expose a value for this. A chart that names its own pull Secret
+# (imagePullSecrets: [{name: regcred}]) and does not render it gets that name
+# created from the same config.
+#
+# Pods capture their ServiceAccount's pull secrets at creation, and a chart-owned
+# ServiceAccount is created by the install itself, so a watcher keeps patching new
+# ServiceAccounts while helm runs and recreates controller-owned pods stuck on an
+# image pull that were created before their ServiceAccount had the Secret.
+
+# Names a render references under imagePullSecrets, minus Secrets it renders itself.
+pull_secret_names() { # stdin: rendered manifests
+  awk '
+    /^---/ { kind = ""; inmeta = 0; inps = 0; next }
+    /^kind:/ { kind = $2 }
+    /^metadata:/ { inmeta = 1; next }
+    inmeta && /^  name:/ { gsub(/["\047]/, "", $2); if (kind == "Secret") own[$2] = 1; inmeta = 0 }
+    /^[^ ]/ && !/^metadata:/ { inmeta = 0 }
+    /^[[:space:]]*imagePullSecrets:/ { inps = 1; ind = match($0, /[^ ]/); next }
+    inps {
+      if ($0 ~ /^[[:space:]]*- name:/ || $0 ~ /^[[:space:]]*name:/) {
+        v = $0; sub(/^[^:]*:[[:space:]]*/, "", v); gsub(/["\047[:space:]]/, "", v)
+        if (v != "") ref[v] = 1; next
+      }
+      if (match($0, /[^ ]/) <= ind) inps = 0
+    }
+    END { for (n in ref) if (!(n in own)) print n }
+  ' | LC_ALL=C sort
+}
+
+# JSON patch adding $PULL_SECRET to a ServiceAccount's imagePullSecrets, keeping the
+# ones it has; empty when it is already there.
+sa_pull_patch() { # <current imagePullSecrets names, space-separated>
+  local n
+  for n in $1; do [[ "$n" == "$PULL_SECRET" ]] && return 0; done
+  if [[ -z "${1// }" ]]; then
+    printf '[{"op":"add","path":"/imagePullSecrets","value":[{"name":"%s"}]}]\n' "$PULL_SECRET"
+  else
+    printf '[{"op":"add","path":"/imagePullSecrets/-","value":{"name":"%s"}}]\n' "$PULL_SECRET"
+  fi
+}
+
+# Pods to recreate. stdin: <name> TAB <pull secrets> TAB <waiting reasons> TAB <owner kind>.
+# Only a controller-owned pod with NO pull secrets at all: ServiceAccount admission
+# fills imagePullSecrets only on such a pod, so a recreated one gets them, and a pod
+# naming its own Secret (created above) is never recreated in a loop.
+pods_to_recreate() {
+  awk -F'\t' '$1 != "" && $4 != "" && $2 ~ /^[[:space:]]*$/ && $3 ~ /ErrImagePull|ImagePullBackOff/ { print $1 }'
+}
+
+warn_unless_gone() { # <what> <kubectl output>
+  grep -qE 'NotFound|not found|AlreadyExists|already exists|being terminated' <<<"$2" && return 0
+  echo "::warning::[$INSTALL_NAME] $1: $(head -1 <<<"$2")"
+}
+
+create_pull_secret() { # <namespace> <name>
+  local out
+  out="$(kubectl create secret generic "$2" -n "$1" \
+    --from-file=".dockerconfigjson=${DOCKERCONFIG}" \
+    --type=kubernetes.io/dockerconfigjson 2>&1)" \
+    || warn_unless_gone "could not create pull Secret $1/$2" "$out"
+}
+
+patch_sas() { # <namespace>
+  local sa cur p out
+  while IFS= read -r sa; do
+    [[ -z "$sa" ]] && continue
+    cur="$(kubectl get serviceaccount "$sa" -n "$1" -o jsonpath='{.imagePullSecrets[*].name}' 2>/dev/null)" || continue
+    p="$(sa_pull_patch "$cur")"
+    [[ -z "$p" ]] && continue
+    out="$(kubectl patch serviceaccount "$sa" -n "$1" --type=json -p "$p" 2>&1)" \
+      || warn_unless_gone "could not add $PULL_SECRET to ServiceAccount $1/$sa" "$out"
+  done < <(kubectl get serviceaccounts -n "$1" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null)
+}
+
+recreate_stuck_pods() { # <namespace>
+  local pod
+  while IFS= read -r pod; do
+    echo "  pull credentials: recreating pod $1/$pod (created before its ServiceAccount had $PULL_SECRET)"
+    kubectl delete pod "$pod" -n "$1" --wait=false >/dev/null 2>&1 || true
+  done < <(kubectl get pods -n "$1" -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.imagePullSecrets[*].name}{"\t"}{.status.initContainerStatuses[*].state.waiting.reason} {.status.containerStatuses[*].state.waiting.reason}{"\t"}{.metadata.ownerReferences[0].kind}{"\n"}{end}' 2>/dev/null \
+             | pods_to_recreate)
+}
+
 grant_pull() { # <namespace>
   [[ -z "$PULL_SECRET" || ! -f "$DOCKERCONFIG" ]] && return 0
-  kubectl create secret generic "$PULL_SECRET" -n "$1" \
-    --from-file=".dockerconfigjson=${DOCKERCONFIG}" \
-    --type=kubernetes.io/dockerconfigjson >/dev/null 2>&1 || true
-  kubectl patch serviceaccount default -n "$1" \
-    -p "{\"imagePullSecrets\":[{\"name\":\"${PULL_SECRET}\"}]}" >/dev/null 2>&1 || true
+  local n
+  for n in "$PULL_SECRET" $EXTRA_PULL_NAMES; do create_pull_secret "$1" "$n"; done
+  patch_sas "$1"
+}
+
+# The watcher reads the namespaces from a file, so the baseline's extra namespaces
+# reach it without a restart.
+pull_watch_start() {
+  [[ -z "$PULL_SECRET" || ! -f "$DOCKERCONFIG" || -n "${WATCH_PID:-}" ]] && return 0
+  WATCH_NS_FILE="$(mktemp)"
+  echo "$NS $TARGETS" > "$WATCH_NS_FILE"
+  (
+    while [[ -f "$WATCH_NS_FILE" ]]; do
+      read -ra nss < "$WATCH_NS_FILE" 2>/dev/null || nss=()
+      for x in "${nss[@]}"; do
+        kubectl get ns "$x" >/dev/null 2>&1 || continue
+        patch_sas "$x"
+        recreate_stuck_pods "$x"
+      done
+      sleep 3
+    done
+  ) &
+  WATCH_PID=$!
+}
+pull_watch_stop() {
+  [[ -n "${WATCH_PID:-}" ]] || return 0
+  rm -f "$WATCH_NS_FILE"
+  kill "$WATCH_PID" 2>/dev/null || true
+  wait "$WATCH_PID" 2>/dev/null || true
+  WATCH_PID=""
 }
 # (Re)create the release namespace + every namespace the chart pins, then install.
 # <release> <chart-dir> [base] — `base` selects the baseline's own values instead
@@ -299,6 +424,7 @@ do_install() {
     ensure_ns "$x" || return 1
     grant_pull "$x"
   done
+  [[ -n "${WATCH_NS_FILE:-}" && -f "$WATCH_NS_FILE" ]] && echo "$NS $TARGETS" > "$WATCH_NS_FILE"
   if [[ "$kind" == base ]]; then
     helm install "$rel" "$dir" ${BASE_VARGS[@]+"${BASE_VARGS[@]}"} ${HOOKS[@]+"${HOOKS[@]}"} ${WAIT[@]+"${WAIT[@]}"} \
       -n "$NS" --timeout "$TIMEOUT" 2>&1
@@ -330,14 +456,73 @@ build_deps() { # <chart-dir>
 # resources land there regardless of `-n` — and some charts even span MORE than one.
 # Create EVERY namespace the render references instead of fighting it; the release
 # itself lives in $NS.
-render_targets() { # <chart-dir> [base]
-  local dir="$1" kind="${2:-pr}" out
-  if [ "$kind" = base ]; then
-    out=$(helm template "$REL" "$dir" ${BASE_VARGS[@]+"${BASE_VARGS[@]}"} ${HOOKS[@]+"${HOOKS[@]}"} -n "$NS" 2>/dev/null)
+render() { # <chart-dir> [base]
+  if [ "${2:-pr}" = base ]; then
+    helm template "$REL" "$1" ${BASE_VARGS[@]+"${BASE_VARGS[@]}"} ${HOOKS[@]+"${HOOKS[@]}"} -n "$NS" 2>/dev/null
   else
-    out=$(helm template "$REL" "$dir" ${VARGS[@]+"${VARGS[@]}"} ${HOOKS[@]+"${HOOKS[@]}"} -n "$NS" 2>/dev/null)
+    helm template "$REL" "$1" ${VARGS[@]+"${VARGS[@]}"} ${HOOKS[@]+"${HOOKS[@]}"} -n "$NS" 2>/dev/null
   fi
-  printf '%s' "$out" | awk '/^  namespace:/{gsub(/"/,"",$2); print $2}' | awk 'NF' | sort -u | grep -vxF "$NS"
+}
+targets_of() { # stdin: rendered manifests
+  awk '/^  namespace:/{gsub(/"/,"",$2); print $2}' | awk 'NF' | sort -u | grep -vxF "$NS"
+}
+# Adds each word of <list> missing from the variable named <var>.
+union_into() { # <var> <list>
+  local t cur="${!1}"
+  for t in $2; do
+    case " $cur " in *" $t "*) ;; *) cur="${cur:+$cur }$t" ;; esac
+  done
+  printf -v "$1" '%s' "$cur"
+}
+
+# ---- Baseline tree ----
+# file:// dependencies of a Chart.yaml (stdin), as written.
+file_deps() {
+  grep -E "^[[:space:]]*repository:[[:space:]]*[\"']?file://" | sed -E "s#.*file://([^\"'[:space:]]+).*#\\1#"
+}
+# Collapses . and .. in a relative path; fails on one that leaves the repository.
+norm_path() { # <path>
+  local IFS=/ part out=()
+  for part in $1; do
+    case "$part" in
+      ""|.) ;;
+      ..) [[ ${#out[@]} -gt 0 ]] || return 1; unset 'out[${#out[@]}-1]' ;;
+      *) out+=("$part") ;;
+    esac
+  done
+  printf '%s\n' "${out[*]}"
+}
+# Extracts <chart-dir> as it is on <ref> under <root>/<chart-dir>, with every
+# file:// dependency (recursively, read from the ref's own Chart.yaml) at its own
+# relative path, so `file://../lib` resolves exactly as it does in the repository.
+extract_base_tree() { # <ref> <chart-dir> <root>
+  local ref="$1" dir="$2" root="$3" dep path
+  [[ -d "$root/$dir" ]] && return 0
+  if ! git cat-file -e "${ref}:${dir}/Chart.yaml" 2>/dev/null; then
+    echo "::error::[$INSTALL_NAME] ${ref}:${dir}/Chart.yaml does not exist (a file:// dependency of the baseline)"
+    return 1
+  fi
+  mkdir -p "$root/$dir"
+  git archive "${ref}:${dir}" | tar -x -C "$root/$dir" || return 1
+  while IFS= read -r dep; do
+    [[ -z "$dep" ]] && continue
+    if ! path="$(norm_path "$dir/$dep")" || [[ -z "$path" ]]; then
+      echo "::error::[$INSTALL_NAME] file://$dep in ${ref}:${dir}/Chart.yaml points outside the repository"
+      return 1
+    fi
+    extract_base_tree "$ref" "$path" "$root" || return 1
+  done < <(file_deps < "$root/$dir/Chart.yaml")
+}
+
+# A variant upgrades only from the same variant: with no file on the baseline it has none.
+baseline_plan() { # prints none-variant | none-chart | run
+  if [[ -n "$VARIANT" ]] && ! git cat-file -e "${IT_BASE_REF}:${IT_INSTALL_VALUES_DIR}/${INSTALL_NAME}.yaml" 2>/dev/null; then
+    echo none-variant
+  elif git cat-file -e "${IT_BASE_REF}:${CHART_DIR}/Chart.yaml" 2>/dev/null; then
+    echo run
+  else
+    echo none-chart
+  fi
 }
 
 # Dry run: render once and list what would be applied — kinds and names only, never
@@ -356,11 +541,11 @@ dry_run_report() {
     inmeta && /^  name:/ { gsub(/"/, "", $2); if (kind != "") print "    " kind "/" $2; inmeta = 0 }
     /^[^ ]/ && !/^metadata:/ { inmeta = 0 }
   ' | sort -u
-  if git cat-file -e "${IT_BASE_REF}:${CHART_DIR}/Chart.yaml" 2>/dev/null; then
-    echo "  baseline: ${IT_BASE_REF}:${CHART_DIR} exists — the upgrade from it would run"
-  else
-    echo "  baseline: not on ${IT_BASE_REF} — the upgrade from it would be skipped"
-  fi
+  case "$(baseline_plan)" in
+    run)          echo "  baseline: ${IT_BASE_REF}:${CHART_DIR} exists — the upgrade from it would run" ;;
+    none-variant) echo "  baseline: variant not on ${IT_BASE_REF} — the upgrade from it would be skipped" ;;
+    *)            echo "  baseline: not on ${IT_BASE_REF} — the upgrade from it would be skipped" ;;
+  esac
   echo "===== [$INSTALL_NAME] DRY RUN OK ====="
 }
 
@@ -369,6 +554,8 @@ dry_run_report() {
 run() { # <chart-dir> [values-file] [mode]
   parse_args "$@" || exit 1
   TARGETS=""                # every distinct namespace the chart's manifests reference (created too)
+  EXTRA_PULL_NAMES=""       # pull Secret names the chart references but does not render
+  WATCH_PID=""; WATCH_NS_FILE=""
   MODE=shallow
   resolve_values || exit 1
   select_mode
@@ -388,15 +575,20 @@ run() { # <chart-dir> [values-file] [mode]
     exit 0
   fi
 
-  TARGETS="$(render_targets "$CHART_DIR" | tr '\n' ' ')"
+  rendered="$(render "$CHART_DIR")"
+  TARGETS="$(targets_of <<<"$rendered" | tr '\n' ' ')"
+  EXTRA_PULL_NAMES="$(pull_secret_names <<<"$rendered" | grep -vxF "${PULL_SECRET:-}" | tr '\n' ' ')"
   echo "  namespaces: $NS${TARGETS:+ + $TARGETS}"
+  [[ "$MODE" == deep && -n "${EXTRA_PULL_NAMES// }" ]] && echo "  chart-named pull Secrets: $EXTRA_PULL_NAMES"
 
   cleanup  # idempotent: clear any stale release/namespace from a prior aborted run
+  trap pull_watch_stop EXIT
+  pull_watch_start
 
   # ---- 1. Fresh install of the PR chart (server-side manifest validation) ----
   echo "===== [$INSTALL_NAME] install (PR) ====="
   out="$(do_install "$REL" "$CHART_DIR")" \
-    || { printf '%s\n' "$out"; fail "helm install failed (invalid manifest / admission / hook / never Ready)" "$(readiness_rc "$out")"; }
+    || { printf '%s\n' "$out"; fail "helm install failed (invalid manifest / admission / hook / never Ready)" "$(readiness_rc "$out" "$REL")"; }
   printf '%s\n' "$out"
   deployed "$REL" || fail "release not in deployed state"
   n=0; for x in "$NS" $TARGETS; do n=$((n + $(kubectl get all -n "$x" --no-headers 2>/dev/null | wc -l))); done
@@ -409,7 +601,7 @@ run() { # <chart-dir> [values-file] [mode]
   # root-closed schema rejects an injected podAnnotations key.
   echo "===== [$INSTALL_NAME] upgrade (PR -> PR) ====="
   if ! out="$(helm upgrade "$REL" "$CHART_DIR" ${VARGS[@]+"${VARGS[@]}"} ${HOOKS[@]+"${HOOKS[@]}"} ${WAIT[@]+"${WAIT[@]}"} -n "$NS" --timeout "$TIMEOUT" 2>&1)" || ! deployed "$REL"; then
-    printf '%s\n' "$out"; fail "in-place upgrade failed" "$(readiness_rc "$out")"
+    printf '%s\n' "$out"; fail "in-place upgrade failed" "$(readiness_rc "$out" "$REL")"
   fi
 
   # Free the PR release before the baseline so only ONE release is ever installed at
@@ -418,15 +610,16 @@ run() { # <chart-dir> [values-file] [mode]
   cleanup
 
   # ---- 3. Real upgrade path: baseline -> PR, when the chart exists on the baseline ----
-  # A variant upgrades only from the same variant: with no file on the baseline it has none.
-  if [[ -n "$VARIANT" ]] && ! git cat-file -e "${IT_BASE_REF}:${IT_INSTALL_VALUES_DIR}/${INSTALL_NAME}.yaml" 2>/dev/null; then
+  plan="$(baseline_plan)"
+  if [[ "$plan" == none-variant ]]; then
     echo "  (variant not on ${IT_BASE_REF} — skipping baseline upgrade)"
-  elif git cat-file -e "${IT_BASE_REF}:${CHART_DIR}/Chart.yaml" 2>/dev/null; then
+  elif [[ "$plan" == run ]]; then
     echo "===== [$INSTALL_NAME] upgrade (${IT_BASE_REF} -> PR) ====="
-    BASE_DIR="$(mktemp -d)/$CHART"; mkdir -p "$BASE_DIR"
-    # <ref>:<path> archives the chart directory's contents at the archive root, so
-    # no --strip-components has to guess how deep the charts directory is.
-    git archive "${IT_BASE_REF}:${CHART_DIR}" | tar -x -C "$BASE_DIR" 2>/dev/null
+    # The chart and its file:// dependencies, in the repository's own layout.
+    BASE_ROOT="$(mktemp -d)"
+    extract_base_tree "$IT_BASE_REF" "$CHART_DIR" "$BASE_ROOT" \
+      || fail "could not extract ${CHART_DIR} and its file:// dependencies from ${IT_BASE_REF}, so the upgrade path went untested"
+    BASE_DIR="$BASE_ROOT/$CHART_DIR"
 
     # The baseline is installed with the values as they exist on the baseline ref,
     # taken from git rather than the working tree so a values file the PR added or
@@ -453,16 +646,16 @@ run() { # <chart-dir> [values-file] [mode]
     # Same retry the PR chart's build gets above: a dependency fetch is network
     # flaky, and the baseline half has no more business failing the run for that
     # than the PR half does.
-    build_deps "$BASE_DIR" >/dev/null \
+    build_deps "$BASE_DIR" \
       || fail "baseline dependency build from ${IT_BASE_REF} failed, so the upgrade path went untested"
 
     # The baseline can pin a namespace the PR chart no longer renders, and TARGETS was
     # derived from the PR chart alone. Both installs share $TARGETS, so it holds the
     # union and cleanup still sees them all.
-    BASE_TARGETS="$(render_targets "$BASE_DIR" base | tr '\n' ' ')"
-    for t in $BASE_TARGETS; do
-      case " $TARGETS " in *" $t "*) ;; *) TARGETS="${TARGETS:+$TARGETS }$t" ;; esac
-    done
+    base_rendered="$(render "$BASE_DIR" base)"
+    BASE_TARGETS="$(targets_of <<<"$base_rendered" | tr '\n' ' ')"
+    union_into TARGETS "$BASE_TARGETS"
+    union_into EXTRA_PULL_NAMES "$(pull_secret_names <<<"$base_rendered" | grep -vxF "${PULL_SECRET:-}" | tr '\n' ' ')"
     [[ -n "$BASE_TARGETS" ]] && echo "  baseline namespaces: $BASE_TARGETS"
 
     # A baseline that cannot install is never "unrelated": it is this chart on the
@@ -474,14 +667,14 @@ run() { # <chart-dir> [values-file] [mode]
     # non-zero, and a release that installed but never reached `deployed`.
     if ! base_out="$(do_install "${REL}-base" "$BASE_DIR" base 2>&1)"; then
       printf '%s\n' "$base_out" | tail -20 | sed 's/^/    /'
-      fail "baseline install from ${IT_BASE_REF} failed, so the upgrade path went untested" "$(readiness_rc "$base_out")"
+      fail "baseline install from ${IT_BASE_REF} failed, so the upgrade path went untested" "$(readiness_rc "$base_out" "${REL}-base")"
     fi
     if ! deployed "${REL}-base"; then
       helm status "${REL}-base" -n "$NS" 2>&1 | tail -20 | sed 's/^/    /'
       fail "baseline install from ${IT_BASE_REF} reported success but the release never reached deployed, so the upgrade path went untested"
     fi
     if ! out="$(helm upgrade "${REL}-base" "$CHART_DIR" ${VARGS[@]+"${VARGS[@]}"} ${HOOKS[@]+"${HOOKS[@]}"} ${WAIT[@]+"${WAIT[@]}"} -n "$NS" --timeout "$TIMEOUT" 2>&1)" || ! deployed "${REL}-base"; then
-      printf '%s\n' "$out"; fail "upgrade from ${IT_BASE_REF} failed (immutable-field break?)" "$(readiness_rc "$out")"
+      printf '%s\n' "$out"; fail "upgrade from ${IT_BASE_REF} failed (immutable-field break?)" "$(readiness_rc "$out" "${REL}-base")"
     fi
     echo "  ${IT_BASE_REF} -> PR upgrade OK"
   else
@@ -489,6 +682,7 @@ run() { # <chart-dir> [values-file] [mode]
   fi
 
   echo "===== [$INSTALL_NAME] OK ====="
+  pull_watch_stop
   cleanup
 }
 

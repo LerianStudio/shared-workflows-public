@@ -128,4 +128,73 @@ eq "shallow without a pull secret" "${MODE}" "shallow"
 IT_PULL_SECRET=reg IT_DOCKERCONFIG=docker.json IT_NO_HOOKS=1 select_mode
 eq "IT_NO_HOOKS forces shallow" "${MODE}" "shallow"
 
+
+# ----------------- Readiness needs everything applied -----------------
+eq "readiness_rc: an admission webhook timeout is not readiness" "$(readiness_rc 'failed calling webhook "x": context deadline exceeded')" "1"
+NS=it-app
+helm() { [[ "$1 $2" == "get manifest" ]] && printf '%s' "${FAKE_MANIFEST:-}"; }
+kubectl() { [[ "$1 $2" == "get -f" ]] && { cat >/dev/null; return "${FAKE_GET_RC:-0}"; }; }
+FAKE_MANIFEST=$'kind: Deployment\nmetadata:\n  name: x' FAKE_GET_RC=0
+eq "readiness_rc: a wait timeout with every object applied is readiness" "$(readiness_rc 'Error: context deadline exceeded' app)" "2"
+FAKE_GET_RC=1
+eq "readiness_rc: a timeout before every object exists is not readiness" "$(readiness_rc 'Error: context deadline exceeded' app)" "1"
+FAKE_MANIFEST="" FAKE_GET_RC=0
+eq "readiness_rc: no stored manifest is not readiness" "$(readiness_rc 'Error: context deadline exceeded' app)" "1"
+unset -f helm kubectl
+
+# ----------------- Explicit values get the license -----------------
+parse_args charts/app cfg/install/app.yaml >/dev/null
+IT_LICENSE_KEY='lic-xyz' resolve_values >/dev/null
+eq "values: an explicit file gets the license substituted" "$(head -1 "${VARGS[1]}")" 'key: "lic-xyz"'
+
+# ----------------- Pull credentials -----------------
+PULL_SECRET=it-registry
+eq "sa_pull_patch: no secrets adds the list" "$(sa_pull_patch '')" '[{"op":"add","path":"/imagePullSecrets","value":[{"name":"it-registry"}]}]'
+eq "sa_pull_patch: existing secrets are kept, ours appended" "$(sa_pull_patch 'regcred')" '[{"op":"add","path":"/imagePullSecrets/-","value":{"name":"it-registry"}}]'
+eq "sa_pull_patch: already there means no patch" "$(sa_pull_patch 'regcred it-registry')" ""
+
+rendered=$'---\nkind: Secret\nmetadata:\n  name: own-secret\n---\nkind: Deployment\nmetadata:\n  name: api\nspec:\n  template:\n    spec:\n      imagePullSecrets:\n        - name: regcred\n        - name: "own-secret"\n      containers:\n        - name: c\n---\nkind: ServiceAccount\nmetadata:\n  name: sa\nimagePullSecrets:\n- name: other\n'
+eq "pull_secret_names: referenced names, minus Secrets the chart renders" "$(pull_secret_names <<< "${rendered}" | tr '\n' ' ')" "other regcred "
+
+pods=$'stuck\t\tErrImagePull \tReplicaSet\nbackoff\t\t ImagePullBackOff\tJob\nnamed\tregcred\tImagePullBackOff \tReplicaSet\nbare\t\tErrImagePull \t\nrunning\t\t \tReplicaSet\n'
+eq "pods_to_recreate: controller-owned, no pull secrets, stuck on a pull" "$(pods_to_recreate <<< "${pods}" | tr '\n' ' ')" "stuck backoff "
+
+# ----------------- Baseline tree with file:// dependencies -----------------
+eq "norm_path collapses .." "$(norm_path charts/app/../lib)" "charts/lib"
+eq "norm_path keeps a nested path" "$(norm_path deploy/charts/./x)" "deploy/charts/x"
+if norm_path charts/../../x >/dev/null; then no "norm_path accepts a path leaving the repository"; else ok "norm_path rejects a path leaving the repository"; fi
+deps=$'dependencies:\n  - name: lib\n    repository: "file://../lib"\n  - name: c\n    repository: file://../common # helpers\n  - name: redis\n    repository: https://charts.example.com\n'
+eq "file_deps lists file:// repositories, quoted or not" "$(file_deps <<< "${deps}" | tr '\n' ' ')" "../lib ../common "
+
+BR="${WORK}/base-repo"
+git init -q -b main "${BR}"
+git -C "${BR}" config user.email t@example.com; git -C "${BR}" config user.name t
+mkdir -p "${BR}/charts/app/templates" "${BR}/charts/lib/templates" "${BR}/charts/common"
+printf 'apiVersion: v2\nname: app\nversion: 1.0.0\ndependencies:\n  - name: lib\n    repository: "file://../lib"\n' > "${BR}/charts/app/Chart.yaml"
+printf 'apiVersion: v2\nname: lib\nversion: 1.0.0\ntype: library\ndependencies:\n  - name: common\n    repository: file://../common\n' > "${BR}/charts/lib/Chart.yaml"
+printf 'apiVersion: v2\nname: common\nversion: 1.0.0\ntype: library\n' > "${BR}/charts/common/Chart.yaml"
+printf 'x\n' > "${BR}/charts/lib/templates/_h.tpl"
+git -C "${BR}" add -A; git -C "${BR}" commit -qm base
+printf 'changed\n' > "${BR}/charts/lib/templates/_h.tpl"   # the working tree differs from the ref
+root=$(mktemp -d)
+INSTALL_NAME=app
+if (cd "${BR}" && extract_base_tree HEAD charts/app "${root}") \
+   && [[ -f "${root}/charts/app/Chart.yaml" && -f "${root}/charts/common/Chart.yaml" && "$(cat "${root}/charts/lib/templates/_h.tpl")" == x ]]; then
+  ok "extract_base_tree brings file:// dependencies (recursively) from the ref, in the same layout"
+else no "extract_base_tree: $(cd "${root}" && find . -type f)"; fi
+printf 'apiVersion: v2\nname: app\nversion: 1.0.1\ndependencies:\n  - name: gone\n    repository: file://../gone\n' > "${BR}/charts/app/Chart.yaml"
+git -C "${BR}" commit -qam missing-dep
+if (cd "${BR}" && extract_base_tree HEAD charts/app "$(mktemp -d)") >/dev/null 2>&1; then no "extract_base_tree accepted a missing dependency"; else ok "extract_base_tree fails on a file:// dependency missing on the ref"; fi
+
+# ----------------- Baseline plan (shared by the run and the dry run) -----------------
+mkdir -p "${BR}/cfg/install"; printf 'a: 1\n' > "${BR}/cfg/install/app.old.yaml"
+git -C "${BR}" add -A; git -C "${BR}" commit -qm modes
+plan() { (cd "${BR}" && IT_BASE_REF=HEAD IT_INSTALL_VALUES_DIR=cfg/install CHART_DIR="$1" VARIANT="$2" INSTALL_NAME="app${2:+.$2}" baseline_plan); }
+eq "baseline_plan: chart on the ref runs" "$(plan charts/app '')" "run"
+eq "baseline_plan: mode with its file on the ref runs" "$(plan charts/app old)" "run"
+eq "baseline_plan: mode without its file on the ref is skipped" "$(plan charts/app new)" "none-variant"
+eq "baseline_plan: chart not on the ref is skipped" "$(plan charts/none '')" "none-chart"
+dry=$(grep -c 'baseline_plan' "${SCRIPT}")
+if [[ ${dry} -ge 3 ]]; then ok "the dry run and the real run both use baseline_plan"; else no "baseline_plan used ${dry} times"; fi
+
 exit "${fail}"
