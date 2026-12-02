@@ -1,0 +1,3 @@
+# bad-service
+
+No contract.

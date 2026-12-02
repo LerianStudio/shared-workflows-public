@@ -340,6 +340,54 @@ jobs:
       - name: Run chart-from-branch resolution tests
         run: bash tests/helm-alpha-release/test-resolve-chart.sh
 
+  # ----------------- Helm Chart Standard Tests -----------------
+  helm-chart-standard-tests:
+    name: Helm Chart Standard Tests
+    runs-on: ${{ vars.PUBLIC_RUNNERS || vars.FALLBACK_RUNNERS }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: src/lint/helm-chart-standard
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: src/lint/helm-chart-standard/go.mod
+          cache-dependency-path: src/lint/helm-chart-standard/go.sum
+
+      # The render-gate tests run helm against the offline fixtures under testdata/.
+      # With CI set, a missing helm fails them instead of skipping.
+      - name: Setup Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      - name: Vet validator
+        run: go vet ./...
+
+      - name: Test validator
+        run: go test ./...
+
+      # The shellcheck job lints `run:` blocks inside YAML, not standalone scripts.
+      - name: Lint composite scripts
+        run: shellcheck run.sh test.sh
+
+      - name: Test composite input handling
+        run: bash test.sh
+
+      # The reusable's render-scope and chart-line steps, run as written (yq from the runner image).
+      - name: Lint reusable workflow test scripts
+        working-directory: ${{ github.workspace }}
+        run: shellcheck tests/helm-chart-standard/*.sh
+
+      - name: Test reusable render scope and chart line detection
+        working-directory: ${{ github.workspace }}
+        run: bash tests/helm-chart-standard/test-render-scope.sh
+
   # ----------------- Changed Paths Tests -----------------
   changed-paths-tests:
     name: Changed Paths Tests
@@ -834,6 +882,7 @@ jobs:
       - pr-release-note-tests
       - helm-update-chart-tests
       - helm-alpha-release-tests
+      - helm-chart-standard-tests
       - changed-paths-tests
       - trivy-install-tests
       - non-doc-changes-tests

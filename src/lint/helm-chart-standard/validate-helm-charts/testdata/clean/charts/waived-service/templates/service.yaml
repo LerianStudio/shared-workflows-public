@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "fixture.fullname" . }}
+spec:
+  type: ClusterIP
+  selector:
+    app: {{ include "fixture.fullname" . }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+    - name: health
+      port: 8099
+      targetPort: 8099

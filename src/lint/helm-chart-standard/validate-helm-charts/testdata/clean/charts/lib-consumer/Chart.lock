@@ -1,0 +1,6 @@
+dependencies:
+- name: fixture-lib
+  repository: file://../fixture-lib
+  version: 0.1.0
+digest: sha256:711a3b9c5da80eb60b72098d1381c4aa82316d2445e725ba84296962277b2a87
+generated: "2026-12-01T16:24:19.968603-03:00"
