@@ -232,13 +232,15 @@ legs() { # <baseline plan> <upgrade-from-base rc>
     PLAN="$1"; baseline_plan() { echo "$PLAN"; }
     # shellcheck disable=SC2317,SC2329 # called by leg_failed in the sourced script
     readiness_rc() { if grep -q 'context deadline exceeded' <<<"$1"; then echo 2; else echo 1; fi; }
-    do_install() { echo "install $1" >>"${LOG}"; echo 'Error: context deadline exceeded'; return 1; }
+    do_install() { echo "install $1 wait=${#WAIT[@]}" >>"${LOG}"; echo 'Error: context deadline exceeded'; return 1; }
     # The baseline release is deployed once an upgrade of it went through.
     deployed() { [[ "$1" != *-base ]] || grep -q "^upgrade $1 " "${LOG}"; }
     kubectl() { [[ "$1 $2" == "get all" ]] && echo "deployment.apps/x"; return 0; }
+    # shellcheck disable=SC2317,SC2329 # called by run in the sourced script
+    select_mode() { MODE=deep; WAIT=(--wait); HOOKS=(); }
     helm() {
       [[ "$1" == upgrade ]] || return 0
-      echo "upgrade $2 $3" >>"${LOG}"
+      echo "upgrade $2 $3 wait=${#WAIT[@]}" >>"${LOG}"
       if [[ "$2" == *-base ]]; then return "$UP_BASE_RC"; fi
     }
     UP_BASE_RC="$2"
@@ -251,6 +253,7 @@ legs none-chart 0; rc=$?
 eq "readiness: an install timeout exits 2 only after the in-place upgrade ran" "${rc} $(grep -c '^upgrade app ' "${WORK}/legs.log")" "2 1"
 legs run 0; rc=$?
 eq "readiness: a baseline install timeout still runs the upgrade from it" "${rc} $(grep -c '^upgrade .*-base ' "${WORK}/legs.log")" "2 1"
+eq "readiness: after a timeout the later legs skip helm's wait" "$(grep -c 'wait=1' "${WORK}/legs.log")" "1"
 legs run 1; rc=$?
 eq "readiness: an upgrade that breaks after an install timeout fails with 1" "${rc}" "1"
 set -e

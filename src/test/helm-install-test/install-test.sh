@@ -287,6 +287,10 @@ leg_failed() { # <message> <helm output> <release>
   if [[ "$rc" == 2 ]]; then
     echo "::warning::[$INSTALL_NAME] $1: helm's wait timed out with every object applied; the remaining legs still run"
     READINESS_TIMEOUTS="${READINESS_TIMEOUTS:+${READINESS_TIMEOUTS}; }$1"
+    # The chart is already known not to become Ready, so the legs after this one
+    # skip helm's wait: they still catch a render, admission, hook or upgrade error,
+    # and the chart costs one wait of the job's timeout instead of one per leg.
+    WAIT=()
     return 0
   fi
   fail "$1" "$rc"
