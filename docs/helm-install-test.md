@@ -19,7 +19,9 @@ The per-chart work is [`src/test/helm-install-test`](../src/test/helm-install-te
 
 ### Fork pull requests
 
-A fork gets no secrets and no token that reads private packages. The logins are skipped and the install runs **shallow**: `--no-hooks`, no waiting, manifests still validated server-side. The run proves less instead of failing on `ImagePullBackOff` for the wrong reason.
+A pull request from a fork does not run the install test: the job is skipped (`if: !github.event.pull_request.head.repo.fork`) and the check reports as skipped, which a required check accepts. The job runs the pull request's own chart tests (`tests/test_*.py`) on the 8 vCPU pool, which is self-hosted, and a public repository's fork pull requests must never reach a self-hosted runner. To test a fork's change, bring it onto a branch of the repository, or dispatch the caller with `charts` once it is there.
+
+The script's shallow mode (`--no-hooks`, no waiting, manifests still validated server-side) remains for a run without a pull secret, such as a dry run.
 
 ### Values
 

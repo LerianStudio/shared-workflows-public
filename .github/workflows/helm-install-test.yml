@@ -117,6 +117,13 @@ jobs:
     # Callers' merge gates require this exact name; through a caller it reports as
     # "<caller job> / Install + upgrade (kind)".
     name: Install + upgrade (kind)
+    # Not for a pull request from a fork: the job runs the pull request's own chart
+    # tests (tests/test_*.py), and the runner below is a self-hosted pool, which a
+    # public repository's fork pull requests must never reach. The job reports as
+    # skipped, which a required check accepts; a maintainer tests a fork's change by
+    # bringing it onto a branch of the repository or dispatching the caller with
+    # `charts`.
+    if: ${{ !github.event.pull_request.head.repo.fork }}
     # 8 vCPU, not the org-standard 4. A product chart with its bundled datastores
     # (a replicated Postgres, Valkey, Mongo and RabbitMQ) requests ~5.6 CPU, so on a
     # 4 vCPU node its Postgres never gets scheduled and everything downstream sits in
