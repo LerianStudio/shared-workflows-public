@@ -230,7 +230,7 @@ legs() { # <baseline plan> <upgrade-from-base rc>
     build_deps() { :; }; render() { :; }; cleanup() { :; }; pull_watch_start() { :; }; pull_watch_stop() { :; }
     extract_base_tree() { mkdir -p "$3/$2"; }
     PLAN="$1"; baseline_plan() { echo "$PLAN"; }
-    # shellcheck disable=SC2329 # called by leg_failed in the sourced script
+    # shellcheck disable=SC2317,SC2329 # called by leg_failed in the sourced script
     readiness_rc() { if grep -q 'context deadline exceeded' <<<"$1"; then echo 2; else echo 1; fi; }
     do_install() { echo "install $1" >>"${LOG}"; echo 'Error: context deadline exceeded'; return 1; }
     # The baseline release is deployed once an upgrade of it went through.
