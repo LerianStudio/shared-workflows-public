@@ -1,0 +1,54 @@
+name: Helm Image Refs Reporter
+description: Turns the per-chart verdicts of the helm-image-refs workflow into a matrix in the run summary and one sticky pull request comment.
+
+inputs:
+  github-token:
+    description: Token the comment is posted with (pull-requests write). Unused when can-comment is false.
+    required: false
+    default: ${{ github.token }}
+  expected:
+    description: JSON array of the charts that were in scope. It drives the table, so a chart whose job never uploaded a verdict is reported instead of omitted.
+    required: true
+  verdicts-dir:
+    description: Directory holding one <chart>.json verdict per chart.
+    required: false
+    default: verdicts
+  can-comment:
+    description: "'true' to post or update the pull request comment; anything else writes the run summary only."
+    required: false
+    default: "true"
+  dry-run:
+    description: "'true' marks the report as not enforced."
+    required: false
+    default: "false"
+
+outputs:
+  missing:
+    description: JSON array of every image reference confirmed absent, across all charts.
+    value: ${{ steps.report.outputs.missing }}
+  failed-charts:
+    description: JSON array of the charts that did not pass, including those that never reported.
+    value: ${{ steps.report.outputs.failed-charts }}
+  has-failures:
+    description: "'true' when at least one chart did not pass."
+    value: ${{ steps.report.outputs.has-failures }}
+
+runs:
+  using: composite
+  steps:
+    # The builder lives in report.js so it is tested (test.js); this step only
+    # hands it the runtime objects. Every value reaches it through env.
+    - name: Report image references
+      id: report
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        REPORTER_PATH: ${{ github.action_path }}
+        EXPECTED: ${{ inputs.expected }}
+        VERDICTS_DIR: ${{ inputs.verdicts-dir }}
+        CAN_COMMENT: ${{ inputs.can-comment }}
+        DRY_RUN: ${{ inputs.dry-run }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const { run } = require(`${process.env.REPORTER_PATH}/report.js`);
+          await run({ github, context, core });
