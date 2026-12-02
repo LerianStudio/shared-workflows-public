@@ -80,6 +80,9 @@ verified anything.
 | `images` | JSON array of the unique image references the chart renders. |
 | `missing` | JSON array of the references confirmed absent from their registry. |
 | `has-missing` | `'true'` when at least one reference is confirmed absent. |
+| `present` | JSON array of the references confirmed present in their registry. |
+| `unknown` | JSON array of the references whose registry answer was inconclusive (auth failure, rate limit, network error). |
+| `skipped` | JSON array of the references not checked because they are outside `registry-allowlist`. |
 
 ## Usage as a composite step
 
