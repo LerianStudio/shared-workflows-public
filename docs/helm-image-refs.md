@@ -120,7 +120,7 @@ jobs:
 
 Require `image-refs / Chart Image Refs` in the ruleset.
 
-A repository whose charts reference private GHCR images from other repositories, with no Docker Hub token:
+A repository whose charts reference private GHCR images from other repositories can instead have each package grant it read access (package settings, "Manage Actions access") and pass no GHCR secret, as helm-boilerplates and helm-internal do. Otherwise, with no Docker Hub token:
 
 ```yaml
 jobs:
