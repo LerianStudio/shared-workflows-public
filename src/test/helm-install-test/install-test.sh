@@ -289,9 +289,10 @@ leg_failed() { # <message> <helm output> <release>
     # Diagnose now: the next leg recreates the pods, and the describe/logs fail()
     # prints at the end would then show the last leg's pods, not this timeout's.
     if [[ "$MODE" == deep ]]; then
-      echo "::group::[$INSTALL_NAME] pods at the readiness timeout ($1)"
+      # A plain header, not ::group::: the workflow already holds the chart's log
+      # in a group, and Actions does not nest them.
+      echo "----- [$INSTALL_NAME] pods at the readiness timeout ($1) -----"
       diagnose
-      echo "::endgroup::"
     fi
     READINESS_TIMEOUTS="${READINESS_TIMEOUTS:+${READINESS_TIMEOUTS}; }$1"
     # The chart is already known not to become Ready, so the legs after this one
