@@ -275,6 +275,22 @@ HINT
   if [[ "${IT_DRY_RUN:-0}" != "1" ]]; then pull_watch_stop; cleanup; fi
   exit "${2:-1}"
 }
+# A leg that failed. A readiness timeout (exit 2) is recorded and the run goes on,
+# so the upgrade legs still run for a chart that never becomes Ready in kind: the
+# `readiness` allow-list class absorbs only exit 2, and an upgrade break must not
+# hide behind it. Helm upgrades a release whose only revision failed. Anything else
+# fails now with 1.
+READINESS_TIMEOUTS=""
+leg_failed() { # <message> <helm output> <release>
+  local rc
+  rc="$(readiness_rc "$2" "$3")"
+  if [[ "$rc" == 2 ]]; then
+    echo "::warning::[$INSTALL_NAME] $1: helm's wait timed out with every object applied; the remaining legs still run"
+    READINESS_TIMEOUTS="${READINESS_TIMEOUTS:+${READINESS_TIMEOUTS}; }$1"
+    return 0
+  fi
+  fail "$1" "$rc"
+}
 # Deletion is waited on, not fired and forgotten. do_install runs straight after
 # cleanup, and a namespace still Terminating rejects the create — an error this
 # script suppresses, so the install would then land in a dying namespace and fail
@@ -607,10 +623,13 @@ run() { # <chart-dir> [values-file] [mode]
 
   # ---- 1. Fresh install of the PR chart (server-side manifest validation) ----
   echo "===== [$INSTALL_NAME] install (PR) ====="
-  out="$(do_install "$REL" "$CHART_DIR")" \
-    || { printf '%s\n' "$out"; fail "helm install failed (invalid manifest / admission / hook / never Ready)" "$(readiness_rc "$out" "$REL")"; }
-  printf '%s\n' "$out"
-  deployed "$REL" || fail "release not in deployed state"
+  if out="$(do_install "$REL" "$CHART_DIR")"; then
+    printf '%s\n' "$out"
+    deployed "$REL" || fail "release not in deployed state"
+  else
+    printf '%s\n' "$out"
+    leg_failed "helm install failed (invalid manifest / admission / hook / never Ready)" "$out" "$REL"
+  fi
   n=0; for x in "$NS" $TARGETS; do n=$((n + $(kubectl get all -n "$x" --no-headers 2>/dev/null | wc -l))); done
   echo "  created $n objects"
   [[ "$n" -gt 0 ]] || fail "install produced no objects"
@@ -621,7 +640,7 @@ run() { # <chart-dir> [values-file] [mode]
   # root-closed schema rejects an injected podAnnotations key.
   echo "===== [$INSTALL_NAME] upgrade (PR -> PR) ====="
   if ! out="$(helm upgrade "$REL" "$CHART_DIR" ${VARGS[@]+"${VARGS[@]}"} ${HOOKS[@]+"${HOOKS[@]}"} ${WAIT[@]+"${WAIT[@]}"} -n "$NS" --timeout "$TIMEOUT" 2>&1)" || ! deployed "$REL"; then
-    printf '%s\n' "$out"; fail "in-place upgrade failed" "$(readiness_rc "$out" "$REL")"
+    printf '%s\n' "$out"; leg_failed "in-place upgrade failed" "$out" "$REL"
   fi
 
   # Free the PR release before the baseline so only ONE release is ever installed at
@@ -687,20 +706,24 @@ run() { # <chart-dir> [values-file] [mode]
     # non-zero, and a release that installed but never reached `deployed`.
     if ! base_out="$(do_install "${REL}-base" "$BASE_DIR" base 2>&1)"; then
       printf '%s\n' "$base_out" | tail -20 | sed 's/^/    /'
-      fail "baseline install from ${IT_BASE_REF} failed, so the upgrade path went untested" "$(readiness_rc "$base_out" "${REL}-base")"
-    fi
-    if ! deployed "${REL}-base"; then
+      leg_failed "baseline install from ${IT_BASE_REF} failed" "$base_out" "${REL}-base"
+    elif ! deployed "${REL}-base"; then
       helm status "${REL}-base" -n "$NS" 2>&1 | tail -20 | sed 's/^/    /'
       fail "baseline install from ${IT_BASE_REF} reported success but the release never reached deployed, so the upgrade path went untested"
     fi
     if ! out="$(helm upgrade "${REL}-base" "$CHART_DIR" ${VARGS[@]+"${VARGS[@]}"} ${HOOKS[@]+"${HOOKS[@]}"} ${WAIT[@]+"${WAIT[@]}"} -n "$NS" --timeout "$TIMEOUT" 2>&1)" || ! deployed "${REL}-base"; then
-      printf '%s\n' "$out"; fail "upgrade from ${IT_BASE_REF} failed (immutable-field break?)" "$(readiness_rc "$out" "${REL}-base")"
+      printf '%s\n' "$out"; leg_failed "upgrade from ${IT_BASE_REF} failed (immutable-field break?)" "$out" "${REL}-base"
+    else
+      echo "  ${IT_BASE_REF} -> PR upgrade OK"
     fi
-    echo "  ${IT_BASE_REF} -> PR upgrade OK"
   else
     echo "  (new chart — not on ${IT_BASE_REF}; skipping baseline upgrade)"
   fi
 
+  # Every leg ran; only now does a readiness timeout end the run with 2.
+  if [[ -n "$READINESS_TIMEOUTS" ]]; then
+    fail "never Ready, every upgrade leg still ran: ${READINESS_TIMEOUTS}" 2
+  fi
   echo "===== [$INSTALL_NAME] OK ====="
   pull_watch_stop
   cleanup

@@ -43,7 +43,7 @@ app.multi-tenant any  # one mode only; `app` alone covers the default install, n
 | Class | Absorbs |
 |-------|---------|
 | `any` (or none) | every failure |
-| `readiness` | only exit 2: helm's wait timed out and every object of the release's stored manifest exists in the cluster, so a workload never became Ready. A render, admission (a webhook timeout included), hook or upgrade error still fails |
+| `readiness` | only exit 2: helm's wait timed out and every object of the release's stored manifest exists in the cluster, so a workload never became Ready. The script returns it only after every upgrade leg ran: a readiness timeout is recorded and the in-place and baseline upgrades still run, so a render, admission (a webhook timeout included), hook or upgrade error still fails with 1. Each leg can wait its full timeout |
 
 A failure that is absorbed is a warning and is listed in the `allowed_failures` output. An allow-listed chart that installs and becomes Ready in deep mode gets a notice to remove its line: the list is a queue of work, not a permanent exemption.
 

@@ -220,4 +220,39 @@ eq "baseline_plan: chart not on the ref is skipped" "$(plan charts/none '')" "no
 dry=$(grep -c 'baseline_plan' "${SCRIPT}")
 if [[ ${dry} -ge 3 ]]; then ok "the dry run and the real run both use baseline_plan"; else no "baseline_plan used ${dry} times"; fi
 
+# ----------------- A readiness timeout still runs the upgrade legs -----------------
+# Every helm/kubectl touch is stubbed: the install (and the baseline install) times
+# out waiting for Ready, and the legs after it must still run. An upgrade that then
+# breaks fails with 1, not the 2 the `readiness` class absorbs.
+legs() { # <baseline plan> <upgrade-from-base rc>
+  (
+    LOG="${WORK}/legs.log"; : >"${LOG}"
+    build_deps() { :; }; render() { :; }; cleanup() { :; }; pull_watch_start() { :; }; pull_watch_stop() { :; }
+    extract_base_tree() { mkdir -p "$3/$2"; }
+    PLAN="$1"; baseline_plan() { echo "$PLAN"; }
+    # shellcheck disable=SC2329 # called by leg_failed in the sourced script
+    readiness_rc() { if grep -q 'context deadline exceeded' <<<"$1"; then echo 2; else echo 1; fi; }
+    do_install() { echo "install $1" >>"${LOG}"; echo 'Error: context deadline exceeded'; return 1; }
+    # The baseline release is deployed once an upgrade of it went through.
+    deployed() { [[ "$1" != *-base ]] || grep -q "^upgrade $1 " "${LOG}"; }
+    kubectl() { [[ "$1 $2" == "get all" ]] && echo "deployment.apps/x"; return 0; }
+    helm() {
+      [[ "$1" == upgrade ]] || return 0
+      echo "upgrade $2 $3" >>"${LOG}"
+      if [[ "$2" == *-base ]]; then return "$UP_BASE_RC"; fi
+    }
+    UP_BASE_RC="$2"
+    IT_BASE_REF=HEAD IT_INSTALL_VALUES_DIR=cfg/install IT_BASE_VALUES_DIRS="" IT_NO_HOOKS=1 \
+      run charts/app >/dev/null 2>&1
+  ) </dev/null
+}
+set +e
+legs none-chart 0; rc=$?
+eq "readiness: an install timeout exits 2 only after the in-place upgrade ran" "${rc} $(grep -c '^upgrade app ' "${WORK}/legs.log")" "2 1"
+legs run 0; rc=$?
+eq "readiness: a baseline install timeout still runs the upgrade from it" "${rc} $(grep -c '^upgrade .*-base ' "${WORK}/legs.log")" "2 1"
+legs run 1; rc=$?
+eq "readiness: an upgrade that breaks after an install timeout fails with 1" "${rc}" "1"
+set -e
+
 exit "${fail}"
