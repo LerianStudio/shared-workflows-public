@@ -143,6 +143,7 @@ DRY=true PULL="" loop "db"
 if [[ ${RC} -eq 0 ]] && grep -q '^db .*dry=1 ' "${WORK}/calls" && log_has "allow-listed: readiness"; then ok "dry_run reaches the script and reports the allow-list class"; else no "dry run (rc=${RC}): $(cat "${WORK}/log")"; fi
 
 # A fork pull request never reaches the self-hosted runner: the job itself is skipped.
+# shellcheck disable=SC2016 # the literal Actions expression, not a shell one
 if [[ "$(yq '.jobs.install-test.if' "${WORKFLOW}")" == '${{ !github.event.pull_request.head.repo.fork }}' ]]; then ok "the job is skipped on a fork pull request"; else no "the job has no fork guard: $(yq '.jobs.install-test.if' "${WORKFLOW}")"; fi
 
 exit "${fail}"
