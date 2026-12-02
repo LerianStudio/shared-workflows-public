@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.18.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.18.0)
+
+✨ Features:
+- Added a `helm-chart-standard.yml` reusable workflow and a `src/lint/helm-chart-standard` composite that validate Helm charts against the Lerian chart standard. Callers own and define their own exceptions. (#77, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.17.1...v1.18.0)
+
+---
+
 ## [1.17.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.17.1)
 
 🛠️ Fixes:
