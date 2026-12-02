@@ -1,0 +1,415 @@
+name: "Helm Install Test"
+
+# Reusable workflow that installs each changed chart into a throwaway kind cluster and
+# exercises the upgrade path. The value over the render gate (which only runs
+# `helm template`) is that the real API server VALIDATES every manifest server-side:
+# it rejects invalid field values, bad API versions, and immutable-field changes on
+# upgrade that `helm template` renders happily.
+#
+# The cluster is given the runner's registry credentials, so hook Jobs
+# (migrations/bootstrap) run and `--wait` holds until every pod reports Ready. That is
+# what makes this a real install rather than a dry one: an image tag nobody published
+# fails on ImagePullBackOff, and a probe pointed at an endpoint that answers 200 while
+# its dependencies are down fails to go Ready. Both are invisible to `helm template`.
+#
+# A pull request from a fork gets no secrets. Rather than fail for the wrong reason,
+# the install drops to --no-hooks with no waiting and still validates every manifest
+# server-side.
+#
+# The per-chart work is src/test/helm-install-test/install-test.sh; this workflow
+# resolves the scope, logs in, runs the charts' own tests, creates the cluster and
+# applies the allow-list per chart and mode. See docs/helm-install-test.md.
+#
+# workflow_call only; the triggers are the caller's. Give the caller NO `paths:` filter
+# when this is a required check: it resolves the scope itself and skips the cluster
+# when no chart changed.
+
+on:
+  workflow_call:
+    inputs:
+      charts:
+        description: Space-separated chart directory names to test instead of the pull request's scope (a workflow_dispatch rerun)
+        required: false
+        type: string
+        default: ""
+      charts_path:
+        description: Directory holding the charts, relative to the repository root
+        required: false
+        type: string
+        default: "charts"
+      values_dirs:
+        description: Newline-separated per-chart values directories. A change to <dir>/<chart>.yaml (or a mode file) puts the chart in scope; every one except install_values_dir is layered, in order, under the install values
+        required: false
+        type: string
+        default: |
+          .github/configs/helm-render-values
+          .github/configs/helm-install-values
+      install_values_dir:
+        description: Directory of per-chart install values (<chart>.yaml, and <chart>.<mode>.yaml for each extra mode), layered last
+        required: false
+        type: string
+        default: ".github/configs/helm-install-values"
+      allow_failure_file:
+        description: Allow-list of known install failures (<chart>[.<mode>] [any|readiness] # reason). A missing file means no entries
+        required: false
+        type: string
+        default: ".github/configs/helm-install-test-allow-failure.txt"
+      base_ref:
+        description: Branch the upgrade baseline is read from. Empty uses the repository's default branch
+        required: false
+        type: string
+        default: ""
+      kind_version:
+        description: kind release installed before helm/kind-action (linux-amd64)
+        required: false
+        type: string
+        default: "v0.26.0"
+      kind_sha256:
+        description: SHA-256 of kind-linux-amd64 for kind_version; change both together
+        required: false
+        type: string
+        default: "d445b44c28297bc23fd67e51cc24bb294ae7b977712be2d4d312883d0835829b"
+      timeout_minutes:
+        description: Job timeout. A full sweep installs every chart in scope sequentially, waiting for Ready
+        required: false
+        type: number
+        default: 60
+      dry_run:
+        description: Resolve the scope, the modes, the values and the allow-list, build dependencies and list what each render would apply. No logins, no chart tests, no cluster
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      DOCKERHUB_USERNAME:
+        description: Docker Hub user whose login the cluster pulls with. Optional; without it and DOCKERHUB_TOKEN, Docker Hub is pulled anonymously
+        required: false
+      DOCKERHUB_TOKEN:
+        description: Docker Hub token (read) for DOCKERHUB_USERNAME
+        required: false
+      GHCR_USERNAME:
+        description: GHCR user for GHCR_TOKEN; defaults to the workflow actor
+        required: false
+      GHCR_TOKEN:
+        description: GHCR token with read:packages; without it github.token is used, which reads only the packages this repository was granted
+        required: false
+      CHART_LICENSE_KEYS:
+        description: 'JSON object of chart directory name to CI license, e.g. {"plugin-fees":"..."}; written over the chart''s "IT_LICENSE_KEY" placeholder'
+        required: false
+      CARADHRAS_LICENSE_KEY:
+        description: CI license written over the "IT_LICENSE_KEY_CARADHRAS" placeholder, for a chart that bundles Caradhras
+        required: false
+    outputs:
+      has_charts:
+        description: Whether any installable chart was in scope (true/false)
+        value: ${{ jobs.install-test.outputs.has_charts }}
+      charts:
+        description: Charts in scope, space-separated
+        value: ${{ jobs.install-test.outputs.charts }}
+      allowed_failures:
+        description: Chart and mode keys that failed but are allow-listed, space-separated
+        value: ${{ jobs.install-test.outputs.allowed_failures }}
+
+permissions:
+  contents: read
+
+jobs:
+  install-test:
+    # Callers' merge gates require this exact name; through a caller it reports as
+    # "<caller job> / Install + upgrade (kind)".
+    name: Install + upgrade (kind)
+    # Not for a pull request from a fork: the job runs the pull request's own chart
+    # tests (tests/test_*.py), and the runner below is a self-hosted pool, which a
+    # public repository's fork pull requests must never reach. The job reports as
+    # skipped, which a required check accepts; a maintainer tests a fork's change by
+    # bringing it onto a branch of the repository or dispatching the caller with
+    # `charts`.
+    if: ${{ !github.event.pull_request.head.repo.fork }}
+    # 8 vCPU, not the org-standard 4. A product chart with its bundled datastores
+    # (a replicated Postgres, Valkey, Mongo and RabbitMQ) requests ~5.6 CPU, so on a
+    # 4 vCPU node its Postgres never gets scheduled and everything downstream sits in
+    # Init or CrashLoopBackOff: a resource ceiling reported as a chart defect. The
+    # node is raised rather than requests trimmed in a fixture, because this gate
+    # installs the chart as written.
+    #
+    # INSTALL_TEST_RUNNERS wins, then LARGE_RUNNERS (the org's 8 vCPU pool), then
+    # FALLBACK_RUNNERS, so the pool moves without editing this file.
+    runs-on: ${{ vars.INSTALL_TEST_RUNNERS || vars.LARGE_RUNNERS || vars.FALLBACK_RUNNERS }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    permissions:
+      contents: read
+      packages: read # pulling private GHCR images into the kind cluster
+      pull-requests: read # listing the pull request's changed files
+    env:
+      # Step `if:` cannot read secrets; this can.
+      HAS_DOCKERHUB: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+      IS_FORK: ${{ github.event.pull_request.head.repo.fork == true }}
+    outputs:
+      has_charts: ${{ steps.scope.outputs.has-charts }}
+      charts: ${{ steps.scope.outputs.charts-list }}
+      allowed_failures: ${{ steps.install.outputs.allowed_failures }}
+    steps:
+      # ----------------- Setup -----------------
+      # persist-credentials: false because the chart tests below run code the pull
+      # request can rewrite (tests/test_*.py), and by default checkout leaves its token
+      # in .git/config where that code can read it. fetch-depth 0 fetches every branch
+      # during checkout, with the token, so the baseline is present without a later
+      # authenticated fetch (which an internal repository would need).
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve configuration
+        id: cfg
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF_INPUT: ${{ inputs.base_ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          VALUES_DIRS: ${{ inputs.values_dirs }}
+          INSTALL_VALUES_DIR: ${{ inputs.install_values_dir }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          # Under pull_request_target the checkout is the base branch: the gate would
+          # install the base's charts and pass without reading the proposal.
+          if [[ "$EVENT_NAME" == "pull_request_target" ]]; then
+            echo "::error::helm-install-test installs the pull request's charts and cannot run on pull_request_target; trigger it on pull_request"
+            exit 1
+          fi
+
+          base="${BASE_REF_INPUT:-$DEFAULT_BRANCH}"
+          if [[ -z "$base" ]] || ! git check-ref-format --branch "$base" >/dev/null 2>&1; then
+            echo "::error::base_ref '${base}' is not a branch name"
+            exit 1
+          fi
+          if ! git rev-parse --verify --quiet "refs/remotes/origin/${base}^{commit}" >/dev/null; then
+            echo "::error::origin/${base} was not fetched; the upgrade baseline needs it (checkout with fetch-depth: 0 fetches every branch)"
+            exit 1
+          fi
+
+          # Every values dir except the install dir is layered under it, in order.
+          install="${INSTALL_VALUES_DIR#./}"; install="${install%/}"
+          layered=""
+          while IFS= read -r d; do
+            d="${d#./}"; d="${d%/}"
+            [[ -z "$d" || "$d" == "$install" ]] && continue
+            layered+="${d}"$'\n'
+          done <<< "$VALUES_DIRS"
+
+          {
+            echo "base_ref=origin/${base}"
+            echo "install_values_dir=${install}"
+            echo "base_values_dirs<<__DIRS__"
+            printf '%s' "$layered"
+            echo "__DIRS__"
+          } >> "$GITHUB_OUTPUT"
+          if [[ "$DRY_RUN" == "true" ]]; then
+            echo "::notice::Upgrade baseline: origin/${base}"
+            echo "::notice::Install values: ${install}; layered under it: $(printf '%s' "$layered" | tr '\n' ' ')"
+          fi
+
+      # The scope comes from the pull request's own file list (the API, not a local
+      # diff against base.sha). A changed library is replaced by its file:// consumers.
+      # An explicit `charts` wins: that is how a chart is rerun without a commit.
+      # There is deliberately no "infra changed, so test everything" path: charts are
+      # installed one at a time, and a full sweep on a script edit costs an hour.
+      - name: Determine chart scope
+        id: scope
+        uses: LerianStudio/shared-workflows-public/src/config/changed-charts@v1
+        with:
+          github-token: ${{ github.token }}
+          charts-path: ${{ inputs.charts_path }}
+          values-dirs: ${{ inputs.values_dirs }}
+          charts: ${{ inputs.charts }}
+
+      - name: Set up Helm
+        if: steps.scope.outputs.has-charts == 'true' || steps.scope.outputs.fixtures != ''
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
+      # ----------------- Registry logins -----------------
+      # Both logins write to the runner's docker config, which install-test.sh turns
+      # into one image pull Secret per namespace. A fork pull request gets neither the
+      # secrets nor a token that can read private packages, so the logins are skipped
+      # and the install runs shallow: a run that proves less, instead of one that
+      # fails on ImagePullBackOff and says nothing.
+      - name: Log in to Docker Hub
+        if: steps.scope.outputs.has-charts == 'true' && env.IS_FORK != 'true' && env.HAS_DOCKERHUB == 'true' && !inputs.dry_run
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Log in to GitHub Container Registry
+        if: steps.scope.outputs.has-charts == 'true' && env.IS_FORK != 'true' && !inputs.dry_run
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ secrets.GHCR_USERNAME || github.actor }}
+          password: ${{ secrets.GHCR_TOKEN || github.token }}
+
+      # ----------------- Chart tests -----------------
+      # By convention: <dir>/tests/test_*.py run as scripts, <dir>/tests/*_test.yaml via
+      # helm-unittest, for each changed chart and for the fixture charts of a changed
+      # library. This is pull-request code, hence persist-credentials: false above.
+      - name: Run chart tests
+        if: (steps.scope.outputs.has-charts == 'true' || steps.scope.outputs.fixtures != '') && !inputs.dry_run
+        shell: bash
+        env:
+          CHARTS: ${{ steps.scope.outputs.charts-list }}
+          FIXTURES: ${{ steps.scope.outputs.fixtures }}
+          CHARTS_PATH: ${{ inputs.charts_path }}
+          # helm-unittest v1.1.2, pinned by commit like the actions above.
+          HELM_UNITTEST_REF: 33c48cac798e465deda9a66c8e6c07c0973cf53d
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          CHARTS_PATH="${CHARTS_PATH%/}"
+          for d in $(for c in $CHARTS; do echo "${CHARTS_PATH}/$c"; done) $FIXTURES; do
+            py=("$d"/tests/test_*.py); suites=("$d"/tests/*_test.yaml)
+            (( ${#py[@]} + ${#suites[@]} )) || continue
+            helm dependency update "$d"
+            for t in "${py[@]}"; do python3 "$t"; done
+            (( ${#suites[@]} )) || continue
+            helm plugin list | grep -q '^unittest' \
+              || helm plugin install https://github.com/helm-unittest/helm-unittest.git --version "$HELM_UNITTEST_REF" --verify=false
+            helm unittest "$d"
+          done
+
+      # ----------------- Cluster -----------------
+      # helm/kind-action downloads kind with `curl -sSL` and no -f (kind.sh), so an
+      # error page from GitHub's release download only shows up as "no properly
+      # formatted checksum lines found". It skips the download when kind is already in
+      # its tool-cache path, so put it there first: fail on HTTP errors, retry, and
+      # check a pinned checksum. The action is given the same version, so it looks in
+      # the same path.
+      - name: Install kind
+        if: steps.scope.outputs.has-charts == 'true' && !inputs.dry_run
+        shell: bash
+        env:
+          KIND_VERSION: ${{ inputs.kind_version }}
+          KIND_SHA256: ${{ inputs.kind_sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$KIND_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ ! "$KIND_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::kind_version must be vX.Y.Z and kind_sha256 64 lowercase hex characters"
+            exit 1
+          fi
+          if [[ "$RUNNER_OS" != "Linux" || "$RUNNER_ARCH" != "X64" ]]; then
+            echo "::error::kind_sha256 pins kind-linux-amd64; this runner is ${RUNNER_OS}/${RUNNER_ARCH}"
+            exit 1
+          fi
+          url="https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-amd64"
+          dir="${RUNNER_TOOL_CACHE}/kind/${KIND_VERSION}/amd64/kind/bin"
+          mkdir -p "$dir"
+          if ! curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$dir/kind" "$url"; then
+            echo "::error::kind download failed; response headers follow"
+            curl -sSIL "$url" | grep -iE '^(HTTP|location|retry-after|x-ratelimit|server)' || true
+            exit 1
+          fi
+          echo "${KIND_SHA256}  $dir/kind" | sha256sum -c
+          chmod +x "$dir/kind"
+
+      - name: Create kind cluster
+        if: steps.scope.outputs.has-charts == 'true' && !inputs.dry_run
+        uses: helm/kind-action@a1b0e391336a6ee6713a0583f8c6240d70863de3 # v1.12.0
+        with:
+          version: ${{ inputs.kind_version }}
+          cluster_name: chart-install-test
+
+      # ----------------- Install + upgrade -----------------
+      - name: Locate install test script
+        id: script
+        if: steps.scope.outputs.has-charts == 'true'
+        uses: LerianStudio/shared-workflows-public/src/test/helm-install-test@v1
+
+      - name: Install + upgrade each chart
+        id: install
+        if: steps.scope.outputs.has-charts == 'true'
+        shell: bash
+        env:
+          CHARTS: ${{ steps.scope.outputs.charts-list }}
+          CHARTS_PATH: ${{ inputs.charts_path }}
+          IT_SCRIPT: ${{ steps.script.outputs.script }}
+          IT_PULL_SECRET: ${{ github.event.pull_request.head.repo.fork != true && !inputs.dry_run && 'it-registry' || '' }}
+          IT_INSTALL_VALUES_DIR: ${{ steps.cfg.outputs.install_values_dir }}
+          IT_BASE_VALUES_DIRS: ${{ steps.cfg.outputs.base_values_dirs }}
+          IT_BASE_REF: ${{ steps.cfg.outputs.base_ref }}
+          IT_ALLOW_FAILURE_FILE: ${{ inputs.allow_failure_file }}
+          CHART_LICENSE_KEYS: ${{ secrets.CHART_LICENSE_KEYS }}
+          CARADHRAS_LICENSE_KEY: ${{ secrets.CARADHRAS_LICENSE_KEY }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -uo pipefail
+          echo "allowed_failures=" >> "$GITHUB_OUTPUT"
+          if [[ -z "${CHARTS// }" ]]; then
+            echo "No installable charts in scope — nothing to test."; exit 0
+          fi
+          export IT_INSTALL_VALUES_DIR IT_BASE_VALUES_DIRS IT_BASE_REF IT_ALLOW_FAILURE_FILE IT_PULL_SECRET
+          if [[ "$DRY_RUN" == "true" ]]; then export IT_DRY_RUN=1; fi
+          CHARTS_PATH="${CHARTS_PATH%/}"
+
+          # Licenses: one JSON object, chart directory name -> license. Each value is
+          # masked before anything else prints: the runner masks the secret as a whole
+          # string, not the values inside it.
+          licenses='{}'
+          if [[ -n "${CHART_LICENSE_KEYS:-}" ]]; then
+            if ! jq -e 'type == "object" and all(.[]; type == "string")' <<< "$CHART_LICENSE_KEYS" >/dev/null 2>&1; then
+              echo "::error::CHART_LICENSE_KEYS must be a JSON object of chart directory name to license string"
+              exit 1
+            fi
+            licenses="$CHART_LICENSE_KEYS"
+            while IFS= read -r v; do
+              [[ -n "$v" ]] && echo "::add-mask::$v"
+            done < <(jq -r '.[]' <<< "$licenses")
+          fi
+          [[ -n "${CARADHRAS_LICENSE_KEY:-}" ]] && echo "::add-mask::$CARADHRAS_LICENSE_KEY"
+
+          # Charts with a KNOWN pre-existing install/upgrade defect (documented in the
+          # allow-failure file) are reported but don't fail the gate. A PR that fixes
+          # such a chart removes its line. New and changed clean charts must still pass.
+          echo "Charts in scope: $CHARTS"
+          fails=""; allowed_fails=""
+          for c in $CHARTS; do
+            lic="$(jq -r --arg c "$c" '.[$c] // empty' <<< "$licenses")"
+            has_lic="$(jq -r --arg c "$c" 'has($c)' <<< "$licenses")"
+            # The default install, then one more per <install values dir>/<chart>.<mode>.yaml.
+            variants=("")
+            while IFS= read -r m; do
+              [[ -n "$m" ]] && variants+=("$m")
+            done < <(bash "$IT_SCRIPT" --variants "$c")
+            for v in "${variants[@]}"; do
+              key="$c${v:+.$v}"  # what the allow-list names: the chart, or chart.mode
+              cls="$(bash "$IT_SCRIPT" --allow-class "$key")"
+              echo "::group::install-test $key"
+              if [[ "$has_lic" == "true" ]]; then
+                echo "  license: CHART_LICENSE_KEYS[$c] $([[ -n "$lic" ]] && echo set || echo empty)"
+              fi
+              [[ "$DRY_RUN" == "true" && -n "$cls" ]] && echo "  allow-listed: $cls"
+              if IT_LICENSE_KEY="$lic" IT_LICENSE_KEY_CARADHRAS="${CARADHRAS_LICENSE_KEY:-}" \
+                   bash "$IT_SCRIPT" "${CHARTS_PATH}/$c" "" "$v"; then
+                echo "::endgroup::"
+                # A chart that reached Ready no longer needs its exemption.
+                if [[ -n "$IT_PULL_SECRET" && -n "$cls" ]]; then
+                  echo "::notice::[$key] installed and became Ready but is still allow-listed: remove its line from ${IT_ALLOW_FAILURE_FILE}"
+                fi
+              else
+                rc=$?
+                echo "::endgroup::"
+                if [[ "$cls" == any || ( "$cls" == readiness && "$rc" -eq 2 ) ]]; then
+                  echo "::warning::[$key] install test failed (exit $rc) but is allow-listed as '$cls'"
+                  allowed_fails="${allowed_fails:+$allowed_fails }$key"
+                else
+                  fails="${fails:+$fails }$key"
+                fi
+              fi
+            done
+          done
+          echo "allowed_failures=${allowed_fails}" >> "$GITHUB_OUTPUT"
+          [[ -n "$allowed_fails" ]] && echo "Allow-listed failures (not blocking): $allowed_fails"
+          if [[ -n "$fails" ]]; then
+            echo "::error::Install/upgrade test failed for: $fails"
+            exit 1
+          fi
+          echo "All charts in scope installed and upgraded cleanly (allow-listed excepted)."
