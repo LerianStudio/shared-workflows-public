@@ -243,6 +243,8 @@ legs() { # <baseline plan> <release that never becomes Ready> <upgrade-from-base
     kubectl() { [[ "$1 $2" == "get all" ]] && echo "deployment.apps/x"; return 0; }
     # shellcheck disable=SC2317,SC2329 # called by run in the sourced script
     select_mode() { MODE=deep; WAIT=(--wait); HOOKS=(); }
+    # shellcheck disable=SC2317,SC2329 # called by leg_failed in the sourced script
+    diagnose() { echo "diagnose" >>"${LOG}"; }
     helm() {
       [[ "$1" == upgrade ]] || return 0
       echo "upgrade $2 wait=${#WAIT[@]}" >>"${LOG}"
@@ -261,6 +263,7 @@ eq "readiness: an install timeout exits 2 only after the in-place upgrade ran" "
 legs run app 0; rc=$?
 eq "readiness: after an install timeout the baseline installs without the wait and is upgraded" "${rc} $(legs_log)" \
   "2 install app wait=1,upgrade app wait=0,install app-base wait=0,upgrade app-base wait=0"
+eq "readiness: a timeout is diagnosed when it happens, before the next leg" "$(grep -E '^(install|upgrade|diagnose)' "${WORK}/legs.log" | head -2 | paste -sd, -)" "install app wait=1,diagnose"
 legs run app-base 0; rc=$?
 eq "readiness: a baseline install timeout still runs the upgrade from it" "${rc} $(legs_log)" \
   "2 install app wait=1,upgrade app wait=1,install app-base wait=1,upgrade app-base wait=0"

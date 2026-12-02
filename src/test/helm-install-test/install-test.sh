@@ -286,6 +286,13 @@ leg_failed() { # <message> <helm output> <release>
   rc="$(readiness_rc "$2" "$3")"
   if [[ "$rc" == 2 ]]; then
     echo "::warning::[$INSTALL_NAME] $1: helm's wait timed out with every object applied; the remaining legs still run"
+    # Diagnose now: the next leg recreates the pods, and the describe/logs fail()
+    # prints at the end would then show the last leg's pods, not this timeout's.
+    if [[ "$MODE" == deep ]]; then
+      echo "::group::[$INSTALL_NAME] pods at the readiness timeout ($1)"
+      diagnose
+      echo "::endgroup::"
+    fi
     READINESS_TIMEOUTS="${READINESS_TIMEOUTS:+${READINESS_TIMEOUTS}; }$1"
     # The chart is already known not to become Ready, so the legs after this one
     # skip helm's wait: they still catch a render, admission, hook or upgrade error,
