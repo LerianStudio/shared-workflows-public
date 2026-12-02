@@ -127,7 +127,7 @@ The check now reports as `install-test / Install + upgrade (kind)`: a called wor
 
 ### LerianStudio/helm-boilerplates (internal)
 
-The repository has no Docker Hub pull token and no license secrets, so Docker Hub is pulled anonymously. Its charts' images are private GHCR packages the job token may not be granted, so GHCR logs in with the org secret `HELM_INTERNAL_READ_PACKAGES` (a `read:packages` token).
+The repository has no Docker Hub pull token and no license secrets, so Docker Hub is pulled anonymously. Its charts' images are private GHCR packages, read with the job token: each package grants the repository read access under its settings' "Manage Actions access". A package that has not answers `denied`, and its pods sit in ImagePullBackOff. (The org secret `HELM_INTERNAL_READ_PACKAGES` is refused by GHCR's login; do not pass it.)
 
 ```yaml
 name: Helm Install Test
@@ -157,13 +157,11 @@ jobs:
     uses: LerianStudio/shared-workflows-public/.github/workflows/helm-install-test.yml@tier-1
     with:
       charts: ${{ inputs.charts }}
-    secrets:
-      GHCR_TOKEN: ${{ secrets.HELM_INTERNAL_READ_PACKAGES }}
 ```
 
 ### LerianStudio/helm-internal (internal)
 
-Same secrets as helm-boilerplates: GHCR through `HELM_INTERNAL_READ_PACKAGES`, Docker Hub anonymous. Its charts are many small internal services; start with an allow-list for the ones that need backing services kind does not run.
+Same setup as helm-boilerplates: GHCR through the job token, with every private package granting the repository read access, and Docker Hub anonymous. Its charts are many small internal services; start with an allow-list for the ones that need backing services kind does not run.
 
 ```yaml
 name: Helm Install Test
@@ -193,8 +191,6 @@ jobs:
     uses: LerianStudio/shared-workflows-public/.github/workflows/helm-install-test.yml@tier-1
     with:
       charts: ${{ inputs.charts }}
-    secrets:
-      GHCR_TOKEN: ${{ secrets.HELM_INTERNAL_READ_PACKAGES }}
 ```
 
 ### Dry run
@@ -236,7 +232,7 @@ All optional. The workflow declares them, so map them by name; do not use `secre
 | `DOCKERHUB_USERNAME` | Docker Hub user the cluster pulls with. Without it and `DOCKERHUB_TOKEN`, Docker Hub is pulled anonymously |
 | `DOCKERHUB_TOKEN` | Docker Hub read token for that user |
 | `GHCR_USERNAME` | GHCR user for `GHCR_TOKEN`. Defaults to the workflow actor |
-| `GHCR_TOKEN` | GHCR token with `read:packages`. Without it the job token is used, which reads only the packages this repository was granted. The internal chart repositories pass `HELM_INTERNAL_READ_PACKAGES` |
+| `GHCR_TOKEN` | GHCR token with `read:packages`. Without it the job token is used, which reads only the packages this repository was granted. The internal chart repositories pass none: their packages grant them read access instead |
 | `CHART_LICENSE_KEYS` | JSON object, chart directory name to CI license, written over `"IT_LICENSE_KEY"` |
 | `CARADHRAS_LICENSE_KEY` | CI license written over `"IT_LICENSE_KEY_CARADHRAS"`, for charts that bundle Caradhras |
 
