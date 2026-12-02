@@ -237,7 +237,7 @@ jobs:
       - name: Verify referenced images exist
         id: refs
         continue-on-error: true
-        uses: LerianStudio/shared-workflows-public/src/validate/helm-image-refs@feature/helm-image-refs-workflow
+        uses: LerianStudio/shared-workflows-public/src/validate/helm-image-refs@v1
         with:
           chart-path: ${{ inputs.charts_path }}/${{ matrix.chart }}
           values-file: ${{ inputs.render_values_dir }}/${{ matrix.chart }}.yaml
@@ -355,7 +355,7 @@ jobs:
       # neither gets the App secrets. The summary is written either way.
       - name: Comment the matrix on the pull request
         id: report
-        uses: LerianStudio/shared-workflows-public/src/notify/helm-image-refs-reporter@feature/helm-image-refs-workflow
+        uses: LerianStudio/shared-workflows-public/src/notify/helm-image-refs-reporter@v1
         with:
           github-token: ${{ steps.app-token.outputs.token || github.token }}
           expected: ${{ needs.scope.outputs.charts }}

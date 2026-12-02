@@ -38,7 +38,7 @@ function loadVerdicts(dir) {
       continue; // an unreadable verdict reports as "did not report" below
     }
     if (!v || typeof v.chart !== 'string') continue;
-    if (f !== `${v.chart}.json` || found.has(v.chart)) {
+    if (f !== `${v.chart}.json`) {
       conflicts.add(v.chart);
       continue;
     }
