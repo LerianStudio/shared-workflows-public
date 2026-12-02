@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.19.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.19.0)
+
+✨ Features:
+- `helm-chart-standard.yml` now accepts `static_mode: baseline`, which gates static rules against a committed baseline so repositories with existing violations can adopt the standard. (#79, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.18.0...v1.19.0)
+
+---
+
 ## [1.18.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.18.0)
 
 ✨ Features:

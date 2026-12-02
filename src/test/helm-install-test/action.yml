@@ -1,0 +1,78 @@
+name: Helm Install Test
+description: Installs a Helm chart into the current kube context, waits for Ready, upgrades it in place and from a baseline ref, and exposes the script for callers that loop over charts.
+
+inputs:
+  chart-dir:
+    description: Chart directory relative to the repository root (e.g. charts/app). Empty runs nothing and only outputs the script path, for a caller that loops over charts in its own step.
+    required: false
+    default: ""
+  mode:
+    description: Mode variant to install, read from <install-values-dir>/<chart>.<mode>.yaml in place of <chart>.yaml. Empty is the default install.
+    required: false
+    default: ""
+  install-values-dir:
+    description: Directory of per-chart install values (<chart>.yaml, <chart>.<mode>.yaml), layered last.
+    required: false
+    default: ".github/configs/helm-install-values"
+  base-values-dirs:
+    description: Newline-separated directories whose <chart>.yaml is layered first, in order, under the install values.
+    required: false
+    default: ".github/configs/helm-render-values"
+  base-ref:
+    description: Git ref of the upgrade baseline (must be present locally, e.g. origin/main). A chart or mode absent there skips the baseline upgrade.
+    required: false
+    default: "origin/main"
+  allow-failure-file:
+    description: Allow-list file the failure hint points at. The verdict itself is the caller's.
+    required: false
+    default: ".github/configs/helm-install-test-allow-failure.txt"
+  pull-secret:
+    description: Name of the image pull Secret built from the runner's docker config in every namespace. Empty runs shallow (--no-hooks, no wait).
+    required: false
+    default: ""
+  license-key:
+    description: Written over the quoted "IT_LICENSE_KEY" placeholder in the values files. Pass a secret.
+    required: false
+    default: ""
+  license-key-caradhras:
+    description: Written over the quoted "IT_LICENSE_KEY_CARADHRAS" placeholder in the values files. Pass a secret.
+    required: false
+    default: ""
+  dry-run:
+    description: Resolve values, build dependencies and list the resources a render would apply, without touching a cluster.
+    required: false
+    default: "false"
+
+outputs:
+  script:
+    description: Absolute path of install-test.sh, for a caller that runs it once per chart and mode.
+    value: ${{ steps.locate.outputs.script }}
+
+runs:
+  using: composite
+  steps:
+    - name: Locate install test script
+      id: locate
+      shell: bash
+      run: echo "script=${GITHUB_ACTION_PATH}/install-test.sh" >> "$GITHUB_OUTPUT"
+
+    - name: Install + upgrade chart
+      if: inputs.chart-dir != ''
+      shell: bash
+      env:
+        CHART_DIR: ${{ inputs.chart-dir }}
+        MODE_NAME: ${{ inputs.mode }}
+        IT_INSTALL_VALUES_DIR: ${{ inputs.install-values-dir }}
+        IT_BASE_VALUES_DIRS: ${{ inputs.base-values-dirs }}
+        IT_BASE_REF: ${{ inputs.base-ref }}
+        IT_ALLOW_FAILURE_FILE: ${{ inputs.allow-failure-file }}
+        IT_PULL_SECRET: ${{ inputs.pull-secret }}
+        IT_LICENSE_KEY: ${{ inputs.license-key }}
+        IT_LICENSE_KEY_CARADHRAS: ${{ inputs.license-key-caradhras }}
+        DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        set -euo pipefail
+        [[ -n "$IT_LICENSE_KEY" ]] && echo "::add-mask::$IT_LICENSE_KEY"
+        [[ -n "$IT_LICENSE_KEY_CARADHRAS" ]] && echo "::add-mask::$IT_LICENSE_KEY_CARADHRAS"
+        if [[ "$DRY_RUN" == "true" ]]; then export IT_DRY_RUN=1; fi
+        bash "${GITHUB_ACTION_PATH}/install-test.sh" "$CHART_DIR" "" "$MODE_NAME"
