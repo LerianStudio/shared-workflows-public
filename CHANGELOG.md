@@ -1,5 +1,15 @@
 # Shared-workflows-public Changelog
 
+## [1.20.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.20.0)
+
+✨ Features:
+- A new reusable workflow, `helm-install-test.yml`, installs and upgrades each changed chart in kind. It supports mode variants, an allow-failure list and per-chart CI licenses. (#81, @bedatty)
+- A new reusable workflow, `helm-image-refs.yml`, fails a pull request when a chart references an image that was never published. (#80, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.19.0...v1.20.0)
+
+---
+
 ## [1.19.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.19.0)
 
 ✨ Features:
