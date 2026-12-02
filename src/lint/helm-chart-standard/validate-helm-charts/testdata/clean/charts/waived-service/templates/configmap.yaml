@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "fixture.fullname" . }}
+data:
+  LOG_LEVEL: {{ .Values.configmap.LOG_LEVEL | quote }}
+  SECRETS_BACKEND: {{ .Values.secretsBackend | quote }}
