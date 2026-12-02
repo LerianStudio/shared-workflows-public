@@ -78,6 +78,12 @@ run_script --allow-class app.alpha;        eq "a chart line does not cover its v
 run_script --allow-class header;           eq "comments are not entries" "${OUT}" ""
 IT_ALLOW_FAILURE_FILE=missing.txt run_script --allow-class app
 eq "a missing allow-list file means no entries" "${RC}:${OUT}" "0:"
+printf '# Allow-list format: <chart>[.<mode>] [class]\n\n# every entry fixed\n' > header-only.txt
+IT_ALLOW_FAILURE_FILE=header-only.txt run_script --allow-class app
+eq "an allow-list of only comments exits 0 with no class" "${RC}:${OUT}" "0:"
+: > empty.txt
+IT_ALLOW_FAILURE_FILE=empty.txt run_script --allow-class app
+eq "an empty allow-list exits 0 with no class" "${RC}:${OUT}" "0:"
 
 # ----------------- Pure functions (sourced) -----------------
 # shellcheck source-path=SCRIPTDIR source=install-test.sh

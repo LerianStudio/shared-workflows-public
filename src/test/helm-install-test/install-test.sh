@@ -70,8 +70,10 @@ list_variants() { # <chart>
 # first line naming the key exactly, or nothing.
 allow_class() { # <key>
   [[ -f "$IT_ALLOW_FAILURE_FILE" ]] || return 0
-  grep -vE '^[[:space:]]*(#|$)' "$IT_ALLOW_FAILURE_FILE" \
-    | awk -v k="$1" '$1 == k { print (($2 == "" || $2 ~ /^#/) ? "any" : $2); exit }'
+  # One awk, no grep: under pipefail a grep that selects nothing (a file of only
+  # comments, the expected end state once every entry is fixed) exits 1 and would
+  # fail the caller's loop before any chart is installed.
+  awk -v k="$1" '/^[[:space:]]*(#|$)/ { next } $1 == k { print (($2 == "" || $2 ~ /^#/) ? "any" : $2); exit }' "$IT_ALLOW_FAILURE_FILE"
 }
 
 # Writes IT_LICENSE_KEY and IT_LICENSE_KEY_CARADHRAS over their quoted placeholders.
