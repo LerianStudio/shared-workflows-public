@@ -1,0 +1,29 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "fixture.fullname" . }}
+spec:
+  selector:
+    matchLabels:
+      app: {{ include "fixture.fullname" . }}
+  template:
+    metadata:
+      labels:
+        app: {{ include "fixture.fullname" . }}
+    spec:
+      serviceAccountName: {{ include "fixture.fullname" . }}
+      containers:
+        - name: app
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          envFrom:
+            - configMapRef:
+                name: {{ include "fixture.fullname" . }}
+            - secretRef:
+                name: {{ include "fixture.fullname" . }}
+
+          env:
+            - name: VENDOR_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: operator-made-secret
+                  key: VENDOR_KEY

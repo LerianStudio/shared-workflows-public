@@ -1,0 +1,7 @@
+apiVersion: v2
+name: fixture-lib
+description: Test fixture for the Helm chart standard validator.
+version: 0.1.0
+type: library
+annotations:
+  lerian.studio/chart-type: library

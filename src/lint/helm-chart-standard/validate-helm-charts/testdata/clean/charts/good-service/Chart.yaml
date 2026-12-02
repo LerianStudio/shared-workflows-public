@@ -1,0 +1,7 @@
+apiVersion: v2
+name: good-service
+description: Test fixture for the Helm chart standard validator.
+version: 0.1.0
+type: application
+annotations:
+  lerian.studio/chart-type: single-service

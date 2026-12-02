@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.17.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.17.1)
+
+🛠️ Fixes:
+- `changed-paths` now lists only a pull request's own files, no longer including newer commits on the base branch. (#76, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.17.0...v1.17.1)
+
+---
+
 ## [1.17.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.17.0)
 
 ✨ Features:
