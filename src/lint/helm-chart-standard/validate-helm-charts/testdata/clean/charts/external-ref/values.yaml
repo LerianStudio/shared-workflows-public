@@ -1,0 +1,14 @@
+image:
+  repository: nginx
+  tag: "1.27"
+
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+
+configmap:
+  LOG_LEVEL: info
+secrets:
+  API_TOKEN: ""

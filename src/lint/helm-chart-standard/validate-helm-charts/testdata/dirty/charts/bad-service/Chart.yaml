@@ -1,0 +1,11 @@
+apiVersion: v2
+name: bad-service
+description: Test fixture for the Helm chart standard validator.
+version: 0.1.0
+type: application
+annotations:
+  lerian.studio/chart-type: mock
+dependencies:
+  - name: postgresql
+    version: 16.3.5
+    repository: oci://registry-1.docker.io/bitnamicharts

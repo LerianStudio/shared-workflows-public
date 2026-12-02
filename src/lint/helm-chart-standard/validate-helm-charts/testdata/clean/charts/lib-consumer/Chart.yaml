@@ -1,0 +1,11 @@
+apiVersion: v2
+name: lib-consumer
+description: Test fixture for the Helm chart standard validator.
+version: 0.1.0
+type: application
+annotations:
+  lerian.studio/chart-type: single-service
+dependencies:
+  - name: fixture-lib
+    version: 0.1.0
+    repository: file://../fixture-lib
