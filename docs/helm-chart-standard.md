@@ -16,7 +16,7 @@ The [`src/lint/helm-chart-standard`](../src/lint/helm-chart-standard/) composite
 | Step | Behavior |
 |---|---|
 | Chart line detection | A pull request whose base matches `chart_line_pattern` (a maintenance branch cut from an old release of one chart) is held to **no new violations**: the base commit is validated first and its violations become the baseline, stale entries allowed. |
-| Static rules | Anywhere else, `strict`, against `baseline` when one is given. |
+| Static rules | Anywhere else, `static_mode`: `strict` (no violation; a `baseline` given must be empty) or `baseline` (only violations the committed `baseline` does not list fail, stale entries refused), for a repository adopting the standard with existing debt. |
 | Render scope | On a pull request, read from its file list through the API (not a diff against `base.sha`, which also carries what the base gained since): the charts it changed and the chart of every `<sample_values_dir>/<chart>.yaml` it changed. A changed library chart, or a path under `render_all_paths`, renders every chart. Any other event renders every chart. |
 | Render gate | Builds each chart's dependencies and renders it with its sample values (`render-gate` mode). |
 
@@ -26,7 +26,8 @@ The runner needs network access to the charts' dependency repositories. Helm is 
 
 | Input | Type | Default | Description |
 |---|---|---|---|
-| `baseline` | `string` | `""` | Static baseline for the strict run. Not used on a chart line, which builds its own |
+| `static_mode` | `string` | `strict` | `strict` or `baseline`, for pull requests not into a chart line |
+| `baseline` | `string` | `""` | Static baseline. Must be empty under `strict`; required and listing the accepted violations under `baseline`. Not used on a chart line, which builds its own |
 | `config` | `string` | `.github/configs/helm-chart-standard.yml` | Exceptions file (see the composite README). A missing file means no exceptions |
 | `sample_values_dir` | `string` | `.github/configs/helm-render-values` | Per-chart sample values the render gate renders with |
 | `chart_line_pattern` | `string` | `^(maintenance\|hotfix)/.+-(0\|[1-9][0-9]*)\.(0\|[1-9][0-9]*)\.x$` | Base branches treated as chart lines |
