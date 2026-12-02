@@ -213,21 +213,17 @@ jobs:
       # strict: no violation at all. baseline: only what the committed baseline does
       # not list, with stale entries refused, so a fixed violation leaves the baseline
       # in the same pull request.
+      # The composite also accepts write-baseline and render-gate, which must not run
+      # here; a missing baseline under baseline mode is refused by the composite.
       - name: Check static mode
         if: steps.chart-line.outputs.is_line != 'true'
         shell: bash
         env:
           STATIC_MODE: ${{ inputs.static_mode }}
-          BASELINE: ${{ inputs.baseline }}
         run: |
           set -euo pipefail
           case "$STATIC_MODE" in
-            strict) ;;
-            baseline)
-              if [[ -z "$BASELINE" ]]; then
-                echo "::error::static_mode baseline needs the baseline input"
-                exit 1
-              fi ;;
+            strict|baseline) ;;
             *) echo "::error::static_mode must be strict or baseline, got '${STATIC_MODE}'"; exit 1 ;;
           esac
 

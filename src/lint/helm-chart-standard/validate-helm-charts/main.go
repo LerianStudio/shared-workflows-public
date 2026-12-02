@@ -187,8 +187,7 @@ func main() {
 		fatal(err)
 	}
 
-	baseline := violationSet(baselineViolations)
-	unbaselined := diffViolations(violations, baseline)
+	unbaselined := diffViolations(violations, baselineViolations)
 	stale := staleViolations(violations, baselineViolations)
 	printSummary(violations, unbaselined, stale)
 	printRuleSummary("current violations by rule", violations)
@@ -927,34 +926,43 @@ func writeBaselineFile(path string, violations []violation) error {
 	return os.WriteFile(path, out, 0o644)
 }
 
-func diffViolations(violations []violation, baseline map[string]bool) []violation {
+// Baseline matching counts: chart, rule and path do not make a violation unique (one
+// README can miss several Chart Contract fragments, one values file can carry several
+// credential defaults under the same path), so each baseline entry accepts exactly one
+// current violation with its key, and each current violation consumes one entry.
+func diffViolations(violations, baseline []violation) []violation {
+	remaining := violationCounts(baseline)
 	var missing []violation
 	for _, item := range violations {
-		if !baseline[item.key()] {
-			missing = append(missing, item)
+		if remaining[item.key()] > 0 {
+			remaining[item.key()]--
+			continue
 		}
+		missing = append(missing, item)
 	}
 	return missing
 }
 
 func staleViolations(violations, baseline []violation) []violation {
-	current := violationSet(violations)
+	remaining := violationCounts(violations)
 	var stale []violation
 	for _, item := range baseline {
-		if !current[item.key()] {
-			stale = append(stale, item)
+		if remaining[item.key()] > 0 {
+			remaining[item.key()]--
+			continue
 		}
+		stale = append(stale, item)
 	}
 	sortViolations(stale)
 	return stale
 }
 
-func violationSet(violations []violation) map[string]bool {
-	seen := make(map[string]bool, len(violations))
+func violationCounts(violations []violation) map[string]int {
+	counts := make(map[string]int, len(violations))
 	for _, item := range violations {
-		seen[item.key()] = true
+		counts[item.key()]++
 	}
-	return seen
+	return counts
 }
 
 func (v violation) key() string {

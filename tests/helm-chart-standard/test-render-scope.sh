@@ -94,19 +94,27 @@ if [[ ${RC} -ne 0 ]] && grep -q "cannot run on pull_request_target" "${WORK}/log
 MODE=$(step "Check static mode")
 [[ -n ${MODE} && ${MODE} != null ]] || { echo "not ok - Check static mode step not found" >&2; exit 1; }
 printf '%s\n' "${MODE}" > "${WORK}/mode.sh"
-mode() { # <static_mode> <baseline>; sets RC
+mode() { # <static_mode>; sets RC
   set +e
-  STATIC_MODE="$1" BASELINE="$2" bash -e "${WORK}/mode.sh" > "${WORK}/log" 2>&1
+  STATIC_MODE="$1" bash -e "${WORK}/mode.sh" > "${WORK}/log" 2>&1
   RC=$?
   set -e
 }
-mode strict ""
-if [[ ${RC} -eq 0 ]]; then ok "strict needs no baseline"; else no "strict (rc=${RC})"; fi
-mode baseline .github/configs/b.yaml
-if [[ ${RC} -eq 0 ]]; then ok "baseline mode with a baseline passes"; else no "baseline with file (rc=${RC})"; fi
-mode baseline ""
-if [[ ${RC} -ne 0 ]] && grep -q "needs the baseline input" "${WORK}/log"; then ok "baseline mode without a baseline fails"; else no "baseline without file (rc=${RC})"; fi
-mode lenient ""
-if [[ ${RC} -ne 0 ]] && grep -q "must be strict or baseline" "${WORK}/log"; then ok "an unknown static_mode fails"; else no "unknown mode (rc=${RC})"; fi
+for m in strict baseline; do
+  mode "$m"
+  if [[ ${RC} -eq 0 ]]; then ok "static_mode ${m} is accepted"; else no "static_mode ${m} (rc=${RC})"; fi
+done
+for m in render-gate write-baseline lenient; do
+  mode "$m"
+  if [[ ${RC} -ne 0 ]] && grep -q "must be strict or baseline" "${WORK}/log"; then ok "static_mode ${m} is refused"; else no "static_mode ${m} (rc=${RC})"; fi
+done
+
+# The static step forwards static_mode and the baseline, and skips a chart line.
+# shellcheck disable=SC2016  # the literal GitHub expressions are what is compared
+WANT_MODE='${{ inputs.static_mode }}' WANT_BASELINE='${{ inputs.baseline }}'
+VALIDATE='.jobs.validate.steps[] | select(.name == "Validate chart standard")'
+if [[ "$(yq "${VALIDATE} | .with.mode" "${WORKFLOW}")" == "${WANT_MODE}" ]]; then ok "the static step runs in static_mode"; else no "the static step's mode is $(yq "${VALIDATE} | .with.mode" "${WORKFLOW}")"; fi
+if [[ "$(yq "${VALIDATE} | .with.baseline" "${WORKFLOW}")" == "${WANT_BASELINE}" ]]; then ok "the static step gets the baseline"; else no "the static step's baseline is $(yq "${VALIDATE} | .with.baseline" "${WORKFLOW}")"; fi
+if [[ "$(yq "${VALIDATE} | .if" "${WORKFLOW}")" == "steps.chart-line.outputs.is_line != 'true'" ]]; then ok "the static step skips a chart line"; else no "the static step's condition is $(yq "${VALIDATE} | .if" "${WORKFLOW}")"; fi
 
 exit "${fail}"
