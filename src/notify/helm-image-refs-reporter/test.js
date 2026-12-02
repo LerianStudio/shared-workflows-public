@@ -8,8 +8,10 @@ const path = require('node:path');
 const { MARKER, buildReport, loadVerdicts, run, short } = require('./report.js');
 
 const RUN = 'https://github.com/o/r/actions/runs/1';
-const ok = (chart, images = []) => ({ chart, outcome: 'success', images, missing: [], has_missing: 'false' });
-const bad = (chart, images, missing) => ({ chart, outcome: 'failure', images, missing, has_missing: 'true' });
+const ok = (chart, images = []) => ({ chart, outcome: 'success', images, present: images, missing: [], unknown: [], skipped: [], has_missing: 'false' });
+const bad = (chart, images, missing) => ({
+  chart, outcome: 'failure', images, missing, present: images.filter((r) => !missing.includes(r)), unknown: [], skipped: [], has_missing: 'true',
+});
 const report = (verdicts, expected, extra = {}) => buildReport({
   found: new Map(verdicts.map((v) => [v.chart, v])), expected, runUrl: RUN, ...extra,
 });
@@ -51,7 +53,7 @@ test('all present reports a pass and no failures', () => {
   assert.deepStrictEqual(r.failed, []);
   assert.deepStrictEqual(r.missing, []);
   assert.match(r.body, /Every image referenced by 1 chart\(s\)/);
-  assert.match(r.body, /\| `a` \| 1 \| all present \|/);
+  assert.match(r.body, /\| `a` \| 1 of 1 \| all present \|/);
 });
 
 test('a missing image is named in the table and the outputs', () => {
@@ -67,7 +69,7 @@ test('a missing image is named in the table and the outputs', () => {
 test('an expected chart with no verdict is reported, never omitted', () => {
   const r = report([ok('a')], ['a', 'b']);
   assert.deepStrictEqual(r.failed, ['b']);
-  assert.match(r.body, /\| `b` \| 0 \| \*\*did not report\*\*/);
+  assert.match(r.body, /\| `b` \| 0 of 0 \| \*\*did not report\*\*/);
   assert.match(r.body, /_verification did not report_/);
 });
 
@@ -108,8 +110,54 @@ test('short strips docker.io prefixes only', () => {
 
 test('loadVerdicts skips unreadable files and a missing directory', () => {
   const dir = tmpVerdicts([ok('a')], { 'broken.json': '{', 'note.txt': 'x' });
-  assert.deepStrictEqual([...loadVerdicts(dir).keys()], ['a']);
-  assert.strictEqual(loadVerdicts(path.join(dir, 'nope')).size, 0);
+  assert.deepStrictEqual([...loadVerdicts(dir).found.keys()], ['a']);
+  assert.strictEqual(loadVerdicts(path.join(dir, 'nope')).found.size, 0);
+});
+
+test('a verdict filed under another chart name is refused, not trusted', () => {
+  // A planted zzz.json claiming chart "a" must not replace a's real verdict.
+  const dir = tmpVerdicts([bad('a', ['x'], ['x'])], { 'zzz.json': JSON.stringify(ok('a', ['x'])) });
+  const { found, conflicts } = loadVerdicts(dir);
+  assert.ok(!found.has('a'));
+  assert.deepStrictEqual([...conflicts], ['a']);
+  const r = buildReport({ found, conflicts, expected: ['a'], runUrl: RUN });
+  assert.deepStrictEqual(r.failed, ['a']);
+  assert.match(r.body, /\*\*conflicting verdicts\*\*/);
+  assert.doesNotMatch(r.body, /Every image referenced/);
+});
+
+test('two verdicts for the same chart are a conflict, whichever sorts last', () => {
+  // One directory cannot hold two <chart>.json for one chart, so a duplicate is
+  // always a second file claiming it; the chart must not pass on either.
+  const dir = tmpVerdicts([bad('c', ['x'], ['x']), ok('d')], { 'c.json.bak.json': JSON.stringify(ok('c', ['x'])) });
+  const { found, conflicts } = loadVerdicts(dir);
+  assert.deepStrictEqual([...conflicts], ['c']);
+  assert.ok(!found.has('c'));
+  assert.ok(found.has('d'));
+  assert.deepStrictEqual(buildReport({ found, conflicts, expected: ['c', 'd'], runUrl: RUN }).failed, ['c']);
+});
+
+test('unverified and skipped references are never shown as present', () => {
+  const v = {
+    chart: 'a', outcome: 'success', images: ['p:1', 'u:1', 's:1'],
+    present: ['p:1'], unknown: ['u:1'], skipped: ['s:1'], missing: [],
+  };
+  const r = report([v], ['a']);
+  assert.deepStrictEqual(r.failed, []);
+  assert.doesNotMatch(r.body, /Every image referenced/);
+  assert.match(r.body, /2 reference\(s\) were not verified/);
+  assert.match(r.body, /\| `a` \| 1 of 3 \| none missing; 1 unverified, 1 skipped \|/);
+  assert.match(r.body, /- ✅ `p:1`\n/);
+  assert.match(r.body, /- ⚠️ `u:1` — could not verify/);
+  assert.match(r.body, /- ⏭️ `s:1` — not checked/);
+});
+
+test('a verdict without a present list verifies nothing', () => {
+  // A composite that predates the `present` output: nothing is claimed present.
+  const r = report([{ chart: 'a', outcome: 'success', images: ['x:1'], missing: [] }], ['a']);
+  assert.doesNotMatch(r.body, /✅/);
+  assert.doesNotMatch(r.body, /Every image referenced/);
+  assert.match(r.body, /- ⚠️ `x:1`/);
 });
 
 test('run comments once with the marker and sets outputs', async () => {
@@ -127,10 +175,31 @@ test('run comments once with the marker and sets outputs', async () => {
 
 test('run updates the existing marked comment instead of creating one', async () => {
   const dir = tmpVerdicts([ok('a')]);
-  const github = fakeGithub({ comments: [{ id: 3, body: 'other' }, { id: 9, body: `${MARKER}\nold` }] });
+  const github = fakeGithub({ comments: [
+    { id: 3, body: 'other', user: { login: 'github-actions[bot]' } },
+    { id: 9, body: `${MARKER}\nold`, user: { login: 'github-actions[bot]' } },
+  ] });
   await run({ github, context: context(), core: fakeCore(), env: { EXPECTED: '["a"]', VERDICTS_DIR: dir, CAN_COMMENT: 'true' } });
   assert.strictEqual(github.created.length, 0);
   assert.strictEqual(github.updated[0].comment_id, 9);
+});
+
+test('a marked comment by someone else is left alone and a new one is created', async () => {
+  const dir = tmpVerdicts([ok('a')]);
+  const github = fakeGithub({ comments: [{ id: 5, body: `${MARKER}\nplanted`, user: { login: 'mallory' } }] });
+  await run({ github, context: context(), core: fakeCore(), env: { EXPECTED: '["a"]', VERDICTS_DIR: dir, CAN_COMMENT: 'true' } });
+  assert.strictEqual(github.updated.length, 0);
+  assert.strictEqual(github.created.length, 1);
+});
+
+test('the App bot login is the author matched when commenting as the App', async () => {
+  const dir = tmpVerdicts([ok('a')]);
+  const github = fakeGithub({ comments: [
+    { id: 1, body: `${MARKER}\nx`, user: { login: 'github-actions[bot]' } },
+    { id: 2, body: `${MARKER}\ny`, user: { login: 'push-bot[bot]' } },
+  ] });
+  await run({ github, context: context(), core: fakeCore(), env: { EXPECTED: '["a"]', VERDICTS_DIR: dir, CAN_COMMENT: 'true', COMMENT_AUTHOR: 'push-bot[bot]' } });
+  assert.strictEqual(github.updated[0].comment_id, 2);
 });
 
 test('run without comment permission writes only the summary', async () => {

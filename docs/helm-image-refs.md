@@ -32,10 +32,12 @@ A repository moving from its own copy of this workflow, where the required check
 - **A dead scope job fails the gate.** It would leave `verify` skipped, which counts as a pass, so the scope result is gated on its own first.
 - **The report survives a matrix job that died.** The charts in scope drive the table; a chart whose job never uploaded a verdict is reported as *did not report*, never left out. A run with no artifacts at all still reports.
 - **The verdict is uploaded before the job fails.** The verification step runs with `continue-on-error`; the job fails after the upload, from the recorded outcome.
+- **Verdicts cannot be planted.** Each verify job writes its verdict under `$RUNNER_TEMP`, outside the pull request's checkout, and uploads that one file. The report refuses a verdict whose file name disagrees with its chart, or a second verdict for the same chart, and reports that chart as not passing.
+- **Only verified references read as present.** The report separates present (✅), missing (❌), unverified (⚠️, an inconclusive registry answer) and skipped (⏭️, outside the allowlist), and claims every image exists only when every reference was verified present.
 - **The report never blocks.** The gate does not depend on it, and a comment the API refuses becomes a `::warning::`.
 - **Forks.** No logins (a fork gets no secrets), and inconclusive registry answers are downgraded to warnings whatever `on_unknown` says: a fork must not be blocked by a credential it was never going to have. No comment either: the table goes to the run summary.
 - **Dependabot.** Its pull requests run with a read-only `github.token` and no secrets, and its branch lives in the repository, so the fork check alone would miss it. No comment, summary only.
-- **Comment token.** With `APP_ID` and `APP_PRIVATE_KEY`, the comment is posted as that App with a token scoped to this one repository and `pull-requests: write` only. Without them, `github.token` posts it.
+- **Comment token.** With `APP_ID` and `APP_PRIVATE_KEY`, the comment is posted as that App with a token scoped to this one repository and `pull-requests: write` only. Without them, `github.token` posts it. The sticky comment is updated only when it carries the marker **and** was written by that same identity (`<app-slug>[bot]` or `github-actions[bot]`); otherwise a new one is created.
 - **Untrusted values.** Chart names come from directory names in the pull request; they reach shell only through `env:`, and the comment builder renders every field inside a code span.
 
 ## Inputs
@@ -44,9 +46,9 @@ A repository moving from its own copy of this workflow, where the required check
 |---|---|---|---|
 | `charts_path` | `string` | `charts` | Directory holding the charts |
 | `values_dirs` | `string` | `.github/configs/helm-render-values`<br>`.github/configs/helm-install-values` | Newline-separated directories of per-chart values files; a change to `<dir>/<chart>.yaml` puts `<chart>` in scope. A directory that does not exist is ignored |
-| `render_values_dir` | `string` | `.github/configs/helm-render-values` | Directory of the `<chart>.yaml` each chart is rendered with; a chart without one renders with its defaults |
+| `render_values_dir` | `string` | `.github/configs/helm-render-values` | Directory of the `<chart>.yaml` each chart is rendered with; a chart without one renders with its defaults. Always part of change detection, added to `values_dirs` when absent |
 | `self_path` | `string` | `''` | Path of the caller workflow; a change to it warns that no chart is verified by it instead of widening the scope |
-| `on_unknown` | `string` | `fail` | `fail` or `warn` when a registry answer is inconclusive (auth failure, rate limit, network error) rather than a clear absent. Forks always `warn` |
+| `on_unknown` | `string` | `fail` | `fail` or `warn` when a registry answer is inconclusive (auth failure, rate limit, network error) rather than a clear absent. Under `warn` a failed Docker Hub or GHCR login is a warning too, not a job failure. Forks always `warn` |
 | `include_dependencies` | `boolean` | `true` | Also verify third-party subchart images. `false` checks only `ghcr.io/lerianstudio` and `docker.io/lerianstudio` |
 | `comment_on_pr` | `boolean` | `true` | Post the matrix as a pull request comment; the run summary is written either way |
 | `dry_run` | `boolean` | `false` | Print the resolved scope and settings, report every reference and its verdict, and never fail on a missing image. The comment says the verdicts are not enforced |

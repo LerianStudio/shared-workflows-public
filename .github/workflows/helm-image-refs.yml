@@ -117,6 +117,21 @@ jobs:
         with:
           persist-credentials: false
 
+      # The directory charts are rendered from is a values dir too: a pull request
+      # that changes only <render_values_dir>/<chart>.yaml changes what is checked.
+      - name: Resolve values directories
+        id: values-dirs
+        env:
+          VALUES_DIRS: ${{ inputs.values_dirs }}
+          RENDER_VALUES_DIR: ${{ inputs.render_values_dir }}
+        run: |
+          set -euo pipefail
+          {
+            echo 'dirs<<VALUES_DIRS_EOF'
+            printf '%s\n%s\n' "$VALUES_DIRS" "$RENDER_VALUES_DIR" | sed 's:/*$::; /^[[:space:]]*$/d' | awk '!seen[$0]++'
+            echo 'VALUES_DIRS_EOF'
+          } >> "$GITHUB_OUTPUT"
+
       # The scope comes from the pull request's own file list, not a local diff:
       # pull_request.base.sha is the base branch's current head rather than the
       # merge base, so a diff against it drifts as the base moves. A changed
@@ -127,7 +142,7 @@ jobs:
         with:
           github-token: ${{ github.token }}
           charts-path: ${{ inputs.charts_path }}
-          values-dirs: ${{ inputs.values_dirs }}
+          values-dirs: ${{ steps.values-dirs.outputs.dirs }}
           self-path: ${{ inputs.self_path }}
 
       - name: Dry run summary
@@ -182,21 +197,37 @@ jobs:
       # `helm registry login` does not write to. A pull request from a fork gets
       # no secrets, so the logins are skipped there and unverifiable references
       # are downgraded to a warning below — a fork must not be blocked by a
-      # credential it was never going to have.
+      # credential it was never going to have. Under on_unknown: warn a failed
+      # login is tolerated the same way: what it could not verify is reported as
+      # unverified instead of failing the job before a verdict exists.
       - name: Log in to Docker Hub
+        id: dockerhub-login
         if: env.IS_FORK != 'true' && env.HAS_DOCKERHUB == 'true'
+        continue-on-error: ${{ inputs.on_unknown == 'warn' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Log in to GitHub Container Registry
+        id: ghcr-login
         if: env.IS_FORK != 'true'
+        continue-on-error: ${{ inputs.on_unknown == 'warn' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ secrets.GHCR_USERNAME || github.actor }}
           password: ${{ secrets.GHCR_TOKEN || github.token }}
+
+      - name: Report login failure
+        if: steps.dockerhub-login.outcome == 'failure' || steps.ghcr-login.outcome == 'failure'
+        env:
+          DOCKERHUB: ${{ steps.dockerhub-login.outcome }}
+          GHCR: ${{ steps.ghcr-login.outcome }}
+        run: |
+          [ "$DOCKERHUB" = "failure" ] && echo "::warning::Docker Hub login failed; its references are checked anonymously and may be reported unverified"
+          [ "$GHCR" = "failure" ] && echo "::warning::GHCR login failed; its private references will be reported unverified"
+          exit 0
 
       # ----------------- Verify -----------------
       # continue-on-error so the verdict is recorded even when the gate trips: the
@@ -206,7 +237,7 @@ jobs:
       - name: Verify referenced images exist
         id: refs
         continue-on-error: true
-        uses: LerianStudio/shared-workflows-public/src/validate/helm-image-refs@v1
+        uses: LerianStudio/shared-workflows-public/src/validate/helm-image-refs@feature/helm-image-refs-workflow
         with:
           chart-path: ${{ inputs.charts_path }}/${{ matrix.chart }}
           values-file: ${{ inputs.render_values_dir }}/${{ matrix.chart }}.yaml
@@ -221,26 +252,36 @@ jobs:
           IMAGES: ${{ steps.refs.outputs.images }}
           MISSING: ${{ steps.refs.outputs.missing }}
           HAS_MISSING: ${{ steps.refs.outputs.has-missing }}
+          PRESENT: ${{ steps.refs.outputs.present }}
+          UNKNOWN: ${{ steps.refs.outputs.unknown }}
+          SKIPPED: ${{ steps.refs.outputs.skipped }}
           OUTCOME: ${{ steps.refs.outcome }}
+        # Written outside the workspace, and uploaded as that one file: the
+        # workspace is the pull request's checkout, and a verdicts/ directory
+        # committed there would otherwise ride along and vouch for other charts.
         run: |
           set -euo pipefail
-          mkdir -p verdicts
+          dir="${RUNNER_TEMP}/image-refs-verdict"
+          mkdir -p "$dir"
           jq -n \
             --arg chart "$CHART" \
             --arg outcome "$OUTCOME" \
             --argjson images "${IMAGES:-[]}" \
             --argjson missing "${MISSING:-[]}" \
+            --argjson present "${PRESENT:-[]}" \
+            --argjson unknown "${UNKNOWN:-[]}" \
+            --argjson skipped "${SKIPPED:-[]}" \
             --arg has_missing "${HAS_MISSING:-unknown}" \
-            '{chart: $chart, outcome: $outcome, images: $images, missing: $missing, has_missing: $has_missing}' \
-            > "verdicts/${CHART}.json"
-          cat "verdicts/${CHART}.json"
+            '{chart: $chart, outcome: $outcome, images: $images, missing: $missing, present: $present, unknown: $unknown, skipped: $skipped, has_missing: $has_missing}' \
+            > "${dir}/${CHART}.json"
+          cat "${dir}/${CHART}.json"
 
       # Uploaded before the job fails, so the report has it either way.
       - name: Upload the verdict
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: image-refs-${{ matrix.chart }}
-          path: verdicts/
+          path: ${{ runner.temp }}/image-refs-verdict/${{ matrix.chart }}.json
           retention-days: 3
           overwrite: true
 
@@ -282,7 +323,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: image-refs-*
-          path: verdicts
+          path: ${{ runner.temp }}/verdicts
           merge-multiple: true
 
       - name: Report download failure
@@ -318,7 +359,9 @@ jobs:
         with:
           github-token: ${{ steps.app-token.outputs.token || github.token }}
           expected: ${{ needs.scope.outputs.charts }}
-          verdicts-dir: verdicts
+          verdicts-dir: ${{ runner.temp }}/verdicts
+          # The login the sticky comment must carry to be updated, not replaced.
+          comment-author: ${{ steps.app-token.outputs.app-slug && format('{0}[bot]', steps.app-token.outputs.app-slug) || 'github-actions[bot]' }}
           can-comment: ${{ inputs.comment_on_pr && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
           dry-run: ${{ inputs.dry_run }}
 

@@ -17,6 +17,10 @@ inputs:
     description: "'true' to post or update the pull request comment; anything else writes the run summary only."
     required: false
     default: "true"
+  comment-author:
+    description: Login of the identity github-token posts as (an App's `<slug>[bot]`); only a marked comment by this login is updated, otherwise a new one is created.
+    required: false
+    default: github-actions[bot]
   dry-run:
     description: "'true' marks the report as not enforced."
     required: false
@@ -46,6 +50,7 @@ runs:
         EXPECTED: ${{ inputs.expected }}
         VERDICTS_DIR: ${{ inputs.verdicts-dir }}
         CAN_COMMENT: ${{ inputs.can-comment }}
+        COMMENT_AUTHOR: ${{ inputs.comment-author }}
         DRY_RUN: ${{ inputs.dry-run }}
       with:
         github-token: ${{ inputs.github-token }}
