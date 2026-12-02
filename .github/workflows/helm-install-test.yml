@@ -315,7 +315,7 @@ jobs:
       - name: Locate install test script
         id: script
         if: steps.scope.outputs.has-charts == 'true'
-        uses: LerianStudio/shared-workflows-public/src/test/helm-install-test@feature/helm-install-test-workflow
+        uses: LerianStudio/shared-workflows-public/src/test/helm-install-test@v1
 
       - name: Install + upgrade each chart
         id: install
