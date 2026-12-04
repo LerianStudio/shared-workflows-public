@@ -201,6 +201,7 @@ jobs:
 | `enable_catch_up` | boolean | `true` | Fast-forward before semantic-release, and fail a leg dropped because the branch moved |
 | `catch_up_paths` | string | `.github/configs`, `.github/scripts` | Paths, besides the chart, whose upstream change blocks the catch-up |
 | `semantic_version` | string | `23.0.8` | semantic-release version |
+| `charts` | string | `""` | Dry run only: comma- or newline-separated chart directories to run instead of the ones the push changed |
 | `dry_run` | boolean | `false` | Gates and a semantic-release dry run; nothing published |
 
 ## Secrets
@@ -242,6 +243,19 @@ The release commit and tag are pushed with the App token, not the job token.
 The release job holds the GPG key and an App token that bypasses the branch ruleset, so it runs on `RELEASE_RUNNERS` (GitHub-hosted), then `FALLBACK_RUNNERS`. The detect and collect jobs use `PUBLIC_RUNNERS` in a public repository, then `GENERAL_RUNNERS`, then `FALLBACK_RUNNERS`. Only the organization variables move them. The legs run one at a time, and every release of a branch shares one concurrency group, so two pushes never race on the same branch.
 
 ## Notes
+
+- **Smoke test from a dispatch.** A dispatch has no push diff, so detection takes the branch's last commit, which is often a release or pipeline commit with no chart. Pass `charts` with `dry_run: true` to run every gate and semantic-release over the charts you name. `charts` without `dry_run` is refused, so a real release always follows what the push changed.
+
+  ```yaml
+  on:
+    workflow_dispatch:
+      inputs:
+        dry_run: { type: boolean, default: true }
+        charts: { type: string, default: "" }
+  # ...
+      dry_run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+      charts: ${{ github.event_name == 'workflow_dispatch' && inputs.charts || '' }}
+  ```
 
 - A leg that fails does not stop the others (`fail-fast: false`), and `collect` still reports what the others published.
 - Each leg's record is the artifact `helm-chart-release-published-<call id>-<chart>`, kept one day. The call id is random per invocation, so two calls in one caller run never read each other's records, and a dry run collects nothing.
