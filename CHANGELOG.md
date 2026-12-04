@@ -1,5 +1,17 @@
 # Shared-workflows-public Changelog
 
+## [1.20.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.20.1)
+
+🛠️ Fixes:
+- When a readiness timeout happens in deep mode of the Helm install test, the pod diagnosis (describe and logs) is now printed right away in its own log group, instead of only at the end of the run. Previously the end-of-run output showed the pods from the last leg rather than the ones that timed out, so the cause of the first timeout was lost. (#82, @bedatty)
+
+🧰 Maintenance:
+- Documentation for the Helm install test (examples and input table) and the private-image note for the image-refs check now say that private GHCR packages must grant the repository read access through "Manage Actions access", with the job token used and no GHCR secret passed, and the install test now asserts that the diagnosis runs immediately after a timed-out install. (#82, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.20.0...v1.20.1)
+
+---
+
 ## [1.20.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.20.0)
 
 ✨ Features:

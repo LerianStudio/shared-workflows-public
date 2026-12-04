@@ -1,0 +1,808 @@
+name: "Helm Chart Release"
+
+# Reusable workflow that releases the charts a push changed: one semantic-release
+# per chart, cut as `<chart>-v<version>`, with the package pushed to OCI before the
+# tag exists. It is the common core of the chart repositories' release pipelines,
+# ported from LerianStudio/helm's release.yml, which carries the most protections.
+#
+# What it does, per changed chart:
+#   detect   changed charts under charts_path; on a chart line branch
+#            (maintenance/<chart>-<X>.<Y>.x or hotfix/...), only that chart, in that range
+#   gates    helm lint, and optionally the render gate, helm-unittest, the image refs
+#            check and the refusal of prerelease app versions
+#   release  semantic-release with the .releaserc the caller commits (committed) or
+#            one built from the caller's template (template), then a record of what
+#            was published
+#
+# What it leaves to the caller, gated on the `published_charts` output: GitOps,
+# Slack, a gh-pages index, the README version matrix, and the skip of the push
+# bot's own commits. Those differ per repository, and each one should run only when
+# something was published.
+#
+# workflow_call only; the triggers (push to main and the chart line branches) are
+# the caller's. See docs/helm-chart-release.md.
+
+on:
+  workflow_call:
+    inputs:
+      charts_path:
+        description: Directory holding the charts, one directory at the repository root. Anything but charts needs enable_render_gate false
+        required: false
+        type: string
+        default: "charts"
+      releaserc_source:
+        description: "committed: releaserc_path is the whole config, copied into the chart as is, and a chart line must be declared in it. template: releaserc_path is a template; tagFormat, chartPath, the git assets and the package-and-push command are filled in, and a chart line branch is appended"
+        required: false
+        type: string
+        default: "committed"
+      releaserc_path:
+        description: The committed .releaserc (JSON), relative to the repository root
+        required: false
+        type: string
+        default: ".github/configs/.releaserc.json"
+      oci_registries:
+        description: "template only: newline-separated OCI targets the package is pushed to, e.g. oci://ghcr.io/lerianstudio. In committed mode the .releaserc pushes, and this must be empty"
+        required: false
+        type: string
+        default: ""
+      helm_version:
+        description: Helm version installed by azure/setup-helm (e.g. v4.2.4), or latest
+        required: false
+        type: string
+        default: "latest"
+      lint_ci_values:
+        description: Pass every <chart>/ci/*.yaml to helm lint
+        required: false
+        type: boolean
+        default: false
+      enable_render_gate:
+        description: Run the chart standard's render gate (src/lint/helm-chart-standard, mode render-gate)
+        required: false
+        type: boolean
+        default: true
+      render_values_dir:
+        description: Directory of <chart>.yaml CI values, used by the render gate and the image refs check
+        required: false
+        type: string
+        default: ".github/configs/helm-render-values"
+      enable_unittest:
+        description: Run helm-unittest on <chart>/tests (and <chart>/tests/fixture for a library chart). A chart without tests/ passes
+        required: false
+        type: boolean
+        default: false
+      unittest_version:
+        description: helm-unittest release, installed from its signed tarball
+        required: false
+        type: string
+        default: "1.1.2"
+      enable_image_refs:
+        description: Refuse the release when an image the chart renders does not exist (src/validate/helm-image-refs)
+        required: false
+        type: boolean
+        default: false
+      enable_prerelease_refusal:
+        description: Refuse a chart whose appVersion or an image tag is an alpha, beta or rc, unless listed in prerelease_allowlist
+        required: false
+        type: boolean
+        default: false
+      prerelease_allowlist:
+        description: Charts allowed to release with a prerelease app version, one per line (# comments). A missing file lists none
+        required: false
+        type: string
+        default: ".github/configs/prerelease-allowlist.txt"
+      enable_catch_up:
+        description: Fast-forward to the branch tip right before semantic-release when the chart and catch_up_paths are unchanged upstream, and fail a leg that published nothing because the branch moved
+        required: false
+        type: boolean
+        default: true
+      catch_up_paths:
+        description: Newline-separated paths, besides the chart, whose upstream change blocks the catch-up (what the steps before the release consumed)
+        required: false
+        type: string
+        default: |
+          .github/configs
+          .github/scripts
+      semantic_version:
+        description: semantic-release version
+        required: false
+        type: string
+        default: "23.0.8"
+      dry_run:
+        description: Run every gate and semantic-release in dry-run mode, print the next version per chart, and publish nothing (no tag, no push, no published_charts)
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      APP_ID:
+        description: GitHub App ID; its token, scoped to this repository's contents, checks out and pushes the release commit and tag
+        required: true
+      APP_PRIVATE_KEY:
+        description: GitHub App private key
+        required: true
+      GPG_KEY:
+        description: Armored GPG private key that signs the release commit
+        required: true
+      GPG_KEY_PASSWORD:
+        description: Passphrase of GPG_KEY
+        required: true
+      GIT_USER_NAME:
+        description: Author and committer name of the release commit
+        required: true
+      GIT_USER_EMAIL:
+        description: Author and committer email of the release commit
+        required: true
+      DOCKERHUB_USERNAME:
+        description: Docker Hub user, for a docker.io OCI target and the image refs check. Optional
+        required: false
+      DOCKERHUB_TOKEN:
+        description: Docker Hub token for DOCKERHUB_USERNAME (push when docker.io is a target)
+        required: false
+    outputs:
+      has_charts:
+        description: Whether any chart was in scope (true/false)
+        value: ${{ jobs.detect.outputs.has_charts }}
+      charts:
+        description: 'Charts in scope, as the matrix JSON ([{"name","working_dir"}])'
+        value: ${{ jobs.detect.outputs.matrix }}
+      has_published:
+        description: Whether any chart was published (true/false). Always false on a dry run
+        value: ${{ jobs.collect.outputs.has_published }}
+      published_charts:
+        description: 'What was published, as JSON ([{"name","artifact","version"}]); artifact is the Chart.yaml name. [] when nothing was'
+        value: ${{ jobs.collect.outputs.published_charts }}
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    name: Detect Charts
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.restrict.outputs.matrix }}
+      has_charts: ${{ steps.restrict.outputs.has_charts }}
+      chart_line_range: ${{ steps.restrict.outputs.chart_line_range }}
+      call_id: ${{ steps.call-id.outputs.id }}
+    steps:
+      # Artifacts belong to the caller's run, so a caller that invokes this workflow
+      # twice would read the other call's records. This id scopes them to one call.
+      - name: Call id
+        id: call-id
+        run: echo "id=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')" >> "$GITHUB_OUTPUT"
+
+      - name: Validate inputs
+        id: inputs
+        env:
+          SOURCE: ${{ inputs.releaserc_source }}
+          REGISTRIES: ${{ inputs.oci_registries }}
+          CHARTS_PATH: ${{ inputs.charts_path }}
+          RENDER_GATE: ${{ inputs.enable_render_gate }}
+        run: |
+          set -euo pipefail
+          case "${SOURCE}" in
+            committed)
+              if [ -n "$(printf '%s' "${REGISTRIES}" | tr -d '[:space:]')" ]; then
+                echo "::error::oci_registries is for releaserc_source: template. In committed mode the .releaserc pushes the package; remove one of the two"
+                exit 1
+              fi ;;
+            template)
+              if [ -z "$(printf '%s' "${REGISTRIES}" | tr -d '[:space:]')" ]; then
+                echo "::error::releaserc_source: template needs at least one oci_registries target"
+                exit 1
+              fi
+              # The targets go into a shell command semantic-release runs, so only
+              # a plain OCI reference passes.
+              while IFS= read -r target; do
+                target="${target//[[:space:]]/}"
+                [ -z "${target}" ] && continue
+                if [[ ! "${target}" =~ ^oci://[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)*$ ]]; then
+                  echo "::error::oci_registries target '${target}' is not oci://<host>[/<path>]"
+                  exit 1
+                fi
+              done <<< "${REGISTRIES}"
+              ;;
+            *)
+              echo "::error::releaserc_source must be committed or template, not '${SOURCE}'"
+              exit 1 ;;
+          esac
+          # One directory at the repository root: changed-paths names a chart after
+          # the second path segment, and the render gate reads <root>/charts.
+          if [[ ! "${CHARTS_PATH}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::charts_path '${CHARTS_PATH}' must be one directory at the repository root, such as charts"
+            exit 1
+          fi
+          if [ "${RENDER_GATE}" = "true" ] && [ "${CHARTS_PATH}" != "charts" ]; then
+            echo "::error::the render gate reads charts/; set enable_render_gate: false to release from '${CHARTS_PATH}'"
+            exit 1
+          fi
+          echo "path_level=2" >> "$GITHUB_OUTPUT"
+
+      - name: Get changed paths
+        id: changed-paths
+        uses: LerianStudio/shared-workflows-public/src/config/changed-paths@v1
+        with:
+          filter-paths: ${{ inputs.charts_path }}
+          get-app-name: true
+          path-level: ${{ steps.inputs.outputs.path_level }}
+
+      # committed: the range comes from the branch's own committed .releaserc,
+      # written by whoever cut the line and reviewable like any other file. The
+      # branch name is only checked against it, so a line whose .releaserc was never
+      # edited for it is refused rather than released under main's config.
+      # template: the range is read from the branch name and appended at release time.
+      - name: Restrict matrix on chart line branches
+        id: restrict
+        env:
+          MATRIX: ${{ steps.changed-paths.outputs.matrix }}
+          REF_NAME: ${{ github.ref_name }}
+          SOURCE: ${{ inputs.releaserc_source }}
+          RELEASERC: ${{ inputs.releaserc_path }}
+          CHARTS_PATH: ${{ inputs.charts_path }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          MATRIX="${MATRIX:-[]}"
+          CHART=""
+          RANGE=""
+
+          case "${REF_NAME}" in
+            maintenance/*.x|hotfix/*.x)
+              STEM="${REF_NAME#*/}"
+              # Leading zeros are rejected: semver reads 01.02.x as an invalid range
+              CHART=$(printf '%s' "${STEM}" | sed -nE 's/^(.+)-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.x$/\1/p')
+              RANGE=$(printf '%s' "${STEM}" | sed -nE 's/^.+-((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.x)$/\1/p')
+
+              # The caller's trigger glob is looser than this parser, so a branch such
+              # as maintenance/foo.x or maintenance/midaz-5.x reaches here unparsed.
+              # Falling through would release every changed chart without a range.
+              if [ -z "${CHART}" ] || [ -z "${RANGE}" ]; then
+                echo "::error::'${REF_NAME}' looks like a chart line branch but does not match <chart>-<major>.<minor>.x — refusing to release"
+                exit 1
+              fi
+              ;;
+          esac
+
+          if [ -n "${CHART}" ]; then
+            if [ "${SOURCE}" = committed ]; then
+              # Exactly one entry: semantic-release would take the first of two.
+              DECLARED=$(jq -r --arg branch "${REF_NAME}" \
+                '[.branches[] | objects | select(.name == $branch) | .range // ""] | if length == 1 then .[0] else "" end' \
+                "${RELEASERC}")
+              if [ -z "${DECLARED}" ]; then
+                echo "::error::${RELEASERC} does not declare '${REF_NAME}' exactly once with a range — this chart line's .releaserc was never set up for it, refusing to release"
+                exit 1
+              fi
+              if [ "${DECLARED}" != "${RANGE}" ]; then
+                echo "::error::${RELEASERC} declares range ${DECLARED} for '${REF_NAME}', but the branch name says ${RANGE} — refusing to release until they agree"
+                exit 1
+              fi
+            fi
+
+            echo "::notice::Chart line branch — restricting the release matrix to '${CHART}' in range ${RANGE}"
+            # A chart line branch releases only its own chart. Anything else that
+            # changed on the branch would be released with the wrong version range.
+            MATRIX=$(printf '%s' "${MATRIX}" | jq -c --arg chart "${CHART}" '[.[] | select(.name == $chart)]')
+            if [ "${MATRIX}" = "[]" ]; then
+              echo "::notice::No change to ${CHARTS_PATH}/${CHART} in this push — nothing to release"
+            fi
+          fi
+
+          HAS=false
+          [ "${MATRIX}" != "[]" ] && HAS=true
+          {
+            echo "matrix=${MATRIX}"
+            echo "has_charts=${HAS}"
+            echo "chart_line_range=${RANGE}"
+          } >> "$GITHUB_OUTPUT"
+
+          if [ "${DRY_RUN}" = true ]; then
+            echo "::notice::dry run — releaserc_source=${SOURCE} ref=${REF_NAME} chart_line_range=${RANGE:-none}"
+            printf '%s' "${MATRIX}" | jq .
+          fi
+
+  release:
+    name: Release Helm Chart
+    needs: detect
+    if: needs.detect.outputs.has_charts == 'true'
+    # Every release of a branch runs in this group, one at a time: two releases
+    # racing on the same branch drop one of them.
+    concurrency:
+      group: helm-chart-release-${{ github.repository }}-${{ github.ref }}
+      cancel-in-progress: false
+      # Without a queue GitHub keeps one pending run and cancels the one before it,
+      # and nothing re-releases that chart: detection reads only each push's diff.
+      queue: max
+    # GitHub-hosted, not Blacksmith: this job holds the GPG signing key and the App
+    # token that bypasses the branch ruleset. RELEASE_RUNNERS moves it without
+    # editing this file.
+    runs-on: ${{ vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }}
+    permissions:
+      contents: read
+      packages: write # helm push to GHCR with the job token
+    env:
+      # A step's `if` cannot read secrets; it reads this.
+      HAS_DOCKERHUB: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        chart: ${{ fromJson(needs.detect.outputs.matrix) }}
+    steps:
+      # Scoped to this repository and to contents: the token checks out and pushes
+      # the release commit and its tag. The App bypasses the branch ruleset, so an
+      # unscoped token would reach every repository the App is installed on.
+      - name: Generate GitHub App Token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+          # Later steps authenticate with an env-scoped credential helper, so the
+          # token is never written to .git/config for every later step to read.
+          persist-credentials: false
+
+      - name: Update to the branch tip
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          BRANCH: ${{ github.ref_name }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: '!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$GITHUB_TOKEN"; fi; }; f'
+        run: git pull --quiet --ff-only origin "${BRANCH}"
+
+      - name: Set up Helm
+        id: setup-helm
+        continue-on-error: true
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ inputs.helm_version }}
+
+      # The download from get.helm.sh fails now and then; Homebrew is the fallback,
+      # and only for `latest`, because it cannot install a pinned version.
+      - name: Set up Homebrew
+        if: steps.setup-helm.outcome == 'failure' && inputs.helm_version == 'latest'
+        uses: Homebrew/actions/setup-homebrew@f119db709c0cd61731df77f0dd22c87511ee9b6a
+
+      - name: Install Helm from Homebrew
+        if: steps.setup-helm.outcome == 'failure'
+        env:
+          HELM_VERSION: ${{ inputs.helm_version }}
+        run: |
+          set -euo pipefail
+          if [ "${HELM_VERSION}" != latest ]; then
+            echo "::error::azure/setup-helm could not install Helm ${HELM_VERSION}, and the Homebrew fallback installs only the latest"
+            exit 1
+          fi
+          brew install helm
+
+      - name: Helm dependency update
+        env:
+          CHART_DIR: ${{ matrix.chart.working_dir }}
+        run: helm dependency update "${CHART_DIR}"
+
+      - name: Helm lint
+        env:
+          CHART_DIR: ${{ matrix.chart.working_dir }}
+          CI_VALUES: ${{ inputs.lint_ci_values }}
+        run: |
+          set -euo pipefail
+          values=()
+          if [ "${CI_VALUES}" = true ] && [ -d "${CHART_DIR}/ci" ]; then
+            for f in "${CHART_DIR}"/ci/*.yaml; do
+              [ -e "$f" ] && values+=(-f "$f")
+            done
+          fi
+          helm lint "${CHART_DIR}" "${values[@]}"
+
+      # Builds the dependencies and renders the chart with its sample values under
+      # every release name the collapse rules check.
+      - name: Render gate
+        if: inputs.enable_render_gate
+        uses: LerianStudio/shared-workflows-public/src/lint/helm-chart-standard@v1
+        with:
+          mode: render-gate
+          charts: ${{ matrix.chart.name }}
+          sample-values-dir: ${{ inputs.render_values_dir }}
+
+      - name: helm-unittest
+        if: inputs.enable_unittest
+        env:
+          CHART_DIR: ${{ matrix.chart.working_dir }}
+          HELM_UNITTEST_VERSION: ${{ inputs.unittest_version }}
+          # Primary-key fingerprint of the helm-unittest release signing key,
+          # reviewed out of band. Pinned here, a compromised upstream repository
+          # cannot swap in a matching key and signature pair.
+          HELM_UNITTEST_KEY_FINGERPRINT: "853008CD0B0A5A2DA04FF8A5616AD47F65B54AC7"
+        run: |
+          set -euo pipefail
+          if [[ ! -d "${CHART_DIR}/tests" ]]; then
+            echo "No tests/ directory in ${CHART_DIR} — nothing to run."
+            exit 0
+          fi
+          if [[ ! "${HELM_UNITTEST_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::unittest_version '${HELM_UNITTEST_VERSION}' is not X.Y.Z"
+            exit 1
+          fi
+
+          # The release tarball ships a .prov signed with the project's published
+          # key. The key is imported into an isolated GNUPGHOME, checked against the
+          # pinned fingerprint, and only that key goes into the keyring
+          # `helm plugin install --verify` uses. A warm runner's plugin is reused
+          # only when it matches the version. (The first fingerprint record of
+          # `gpg --with-colons` is the primary key's.)
+          installed="$(helm plugin list 2>/dev/null | awk '$1 == "unittest" { print $2 }')"
+          if [[ "${installed}" != "${HELM_UNITTEST_VERSION}" ]]; then
+            if [[ -n "${installed}" ]]; then
+              helm plugin uninstall unittest
+            fi
+            GNUPGHOME="$(mktemp -d)"
+            export GNUPGHOME
+            chmod 700 "${GNUPGHOME}"
+            curl -fsSL "https://raw.githubusercontent.com/helm-unittest/helm-unittest/v${HELM_UNITTEST_VERSION}/public-key.asc" | gpg --import
+            gpg --with-colons --fingerprint | awk -F: '$1 ~ /^fp[r]$/ && !seen { seen = 1; print $10 }' | grep -qx "${HELM_UNITTEST_KEY_FINGERPRINT}"
+            gpg --export "${HELM_UNITTEST_KEY_FINGERPRINT}" > "${GNUPGHOME}/helm-unittest.gpg"
+            helm plugin install --verify --keyring "${GNUPGHOME}/helm-unittest.gpg" "https://github.com/helm-unittest/helm-unittest/releases/download/v${HELM_UNITTEST_VERSION}/unittest-${HELM_UNITTEST_VERSION}.tgz"
+          fi
+          helm plugin list | awk '$1 == "unittest" { print $2 }' | grep -qx "${HELM_UNITTEST_VERSION}"
+
+          helm unittest "${CHART_DIR}"
+
+          # A library chart renders nothing; its suite runs against the consumer fixture.
+          if [[ -f "${CHART_DIR}/tests/fixture/Chart.yaml" ]]; then
+            helm dependency update "${CHART_DIR}/tests/fixture"
+            helm unittest "${CHART_DIR}/tests/fixture"
+          fi
+
+      - name: Log in to Docker Hub
+        if: env.HAS_DOCKERHUB == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # `helm registry login` writes Helm's own registry config, which the Docker
+      # CLI never reads; the image refs check inspects manifests through the Docker
+      # CLI, so GHCR gets both logins.
+      - name: Log in to GHCR (Docker CLI)
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ github.token }}
+
+      - name: Log in to the OCI registries (Helm)
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "${GHCR_TOKEN}" | helm registry login ghcr.io -u "${OWNER}" --password-stdin
+          if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
+            printf '%s' "${DOCKERHUB_TOKEN}" | helm registry login registry-1.docker.io -u "${DOCKERHUB_USERNAME}" --password-stdin
+          fi
+
+      # helm lint and the render gate prove the chart is well-formed; neither looks
+      # at whether the images it points to were ever published. Failing here leaves
+      # the chart unpublished: the tag and the push happen inside semantic-release.
+      - name: Verify referenced images exist
+        if: inputs.enable_image_refs
+        uses: LerianStudio/shared-workflows-public/src/validate/helm-image-refs@v1
+        with:
+          chart-path: ${{ matrix.chart.working_dir }}
+          values-file: ${{ inputs.render_values_dir }}/${{ matrix.chart.name }}.yaml
+          dry-run: ${{ inputs.dry_run }}
+
+      - name: Refuse prerelease app versions in a stable chart
+        if: inputs.enable_prerelease_refusal
+        env:
+          CHART_NAME: ${{ matrix.chart.name }}
+          CHART_DIR: ${{ matrix.chart.working_dir }}
+          ALLOWLIST: ${{ inputs.prerelease_allowlist }}
+        run: |
+          set -euo pipefail
+          if [ -f "${ALLOWLIST}" ] && sed -E 's/[[:space:]]*#.*//; s/[[:space:]]+$//' "${ALLOWLIST}" | grep -qxF "${CHART_NAME}"; then
+            echo "${CHART_NAME} is in ${ALLOWLIST}; prerelease app versions allowed"
+            exit 0
+          fi
+          PRE='-(alpha|beta|rc)([^[:alpha:]]|$)'
+          HITS=$( { grep -nE "^appVersion:.*${PRE}" "${CHART_DIR}/Chart.yaml" | sed "s|^|Chart.yaml:|"
+                    grep -nE "^[[:space:]]*(tag|image[[:alnum:]]*):.*${PRE}" "${CHART_DIR}/values.yaml" | sed "s|^|values.yaml:|"; } || true)
+          if [ -n "${HITS}" ]; then
+            echo "::error::${CHART_NAME} would release as stable with a prerelease app version. Pin a stable one, or list the chart in ${ALLOWLIST}:"
+            echo "${HITS}"
+            exit 1
+          fi
+
+      - name: Import GPG key
+        uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd # v7
+        with:
+          gpg_private_key: ${{ secrets.GPG_KEY }}
+          passphrase: ${{ secrets.GPG_KEY_PASSWORD }}
+          git_committer_name: ${{ secrets.GIT_USER_NAME }}
+          git_committer_email: ${{ secrets.GIT_USER_EMAIL }}
+          git_config_global: true
+          git_user_signingkey: true
+          git_commit_gpgsign: true
+
+      # semantic-release (cosmiconfig, searchStrategy "none") reads its config from
+      # the cwd only, and the cwd is the chart dir: that is what lets
+      # semantic-release-monorepo scope the commits to this chart. So the config is
+      # placed there, and every path in it is relative to the chart dir.
+      #
+      # committed: byte-identical copy; the file pushes the package itself.
+      # template: tagFormat, the helm3 chartPath and the git assets are set, and the
+      #   template's @semantic-release/exec entry is replaced by one whose prepareCmd
+      #   packages the chart and pushes it to every oci_registries target. prepare
+      #   runs before the tag exists, so a failed push leaves no tag behind. On a
+      #   chart line branch the branch is appended with its range.
+      - name: Place the .releaserc
+        env:
+          CHART_NAME: ${{ matrix.chart.name }}
+          CHART_DIR: ${{ matrix.chart.working_dir }}
+          SOURCE: ${{ inputs.releaserc_source }}
+          RELEASERC: ${{ inputs.releaserc_path }}
+          REGISTRIES: ${{ inputs.oci_registries }}
+          BRANCH: ${{ github.ref_name }}
+          CHART_LINE_RANGE: ${{ needs.detect.outputs.chart_line_range }}
+        run: |
+          set -euo pipefail
+
+          # cosmiconfig reads .releaserc before .releaserc.json, so a config committed
+          # inside the chart would silently win over the one placed here.
+          for existing in "${CHART_DIR}"/.releaserc "${CHART_DIR}"/.releaserc.*; do
+            if [ -e "${existing}" ]; then
+              echo "::error::${existing} exists — the release config is ${RELEASERC}, a chart may not carry its own"
+              exit 1
+            fi
+          done
+          if [ ! -f "${RELEASERC}" ]; then
+            echo "::error::${RELEASERC} not found"
+            exit 1
+          fi
+          TARGET="${CHART_DIR}/.releaserc.json"
+
+          if [ "${SOURCE}" = committed ]; then
+            cp "${RELEASERC}" "${TARGET}"
+          else
+            # No "${" anywhere in the command: @semantic-release/exec runs it through
+            # a lodash template first, which would expand it.
+            PUSHES=""
+            while IFS= read -r target; do
+              target="${target//[[:space:]]/}"
+              [ -z "${target}" ] && continue
+              PUSHES="${PUSHES} && helm push \"\$1\" ${target}"
+            done <<< "${REGISTRIES}"
+            PREPARE="PACKAGE_DIR=\$(mktemp -d) && STAGE=\$(mktemp -d)/\$(basename \"\$PWD\") && cp -R . \"\$STAGE\" && rm -f \"\$STAGE/.releaserc.json\" \"\$STAGE/package.json\" \"\$STAGE/package-lock.json\" && helm package \"\$STAGE\" --destination \"\$PACKAGE_DIR\" && set -- \"\$PACKAGE_DIR\"/*.tgz && [ \"\$#\" -eq 1 ]${PUSHES}"
+
+            jq -e '[.plugins[] | if type == "array" then .[0] else . end] as $p
+                   | ($p | index("semantic-release-helm3")) != null and ($p | index("@semantic-release/git")) != null' \
+              "${RELEASERC}" >/dev/null || {
+              echo "::error::${RELEASERC} must list semantic-release-helm3 and @semantic-release/git"
+              exit 1
+            }
+
+            # shellcheck disable=SC2016 # ${version} is semantic-release's, not the shell's
+            jq --arg tagFormat "${CHART_NAME}-v\${version}" --arg prepare "${PREPARE}" '
+              def name: if type == "array" then .[0] else . end;
+              def opts: if type == "array" then (.[1] // {}) else {} end;
+              .tagFormat = $tagFormat
+              | .plugins |= (
+                  map(select(name != "@semantic-release/exec"))
+                  | map(
+                      if name == "semantic-release-helm3" then [name, (opts + {chartPath: "."})]
+                      elif name == "@semantic-release/git" then [name, (opts + {assets: ["Chart.yaml"]})]
+                      else . end)
+                  | (map(name) | index("semantic-release-helm3")) as $i
+                  | .[: $i + 1] + [["@semantic-release/exec", {prepareCmd: $prepare}]] + .[$i + 1 :]
+                )' "${RELEASERC}" > "${TARGET}"
+
+            # A chart line keeps its next version inside its range (5.7.x -> 5.7.1).
+            if [ -n "${CHART_LINE_RANGE}" ]; then
+              jq --arg name "${BRANCH}" --arg range "${CHART_LINE_RANGE}" \
+                '.branches = ([.branches[] | select((type == "object" and .name == $name) or . == $name | not)] + [{name: $name, range: $range, channel: $range}])' \
+                "${TARGET}" > "${TARGET}.tmp"
+              mv "${TARGET}.tmp" "${TARGET}"
+            fi
+          fi
+          jq . "${TARGET}"
+
+      # semantic-release-monorepo finds the package directory through the nearest
+      # package.json, and its name IS the tag prefix. `npm init -y` rewrites some
+      # names (a leading "node-", a trailing ".js"), so a mismatch fails here
+      # instead of cutting `<other>-v*` tags.
+      - name: Init ephemeral package.json
+        working-directory: ${{ matrix.chart.working_dir }}
+        env:
+          CHART_NAME: ${{ matrix.chart.name }}
+        run: |
+          set -euo pipefail
+          [ -f package.json ] || npm init -y >/dev/null
+          NAME=$(jq -r '.name // ""' package.json)
+          if [ "${NAME}" != "${CHART_NAME}" ]; then
+            echo "::error::package.json names '${NAME}', not '${CHART_NAME}' — the tags would be cut as ${NAME}-v*"
+            exit 1
+          fi
+
+      # semantic-release refuses to publish when the remote branch moved after the
+      # checkout, and the steps above take minutes: a merge in that window silently
+      # drops this release. Catch up right before it, but only when nothing the
+      # steps above consumed changed upstream (the chart and catch_up_paths);
+      # otherwise the release would ship inputs the gates never saw.
+      - name: Catch up with the branch before releasing
+        if: inputs.enable_catch_up
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          BRANCH: ${{ github.ref_name }}
+          CHART_DIR: ${{ matrix.chart.working_dir }}
+          CATCH_UP_PATHS: ${{ inputs.catch_up_paths }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: '!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$GITHUB_TOKEN"; fi; }; f'
+        run: |
+          set -euo pipefail
+          git fetch --quiet origin "${BRANCH}"
+          if git merge-base --is-ancestor "origin/${BRANCH}" HEAD; then
+            exit 0
+          fi
+          RELEASE_INPUTS=("${CHART_DIR}")
+          while IFS= read -r p; do
+            [ -n "${p}" ] && RELEASE_INPUTS+=("${p}")
+          done <<< "${CATCH_UP_PATHS}"
+          if git diff --quiet HEAD "origin/${BRANCH}" -- "${RELEASE_INPUTS[@]}"; then
+            git merge --ff-only --quiet "origin/${BRANCH}"
+            echo "::notice::${BRANCH} moved during the build without touching ${RELEASE_INPUTS[*]}; fast-forwarded to $(git rev-parse --short HEAD)"
+          else
+            echo "::warning::${BRANCH} moved and changed $(git diff --name-only HEAD "origin/${BRANCH}" -- "${RELEASE_INPUTS[@]}" | tr '\n' ' '); not fast-forwarding, so semantic-release will skip this chart"
+          fi
+
+      - name: Semantic release
+        id: semantic
+        uses: cycjimmy/semantic-release-action@ad51787758d9654d5a75150a89a6fa9b3ccef95e # v8.1.4
+        with:
+          working_directory: ${{ matrix.chart.working_dir }}
+          ci: false
+          dry_run: ${{ inputs.dry_run }}
+          semantic_version: ${{ inputs.semantic_version }}
+          extra_plugins: |
+            conventional-changelog-conventionalcommits@v7.0.2
+            semantic-release-monorepo@8.0.2
+            semantic-release-helm3
+            @semantic-release/exec@6.0.3
+            @semantic-release/git
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          # semantic-release first pushes to the plain repository URL and embeds the
+          # token in the URL (and so in git's argv) only when that fails. This
+          # env-scoped helper makes the plain URL authenticate.
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: '!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$GITHUB_TOKEN"; fi; }; f'
+          GIT_AUTHOR_NAME: ${{ secrets.GIT_USER_NAME }}
+          GIT_AUTHOR_EMAIL: ${{ secrets.GIT_USER_EMAIL }}
+          GIT_COMMITTER_NAME: ${{ secrets.GIT_USER_NAME }}
+          GIT_COMMITTER_EMAIL: ${{ secrets.GIT_USER_EMAIL }}
+
+      # In a dry run semantic-release still reports the version it would cut.
+      - name: Dry run summary
+        if: inputs.dry_run
+        env:
+          CHART_NAME: ${{ matrix.chart.name }}
+          NEXT: ${{ steps.semantic.outputs.new_release_version }}
+          LAST: ${{ steps.semantic.outputs.last_release_version }}
+        run: |
+          echo "::notice::dry run — ${CHART_NAME}: last ${LAST:-none}, next ${NEXT:-none}; nothing was tagged or pushed"
+          {
+            echo "### ${CHART_NAME} (dry run)"
+            echo ""
+            echo "| Last | Next |"
+            echo "|---|---|"
+            echo "| \`${LAST:-none}\` | \`${NEXT:-none}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # semantic-release exits 0 without publishing when the branch moved after the
+      # checkout. A leg that published nothing while behind origin is a dropped
+      # release: fail it so it is seen.
+      - name: Fail when the release was skipped because the branch moved
+        if: inputs.enable_catch_up && !inputs.dry_run && steps.semantic.outputs.new_release_published != 'true'
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          BRANCH: ${{ github.ref_name }}
+          CHART_NAME: ${{ matrix.chart.name }}
+          CHART_DIR: ${{ matrix.chart.working_dir }}
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: credential.https://github.com.helper
+          GIT_CONFIG_VALUE_0: '!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$GITHUB_TOKEN"; fi; }; f'
+        run: |
+          set -euo pipefail
+          git fetch --quiet origin "${BRANCH}"
+          if ! git merge-base --is-ancestor "origin/${BRANCH}" HEAD; then
+            echo "::error::${BRANCH} moved during the run and ${CHART_NAME} published nothing; it releases with the next change merged under ${CHART_DIR}"
+            exit 1
+          fi
+
+      # A matrix cannot report a value per leg (every leg writes the same job
+      # output and the last one wins), so each leg leaves its result as an artifact.
+      - name: Record what this leg published
+        if: ${{ !inputs.dry_run && steps.semantic.outputs.new_release_published == 'true' }}
+        env:
+          CHART: ${{ matrix.chart.name }}
+          CHART_DIR: ${{ matrix.chart.working_dir }}
+          VERSION: ${{ steps.semantic.outputs.new_release_version }}
+        run: |
+          set -euo pipefail
+          # The published artifact is the Chart.yaml name, which may differ from the
+          # directory (charts/midaz publishes as midaz-helm).
+          artifact=$(awk '
+            /^name:/ {
+              sub(/^name:[ \t]*/, ""); sub(/[ \t]*#.*$/, "")
+              gsub(/^["'"'"']|["'"'"']$/, ""); sub(/[ \t]+$/, "")
+              print; exit
+            }' "${CHART_DIR}/Chart.yaml")
+          if [ -z "${artifact}" ]; then
+            echo "::error::Could not read the chart name from ${CHART_DIR}/Chart.yaml"
+            exit 1
+          fi
+          mkdir -p "${RUNNER_TEMP}/published"
+          jq -n --arg name "${CHART}" --arg artifact "${artifact}" --arg version "${VERSION}" \
+            '{name: $name, artifact: $artifact, version: $version}' \
+            | tee "${RUNNER_TEMP}/published/${CHART}.json"
+
+      - name: Upload what this leg published
+        if: ${{ !inputs.dry_run && steps.semantic.outputs.new_release_published == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: helm-chart-release-published-${{ needs.detect.outputs.call_id }}-${{ matrix.chart.name }}
+          path: ${{ runner.temp }}/published/${{ matrix.chart.name }}.json
+          retention-days: 1
+
+  collect:
+    name: Collect Published Charts
+    needs: [detect, release]
+    # A failed leg must not cost the charts that did publish their downstream steps,
+    # and a run with nothing in scope still answers [] rather than an empty output.
+    if: ${{ !cancelled() }}
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    permissions:
+      contents: read
+    outputs:
+      published_charts: ${{ steps.collect.outputs.published_charts }}
+      has_published: ${{ steps.collect.outputs.has_published }}
+    steps:
+      - name: Download what each leg published
+        if: ${{ !inputs.dry_run && needs.detect.outputs.call_id != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: helm-chart-release-published-${{ needs.detect.outputs.call_id }}-*
+          path: ${{ runner.temp }}/published
+          merge-multiple: true
+
+      - name: Collect them into one list
+        id: collect
+        run: |
+          set -euo pipefail
+          # download-artifact creates no directory when the pattern matches nothing,
+          # which is the normal outcome of a run that published nothing.
+          mkdir -p "${RUNNER_TEMP}/published"
+          LIST=$(find "${RUNNER_TEMP}/published" -name '*.json' -type f -print0 \
+            | sort -z \
+            | xargs -0 --no-run-if-empty jq -s -c '.')
+          LIST=${LIST:-[]}
+          HAS=false
+          [ "${LIST}" != "[]" ] && HAS=true
+          {
+            echo "published_charts=${LIST}"
+            echo "has_published=${HAS}"
+          } >> "$GITHUB_OUTPUT"
+          printf '%s' "${LIST}" | jq .
