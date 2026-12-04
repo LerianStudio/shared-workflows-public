@@ -426,6 +426,25 @@ jobs:
       - name: Test reusable configuration and install loop
         run: bash tests/helm-install-test/test-install-loop.sh
 
+  # ----------------- Helm Chart Release Tests -----------------
+  helm-chart-release-tests:
+    name: Helm Chart Release Tests
+    runs-on: ${{ vars.PUBLIC_RUNNERS || vars.FALLBACK_RUNNERS }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lint release step tests
+        run: shellcheck tests/helm-chart-release/*.sh
+
+      # The reusable's chart line and .releaserc steps, run as written (yq from the runner image).
+      - name: Test chart line restrict and .releaserc placement
+        run: bash tests/helm-chart-release/test-release-steps.sh
+
   # ----------------- Changed Paths Tests -----------------
   changed-paths-tests:
     name: Changed Paths Tests
@@ -923,6 +942,7 @@ jobs:
       - helm-alpha-release-tests
       - helm-chart-standard-tests
       - helm-install-test-tests
+      - helm-chart-release-tests
       - changed-paths-tests
       - trivy-install-tests
       - non-doc-changes-tests
