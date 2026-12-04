@@ -107,6 +107,11 @@ on:
         required: false
         type: string
         default: "23.0.8"
+      charts:
+        description: Dry run only. Comma- or newline-separated chart directories to run instead of the ones the push changed, for a smoke test from a dispatch
+        required: false
+        type: string
+        default: ""
       dry_run:
         description: Run every gate and semantic-release in dry-run mode, print the next version per chart, and publish nothing (no tag, no push, no published_charts)
         required: false
@@ -179,6 +184,8 @@ jobs:
           REGISTRIES: ${{ inputs.oci_registries }}
           CHARTS_PATH: ${{ inputs.charts_path }}
           RENDER_GATE: ${{ inputs.enable_render_gate }}
+          CHARTS: ${{ inputs.charts }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           case "${SOURCE}" in
@@ -218,9 +225,54 @@ jobs:
             exit 1
           fi
           echo "path_level=2" >> "$GITHUB_OUTPUT"
+          # A chart list overrides detection, so it is for a smoke test only: a real
+          # release always follows what the push changed.
+          if [ -n "${CHARTS}" ]; then
+            if [ -z "$(printf '%s' "${CHARTS}" | tr -d '[:space:],')" ]; then
+              echo "::error::charts names no chart; list chart directories or leave it empty"
+              exit 1
+            fi
+            if [ "${DRY_RUN}" != "true" ]; then
+              echo "::error::charts is for a dry run; set dry_run: true or leave charts empty"
+              exit 1
+            fi
+          fi
+
+      - name: Checkout
+        if: inputs.charts != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Charts given by the caller
+        id: given
+        if: inputs.charts != ''
+        env:
+          CHARTS: ${{ inputs.charts }}
+          CHARTS_PATH: ${{ inputs.charts_path }}
+        run: |
+          set -euo pipefail
+          MATRIX='[]'
+          while IFS= read -r chart; do
+            chart="${chart//[[:space:]]/}"
+            [ -z "${chart}" ] && continue
+            if [[ ! "${chart}" =~ ^[A-Za-z0-9._-]+$ ]] || [ ! -f "${CHARTS_PATH}/${chart}/Chart.yaml" ]; then
+              echo "::error::charts entry '${chart}' is not a chart directory under ${CHARTS_PATH}/"
+              exit 1
+            fi
+            MATRIX=$(jq -c --arg n "${chart}" --arg d "${CHARTS_PATH}/${chart}" \
+              '. + [{name: $n, working_dir: $d}] | unique_by(.name)' <<< "${MATRIX}")
+          done < <(printf '%s\n' "${CHARTS}" | tr ',' '\n')
+          if [ "${MATRIX}" = "[]" ]; then
+            echo "::error::charts names no chart"
+            exit 1
+          fi
+          echo "::notice::dry run over the given charts: $(jq -r '[.[].name] | join(", ")' <<< "${MATRIX}")"
+          echo "matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
 
       - name: Get changed paths
         id: changed-paths
+        if: inputs.charts == ''
         uses: LerianStudio/shared-workflows-public/src/config/changed-paths@v1
         with:
           filter-paths: ${{ inputs.charts_path }}
@@ -235,7 +287,7 @@ jobs:
       - name: Restrict matrix on chart line branches
         id: restrict
         env:
-          MATRIX: ${{ steps.changed-paths.outputs.matrix }}
+          MATRIX: ${{ inputs.charts != '' && steps.given.outputs.matrix || steps.changed-paths.outputs.matrix }}
           REF_NAME: ${{ github.ref_name }}
           SOURCE: ${{ inputs.releaserc_source }}
           RELEASERC: ${{ inputs.releaserc_path }}
