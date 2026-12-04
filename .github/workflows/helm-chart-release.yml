@@ -164,7 +164,14 @@ jobs:
       matrix: ${{ steps.restrict.outputs.matrix }}
       has_charts: ${{ steps.restrict.outputs.has_charts }}
       chart_line_range: ${{ steps.restrict.outputs.chart_line_range }}
+      call_id: ${{ steps.call-id.outputs.id }}
     steps:
+      # Artifacts belong to the caller's run, so a caller that invokes this workflow
+      # twice would read the other call's records. This id scopes them to one call.
+      - name: Call id
+        id: call-id
+        run: echo "id=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')" >> "$GITHUB_OUTPUT"
+
       - name: Validate inputs
         id: inputs
         env:
@@ -756,7 +763,7 @@ jobs:
         if: ${{ !inputs.dry_run && steps.semantic.outputs.new_release_published == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: helm-chart-release-published-${{ matrix.chart.name }}
+          name: helm-chart-release-published-${{ needs.detect.outputs.call_id }}-${{ matrix.chart.name }}
           path: ${{ runner.temp }}/published/${{ matrix.chart.name }}.json
           retention-days: 1
 
@@ -774,9 +781,10 @@ jobs:
       has_published: ${{ steps.collect.outputs.has_published }}
     steps:
       - name: Download what each leg published
+        if: ${{ !inputs.dry_run && needs.detect.outputs.call_id != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: helm-chart-release-published-*
+          pattern: helm-chart-release-published-${{ needs.detect.outputs.call_id }}-*
           path: ${{ runner.temp }}/published
           merge-multiple: true
 

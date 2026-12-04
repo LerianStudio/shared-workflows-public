@@ -244,7 +244,7 @@ The release job holds the GPG key and an App token that bypasses the branch rule
 ## Notes
 
 - A leg that fails does not stop the others (`fail-fast: false`), and `collect` still reports what the others published.
-- Each leg's record is the artifact `helm-chart-release-published-<chart>`, kept one day.
+- Each leg's record is the artifact `helm-chart-release-published-<call id>-<chart>`, kept one day. The call id is random per invocation, so two calls in one caller run never read each other's records, and a dry run collects nothing.
 - The plugin versions are pinned in the workflow: `semantic-release-monorepo@8.0.2`, `@semantic-release/exec@6.0.3`, `conventional-changelog-conventionalcommits@v7.0.2`.
 
 ## Related
