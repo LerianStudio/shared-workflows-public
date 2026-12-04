@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.21.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.21.0)
+
+✨ Features:
+- New reusable workflow `helm-chart-release.yml` is available for chart repositories, with a caller example for each repo described in `docs/helm-chart-release.md`. (#83, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.20.1...v1.21.0)
+
+---
+
 ## [1.20.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.20.1)
 
 🛠️ Fixes:
