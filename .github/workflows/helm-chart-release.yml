@@ -227,9 +227,15 @@ jobs:
           echo "path_level=2" >> "$GITHUB_OUTPUT"
           # A chart list overrides detection, so it is for a smoke test only: a real
           # release always follows what the push changed.
-          if [ -n "$(printf '%s' "${CHARTS}" | tr -d '[:space:],')" ] && [ "${DRY_RUN}" != "true" ]; then
-            echo "::error::charts is for a dry run; set dry_run: true or leave charts empty"
-            exit 1
+          if [ -n "${CHARTS}" ]; then
+            if [ -z "$(printf '%s' "${CHARTS}" | tr -d '[:space:],')" ]; then
+              echo "::error::charts names no chart; list chart directories or leave it empty"
+              exit 1
+            fi
+            if [ "${DRY_RUN}" != "true" ]; then
+              echo "::error::charts is for a dry run; set dry_run: true or leave charts empty"
+              exit 1
+            fi
           fi
 
       - name: Checkout
@@ -257,6 +263,10 @@ jobs:
             MATRIX=$(jq -c --arg n "${chart}" --arg d "${CHARTS_PATH}/${chart}" \
               '. + [{name: $n, working_dir: $d}] | unique_by(.name)' <<< "${MATRIX}")
           done < <(printf '%s\n' "${CHARTS}" | tr ',' '\n')
+          if [ "${MATRIX}" = "[]" ]; then
+            echo "::error::charts names no chart"
+            exit 1
+          fi
           echo "::notice::dry run over the given charts: $(jq -r '[.[].name] | join(", ")' <<< "${MATRIX}")"
           echo "matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
 

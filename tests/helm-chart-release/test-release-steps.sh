@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs the "Restrict matrix on chart line branches" and "Place the .releaserc" steps of
+# Runs the "Validate inputs", "Charts given by the caller", "Restrict matrix on chart
+# line branches" and "Place the .releaserc" steps of
 # helm-chart-release.yml as written, against fixture configs.
 # Requires bash, jq and mikefarah/yq v4.
 # shellcheck disable=SC2015,SC2016 # `ok || no` reporting; literal ${...} in expected values
@@ -13,7 +14,9 @@ WORK=$(mktemp -d)
 trap 'rm -rf "${WORK}"' EXIT
 step detect "Restrict matrix on chart line branches" > "${WORK}/restrict.sh"
 step release "Place the .releaserc" > "${WORK}/place.sh"
-for s in restrict place; do
+step detect "Validate inputs" > "${WORK}/inputs.sh"
+step detect "Charts given by the caller" > "${WORK}/given.sh"
+for s in restrict place inputs given; do
   [[ -s "${WORK}/${s}.sh" && "$(cat "${WORK}/${s}.sh")" != null ]] || { echo "not ok - step ${s} not found" >&2; exit 1; }
 done
 
@@ -36,6 +39,43 @@ cat > "${WORK}/template.json" <<'JSON'
   ["@semantic-release/git",{"message":"chore(release): ${nextRelease.version}","assets":["charts/chart-name/Chart.yaml"]}]]}
 JSON
 printf '{"plugins":["semantic-release-helm3"]}\n' > "${WORK}/nogit.json"
+
+# ----------------- Validate inputs: charts -----------------
+inputs() { # charts dry_run; sets RC
+  : > "${WORK}/gh_out"
+  RC=0
+  ( cd "${WORK}" && SOURCE=template REGISTRIES=oci://ghcr.io/lerianstudio CHARTS_PATH=charts RENDER_GATE=true \
+      CHARTS="$1" DRY_RUN="$2" GITHUB_OUTPUT="${WORK}/gh_out" bash "${WORK}/inputs.sh" ) > "${WORK}/log" 2>&1 || RC=$?
+}
+
+inputs "" false
+[[ ${RC} -eq 0 ]] && ok "no charts list passes" || no "no charts list passes"
+inputs "midaz" true
+[[ ${RC} -eq 0 ]] && ok "charts with dry_run passes" || no "charts with dry_run passes"
+inputs "midaz" false
+[[ ${RC} -ne 0 ]] && grep -q 'is for a dry run' "${WORK}/log" && ok "charts without dry_run is refused" || no "charts without dry_run is refused"
+inputs " , " true
+[[ ${RC} -ne 0 ]] && grep -q 'names no chart' "${WORK}/log" && ok "a separator-only charts list is refused" || no "a separator-only charts list is refused"
+
+# ----------------- Charts given by the caller -----------------
+mkdir -p "${WORK}/charts/midaz" "${WORK}/charts/tracer"
+touch "${WORK}/charts/midaz/Chart.yaml" "${WORK}/charts/tracer/Chart.yaml"
+given() { # charts; sets RC
+  : > "${WORK}/gh_out"
+  RC=0
+  ( cd "${WORK}" && CHARTS="$1" CHARTS_PATH=charts GITHUB_OUTPUT="${WORK}/gh_out" bash "${WORK}/given.sh" ) > "${WORK}/log" 2>&1 || RC=$?
+}
+
+given "midaz, tracer"
+[[ ${RC} -eq 0 && "$(out matrix)" == "${MATRIX_TWO}" ]] && ok "a comma list builds the matrix" || no "a comma list builds the matrix"
+given $'tracer\nmidaz\nmidaz'
+[[ ${RC} -eq 0 && "$(out matrix)" == "${MATRIX_TWO}" ]] && ok "a newline list is deduplicated" || no "a newline list is deduplicated"
+given "midaz,ledger"
+[[ ${RC} -ne 0 ]] && grep -q "'ledger' is not a chart directory" "${WORK}/log" && ok "a missing chart is refused" || no "a missing chart is refused"
+given "../midaz"
+[[ ${RC} -ne 0 ]] && ok "a path outside charts_path is refused" || no "a path outside charts_path is refused"
+given ","
+[[ ${RC} -ne 0 ]] && grep -q 'names no chart' "${WORK}/log" && ok "an empty list is refused" || no "an empty list is refused"
 
 # ----------------- Restrict -----------------
 restrict() { # ref source matrix [releaserc]; sets RC
