@@ -10,3 +10,11 @@ self-hosted-runner:
     - blacksmith-4vcpu-ubuntu-2404
     - blacksmith-8vcpu-ubuntu-2404
     - blacksmith-16vcpu-ubuntu-2404
+
+# actionlint 1.7.12 does not know concurrency's `queue` key yet. GitHub accepts it,
+# and LerianStudio/helm's release.yml has run with `queue: max` in production. The
+# ignore is scoped to the one file and the one message.
+paths:
+  .github/workflows/helm-chart-release.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'

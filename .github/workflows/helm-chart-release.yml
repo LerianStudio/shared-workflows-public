@@ -26,7 +26,7 @@ on:
   workflow_call:
     inputs:
       charts_path:
-        description: Directory holding the charts, relative to the repository root, without a trailing slash
+        description: Directory holding the charts, one directory at the repository root. Anything but charts needs enable_render_gate false
         required: false
         type: string
         default: "charts"
@@ -171,6 +171,7 @@ jobs:
           SOURCE: ${{ inputs.releaserc_source }}
           REGISTRIES: ${{ inputs.oci_registries }}
           CHARTS_PATH: ${{ inputs.charts_path }}
+          RENDER_GATE: ${{ inputs.enable_render_gate }}
         run: |
           set -euo pipefail
           case "${SOURCE}" in
@@ -199,13 +200,17 @@ jobs:
               echo "::error::releaserc_source must be committed or template, not '${SOURCE}'"
               exit 1 ;;
           esac
-          if [[ ! "${CHARTS_PATH}" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ ]]; then
-            echo "::error::charts_path '${CHARTS_PATH}' must be a relative path without a trailing slash"
+          # One directory at the repository root: changed-paths names a chart after
+          # the second path segment, and the render gate reads <root>/charts.
+          if [[ ! "${CHARTS_PATH}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::charts_path '${CHARTS_PATH}' must be one directory at the repository root, such as charts"
             exit 1
           fi
-          # changed-paths keeps the first N segments; a chart is one below charts_path.
-          IFS=/ read -ra parts <<< "${CHARTS_PATH}"
-          echo "path_level=$(( ${#parts[@]} + 1 ))" >> "$GITHUB_OUTPUT"
+          if [ "${RENDER_GATE}" = "true" ] && [ "${CHARTS_PATH}" != "charts" ]; then
+            echo "::error::the render gate reads charts/; set enable_render_gate: false to release from '${CHARTS_PATH}'"
+            exit 1
+          fi
+          echo "path_level=2" >> "$GITHUB_OUTPUT"
 
       - name: Get changed paths
         id: changed-paths
@@ -299,6 +304,9 @@ jobs:
     concurrency:
       group: helm-chart-release-${{ github.repository }}-${{ github.ref }}
       cancel-in-progress: false
+      # Without a queue GitHub keeps one pending run and cancels the one before it,
+      # and nothing re-releases that chart: detection reads only each push's diff.
+      queue: max
     # GitHub-hosted, not Blacksmith: this job holds the GPG signing key and the App
     # token that bypasses the branch ruleset. RELEASE_RUNNERS moves it without
     # editing this file.

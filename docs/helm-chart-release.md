@@ -185,7 +185,7 @@ jobs:
 
 | Input | Type | Default | Description |
 |---|---|---|---|
-| `charts_path` | string | `charts` | Directory holding the charts, without a trailing slash |
+| `charts_path` | string | `charts` | Directory holding the charts, one directory at the repository root. Anything but `charts` needs `enable_render_gate: false` |
 | `releaserc_source` | string | `committed` | `committed` or `template`; see [The .releaserc](#the-releaserc) |
 | `releaserc_path` | string | `.github/configs/.releaserc.json` | The committed config or the template |
 | `oci_registries` | string | `""` | `template` only: newline-separated `oci://<host>[/<path>]` targets. Must be empty in `committed` mode |
