@@ -102,14 +102,14 @@ on:
       HOB_BOT_SLACK_TOKEN:
         description: >-
           Slack bot token (Hob-bot) the issue-card routine posts with. Only
-          that routine receives it. Optional — without it the routine ends
+          that routine's steps use it. Optional — without it the routine ends
           with a notice and posts nothing.
         required: false
       SLACK_BOT_SEVERINO:
         description: >-
           Slack user id of Severino, the task bot the issue-card routine talks
-          to. Only that routine receives it. Optional — without it the routine
-          ends with a notice and posts nothing.
+          to. Only that routine's steps use it. Optional — without it the
+          routine ends with a notice and posts nothing.
         required: false
 
 permissions:
@@ -239,7 +239,12 @@ jobs:
         || (github.event.issue.user.type != 'Bot'
           && contains(fromJSON('["MEMBER","OWNER","COLLABORATOR"]'), github.event.issue.author_association)))
     runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
-    timeout-minutes: 5
+    # Covers the composite's worst case, so a run is never cancelled mid-thread
+    # without printing the message-ts: up to 120 s of rate limits for each of
+    # the #channel and @agent lookups, three 60 s waits for Severino, and the
+    # 30 s HTTP timeout on the posts and on the reads that end a wait (about
+    # 11.5 minutes), plus the issue read and the runner's start.
+    timeout-minutes: 15
     permissions:
       contents: read
       issues: read

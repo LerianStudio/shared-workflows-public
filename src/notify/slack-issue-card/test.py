@@ -198,17 +198,20 @@ class ConversationTest(unittest.TestCase):
                 self.run_with(fake, **env)
             self.assertEqual(fake.calls, [])
 
-    def test_severino_error_on_label_fails_with_its_text(self):
+    def test_severino_error_on_label_fails_naming_the_step(self):
         bad = "Label inválida: `security`. Use uma das labels primárias: `security`."
         fake = FakeSlack([ASK], [CREATED], [bad])
         with self.assertRaises(card.CardError) as ctx:
             self.run_with(fake)
-        self.assertIn("Label inválida", str(ctx.exception))
+        self.assertIn("while waiting for Severino to apply the label security;", str(ctx.exception))
+        self.assertNotIn("inválida", str(ctx.exception))
         self.assertEqual(ctx.exception.outputs["card-key"], "MAP-1234")
         self.assertEqual(ctx.exception.outputs["message-ts"], "1700000000.000101")
         fake = FakeSlack([ASK], [CREATED], ["Desculpe, tive um problema para atualizar a label da tarefa. :error-win:"])
-        with self.assertRaisesRegex(card.CardError, "tive um problema"):
+        with self.assertRaises(card.CardError) as ctx:
             self.run_with(fake)
+        self.assertIn("its reply is in the Slack thread", str(ctx.exception))
+        self.assertNotIn("tive um problema", str(ctx.exception))
 
     def test_timeout_at_each_wait(self):
         cases = (
@@ -409,17 +412,17 @@ class ConversationTest(unittest.TestCase):
         for author, shown in cases.items():
             self.assertEqual(card.author_link(author), shown, author)
         fake = FakeSlack([ASK], [CREATED], [labelled("security")])
-        self.run_with(fake, ISSUE_AUTHOR="bedatty", ISSUE_NUMBER="#85",
-                      ISSUE_URL="https://github.com/LerianStudio/shared-workflows-public/issues/85",
+        self.run_with(fake, ISSUE_AUTHOR="bedatty", ISSUE_NUMBER="#123",
+                      ISSUE_URL="https://github.com/LerianStudio/shared-workflows-public/issues/123",
                       ISSUE_TITLE="docs(routine): mention the issue card in the routine summary")
         self.assertEqual(
             fake.posted()[0]["text"],
             f"<@{BOT}> docs(routine): mention the issue card in the routine summary "
-            "<https://github.com/LerianStudio/shared-workflows-public/issues/85|#85>\n"
+            "<https://github.com/LerianStudio/shared-workflows-public/issues/123|#123>\n"
             "Opened by <https://github.com/bedatty|bedatty>",
         )
 
-    def test_severino_final_replies_fail_with_their_text(self):
+    def test_severino_final_replies_fail_without_their_text(self):
         replies = (
             "❌ Este canal ainda não está mapeado para um time no Lerian Map. Peça ao admin.",
             "❌ Seu email ainda não está cadastrado no Lerian Map. :error-win:",
@@ -437,12 +440,20 @@ class ConversationTest(unittest.TestCase):
                 self.run_with(fake)
             message = str(ctx.exception)
             self.assertIn("answered with an error while waiting for Severino to create the card", message)
-            self.assertIn(card.one_line(reply), message)
+            self.assertIn("its reply is in the Slack thread", message)
+            self.assertIn("message-ts 1700000000.000101", message)
+            self.assertNotIn(reply, message)
             self.assertNotIn("Timed out", message)
-        for reply in ("Tarefa não encontrada. :error-win:", "Não há usuário correspondente para *x* no sistema. :error-win:"):
+        # Severino's text can name a person (the job log may be public): it never reaches the error.
+        for reply in ("Tarefa não encontrada. :error-win:",
+                      "Não há usuário correspondente para *Maria Example* no sistema. :error-win:"):
             fake = FakeSlack([ASK], [CREATED], [reply])
-            with self.assertRaisesRegex(card.CardError, re.escape(reply)):
+            with self.assertRaises(card.CardError) as ctx:
                 self.run_with(fake)
+            message = str(ctx.exception)
+            self.assertIn("answered with an error while waiting for Severino to apply the label security", message)
+            self.assertNotIn("Maria", message)
+            self.assertNotIn(reply, message)
 
     def test_missing_and_bad_values_fail_before_any_call(self):
         for env, msg in (
@@ -469,6 +480,15 @@ class FormFieldTest(unittest.TestCase):
         self.assertEqual(card.form_field(body, "Missing"), "")
         self.assertEqual(card.form_field("### Priority\r\n\r\nlow\r\n", "Priority"), "low")
         self.assertEqual(card.form_field("### Priority\n\nhigh", "priority"), "high")
+
+    def test_headings_inside_fenced_code_are_not_sections(self):
+        logs = "### Logs\n\n```shell\n### Priority\nnot a priority\n~~~\n### Classification\n```\n\n"
+        body = logs + form_body(priority="high", classification="security")
+        self.assertEqual(card.form_field(body, "Priority"), "high")
+        self.assertEqual(card.form_field(body, "Classification"), "security")
+        tilde = "~~~~\n### Priority\nlow\n```\n~~~~\n### Priority\n\nurgent\n"
+        self.assertEqual(card.form_field(tilde, "Priority"), "urgent")
+        self.assertEqual(card.form_field("```\n### Priority\n\nlow\n", "Priority"), "")
 
 
 class ScriptTest(unittest.TestCase):

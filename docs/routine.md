@@ -67,8 +67,8 @@ valid too — the routines then run on `GITHUB_TOKEN`.
 |---|---|---|
 | `GITHUB_TOKEN` | No | Auto-injected; covers branch cleanup, label sync, workflow runs cleanup |
 | `MANAGE_TOKEN` | No | Preferred for stale PR/issue scans so the bot identity attributes the labels and comments. Falls back to `GITHUB_TOKEN` when absent. Only the stale routines receive it. |
-| `HOB_BOT_SLACK_TOKEN` | No | Slack bot token (Hob-bot, an organization secret) the issue card posts with. Only the issue card receives it; without it the job prints a `::notice::` and posts nothing. |
-| `SLACK_BOT_SEVERINO` | No | Slack user id of Severino (an organization secret), the task bot the issue card talks to. Only the issue card receives it; without it the job prints a `::notice::` and posts nothing. |
+| `HOB_BOT_SLACK_TOKEN` | No | Slack bot token (Hob-bot, an organization secret) the issue card posts with. Only the issue card's steps use it; without it the job prints a `::notice::` and posts nothing. |
+| `SLACK_BOT_SEVERINO` | No | Slack user id of Severino (an organization secret), the task bot the issue card talks to. Only the issue card's steps use it; without it the job prints a `::notice::` and posts nothing. |
 
 ## Permissions
 
@@ -195,7 +195,7 @@ jobs:
 
 ## Issue card
 
-The `issue_card` job posts an issue to Slack through the [`slack-issue-card`](../src/notify/slack-issue-card/README.md) composite, which opens a task card with Severino from the priority and classification in the issue form. It runs only when the caller passes `routine: issue-card`, never as part of `all`, so a schedule or a push never posts a card. It reads the issue (number from `issue_number` or from the event) with the run's token, under `contents: read` and `issues: read` only, and one issue's cards never run in parallel. Without `HOB_BOT_SLACK_TOKEN`, `SLACK_BOT_SEVERINO` or `issue_card_channel` it prints a `::notice::` and succeeds; with `dry_run: true` it prints the priority, classification and messages and posts nothing.
+The `issue_card` job posts an issue to Slack through the [`slack-issue-card`](../src/notify/slack-issue-card/README.md) composite, which opens a task card with Severino from the priority and classification in the issue form. It runs only when the caller passes `routine: issue-card`, never as part of `all`, so a schedule or a push never posts a card. It reads the issue (number from `issue_number` or from the event) with the run's token, under `contents: read` and `issues: read` only, and one issue's cards never run in parallel. Its `timeout-minutes` is 15, which covers the composite's worst case (up to 120 s of rate limits for each of the `#channel` and `@agent` lookups, three 60 s waits for Severino and the 30 s HTTP timeouts), so the job is not cancelled before it prints the root `message-ts`. Without `HOB_BOT_SLACK_TOKEN`, `SLACK_BOT_SEVERINO` or `issue_card_channel` it prints a `::notice::` and succeeds; with `dry_run: true` it prints the priority, classification and messages and posts nothing.
 
 ### Author gate
 

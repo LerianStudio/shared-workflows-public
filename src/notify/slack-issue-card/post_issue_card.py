@@ -97,6 +97,8 @@ TASK_PATH = re.compile(r"/(browse|tarefas)/", re.IGNORECASE)
 # the root, so such a title gets a prefix; leading @words count, since Severino removes "@<its name>" too.
 COMMAND_START = re.compile(r"^(?:@\w+\s*)*(?:label |assign)", re.IGNORECASE)
 COMMAND_PREFIX = "Issue: "
+# A code fence opening or closing line; issue-form sections are read outside them.
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 # GitHub logins, and the two shapes a bot author takes (gh prints app/<slug>, the API <slug>[bot]); a bot's page
 # is github.com/apps/<slug>. A login shaped like a task key (MAP-9) is not linked: <url|MAP-9> in a bot's message
 # is the reference Severino's task lookup binds a thread to.
@@ -174,10 +176,6 @@ def neutralise(text):
     return TASK_PATH.sub(lambda m: f"/{m.group(1)}/ ", text)
 
 
-def one_line(text):
-    return " ".join((text or "").split())
-
-
 def author_link(author):
     """The author as a link to its GitHub page (github.com/apps/<slug> for a bot); plain, escaped text when the
     login has another shape or looks like a task key."""
@@ -205,11 +203,24 @@ def agent_text(mention, repository, url, card_key):
     return f"{text} ({card_key})" if card_key else text
 
 
+def outside_fences(body):
+    """The body without its fenced code blocks (``` or ~~~), where pasted logs and render: textareas go."""
+    kept, fence = [], ""
+    for line in (body or "").splitlines(keepends=True):
+        marker = FENCE.match(line)
+        if marker and (not fence or marker.group(1).startswith(fence)):
+            fence = "" if fence else marker.group(1)
+        elif not fence:
+            kept.append(line)
+    return "".join(kept)
+
+
 def form_field(body, label):
-    """Value of an issue-form section (`### <label>`), or '' when unanswered."""
+    """Value of an issue-form section (`### <label>`), or '' when unanswered. Headings inside fenced code (pasted
+    logs) are not form sections."""
     match = re.search(
         rf"^###[ \t]+{re.escape(label)}[ \t]*\r?\n(.*?)(?=^###[ \t]|\Z)",
-        body or "",
+        outside_fences(body),
         re.MULTILINE | re.DOTALL | re.IGNORECASE,
     )
     if not match:
@@ -362,8 +373,9 @@ class Thread:
                 text = message.get("text", "")
                 # Errors first: "Nenhuma tarefa pendente … definir prioridade"
                 # would otherwise read as the priority question.
+                # Its text stays in Slack: it can name people, and the job log may be public.
                 if BOT_ERROR.search(text):
-                    self.fail(f"Severino answered with an error while {step}: {one_line(text)}")
+                    self.fail(f"Severino answered with an error while {step}; its reply is in the Slack thread.")
                 if matches(text):
                     return text
             if monotonic() >= deadline:

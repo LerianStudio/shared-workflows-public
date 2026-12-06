@@ -25,18 +25,18 @@ Opened by dev                                                     ← links to g
    Opened by <https://github.com/<author>|<author>>
    ```
 
-   For example `<@U0SEVERINO> docs(routine): mention the issue card in the routine summary <https://github.com/LerianStudio/shared-workflows-public/issues/85|#85>` and `Opened by <https://github.com/bedatty|bedatty>`, which Slack shows as the title followed by a `#85` link, and `Opened by bedatty` with a link to the profile. The mention is Severino's task creation path: the whole text after it becomes the card description, and Severino writes a title of up to 60 characters from it, which is why the issue title comes first.
+   For example `<@U0SEVERINO> docs(routine): mention the issue card in the routine summary <https://github.com/LerianStudio/shared-workflows-public/issues/123|#123>` and `Opened by <https://github.com/bedatty|bedatty>`, which Slack shows as the title followed by a `#123` link, and `Opened by bedatty` with a link to the profile. The mention is Severino's task creation path: the whole text after it becomes the card description, and Severino writes a title of up to 60 characters from it, which is why the issue title comes first.
 2. **Priority.** The action polls the thread (`conversations.replies`, every 3 s) until Severino asks for the priority (its text contains `prioridade`, or `priority`), then replies `@Severino <priority>`.
 3. **Card.** It waits for `Tarefa criada` (or a `MAP-n` link) and reads the card key and URL.
 4. **Classification.** With a classification, it replies `@Severino label <classification>` and waits for `classificada como <classification>`. Without one, the card keeps Severino's `needs-classification`.
 5. **Triage agent.** With `agent`, it tags the agent in the thread right after Severino's last answer (the `classificada como` confirmation, or `Tarefa criada` when step 4 is skipped): ``@<agent> faça a triagem desta issue de `<owner/repo>` e passe ao agente do domínio: <issue url> (<MAP-n>)``, where `<owner/repo>` is the `repository` input and `<MAP-n>` the card key (the `card-key` output); without a card key the parenthesis is left out. No answer is awaited. Without `agent`, it logs a line and stops after Severino's last answer. The agent is normally Noro, the DevOps orchestrator, which picks the domain agent by repository and hands the card over; a repository can also name its domain agent directly. It is a Slack app, so it must accept mentions from other bots.
 
-Priority and classification come from the issue form, as the `### Priority` and `### Classification` sections GitHub writes into the body (`_No response_` counts as unanswered), unless the `priority` and `classification` inputs are set. A missing or unknown priority falls back to `medium`. A missing or unknown classification skips step 4. The classification labels are Severino's: `operational-excellence`, `security`, `reliability`, `performance-efficiency`, `cost-optimization`, `sustainability`.
+Priority and classification come from the issue form, as the `### Priority` and `### Classification` sections GitHub writes into the body (`_No response_` counts as unanswered; a heading inside fenced code, such as pasted logs, is not a section), unless the `priority` and `classification` inputs are set. A missing or unknown priority falls back to `medium`. A missing or unknown classification skips step 4. The classification labels are Severino's: `operational-excellence`, `security`, `reliability`, `performance-efficiency`, `cost-optimization`, `sustainability`.
 
 - **Why a bot token and not a webhook:** Severino does not handle incoming-webhook posts (their events carry no `user`) and ignores its own messages. The token must belong to a different Slack app, Hob-bot here.
 - **Errors:**
   - The step fails when Slack refuses a post or a thread read.
-  - It fails when Severino gives a final answer other than the one awaited, quoting it. These are its `:error-win:` and `❌` replies: channel not mapped to a team, author not in Lerian Map, `Could not retrieve user email`, `Nenhuma tarefa pendente…`, `Tarefa não encontrada`, `Label inválida`, `Desculpe…`. Its help text counts too.
+  - It fails when Severino gives a final answer other than the one awaited, naming the step it was waiting for. The answer itself is not copied to the log: it can name people, and the job log of a public repository is public, so it stays in the Slack thread. These are its `:error-win:` and `❌` replies: channel not mapped to a team, author not in Lerian Map, `Could not retrieve user email`, `Nenhuma tarefa pendente…`, `Tarefa não encontrada`, `Label inválida`, `Desculpe…`. Its help text counts too.
   - It fails when a wait passes `wait-seconds`, naming the step that stalled.
   - Every failure prints the root `message-ts`, so a person can finish in the thread.
   - A rate-limited read only waits longer.
@@ -160,8 +160,8 @@ permissions:
 
 - the happy path with a label, and the label step skipped without a classification
 - the priority fallback, and explicit inputs over the form
-- form parsing, including `_No response_`
-- Severino's errors and other final replies, a timeout at each wait, rate-limited and refused reads
+- form parsing, including `_No response_` and `### Priority` or `### Classification` lines inside fenced code (pasted logs), which are not form sections
+- Severino's errors and other final replies (the error names the step, never Severino's text), a timeout at each wait, rate-limited and refused reads
 - messages from other users or older than the last post, which are ignored
 - Portuguese and English priority prompts
 - reading the card key and URL

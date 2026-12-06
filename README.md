@@ -141,7 +141,7 @@ Because the cron runs weekly, items pass through the windows with up to one cron
 # Pick a routine and toggle dry_run (default: true)
 routine: stale-pr | stale-issue | branch-cleanup-stale | labels-sync | workflow-runs-cleanup | issue-card | all
 dry_run: true | false
-issue_number: 85   # issue-card only
+issue_number: 123  # issue-card only
 ```
 
 In `dry_run: true` mode no labels, comments, branches, or runs are touched — the per-item log under *"actions/stale per-item log"* shows exactly what would happen on a real run.
