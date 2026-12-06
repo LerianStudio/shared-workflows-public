@@ -1,0 +1,91 @@
+name: Slack Issue Card
+description: Opens a task card for a GitHub issue by talking to the task bot (Severino) in a Slack thread, with the priority and classification from the issue form.
+
+inputs:
+  slack-token:
+    description: 'Slack bot token with chat:write, channels:history and groups:history, member of the channel. Not the task bot''s own token: it ignores its own messages.'
+    required: true
+  channel:
+    description: 'Slack channel the issue is posted to: its name (#channel) or its id; a name is resolved to the id, which needs channels:read and groups:read'
+    required: true
+  issue-number:
+    description: 'Issue number'
+    required: true
+  issue-title:
+    description: 'Issue title; cut at 200 characters in the message'
+    required: true
+  issue-url:
+    description: 'Issue URL (https://)'
+    required: true
+  issue-author:
+    description: 'Login of the issue author'
+    required: true
+  repository:
+    description: 'Repository of the issue (owner/name)'
+    required: true
+  issue-body:
+    description: 'Issue body; its `### Priority` and `### Classification` form sections are read when the inputs below are empty'
+    required: false
+    default: ''
+  priority:
+    description: 'Priority of the card (low, medium, high, urgent). Empty reads the issue form, then falls back to medium'
+    required: false
+    default: ''
+  classification:
+    description: 'Classification label of the card. Empty reads the issue form; none leaves the card in needs-classification'
+    required: false
+    default: ''
+  agent:
+    description: 'The agent tagged to triage and hand over the issue, e.g. the DevOps orchestrator @noro: its user id (U…/W…) or its name (@name, which needs users:read). Empty tags nobody'
+    required: false
+    default: ''
+  task-bot-user-id:
+    description: 'Slack user id of the task bot (Severino), e.g. the secret SLACK_BOT_SEVERINO. Needed to post; a dry run without it shows <@TASKBOT>'
+    required: false
+    default: ''
+  wait-seconds:
+    description: 'How long to wait for each answer of the task bot before failing'
+    required: false
+    default: '60'
+  dry-run:
+    description: 'Print the resolved priority, classification and messages (the agent tag included) instead of posting them'
+    required: false
+    default: 'false'
+
+outputs:
+  message-ts:
+    description: 'Timestamp of the root message; empty on a dry run or when it was not posted'
+    value: ${{ steps.post.outputs.message-ts }}
+  card-key:
+    description: 'Key of the card the task bot created (MAP-n); empty when none was confirmed'
+    value: ${{ steps.post.outputs.card-key }}
+  card-url:
+    description: 'URL of the card; empty when the confirmation carried no link'
+    value: ${{ steps.post.outputs.card-url }}
+
+runs:
+  using: composite
+  steps:
+    # Every value reaches the script through `env:`: the title, the body and the
+    # author are text someone else chose, and the token sits in the same step.
+    # ----------------- Conversation -----------------
+    - name: Open the task card with the task bot
+      id: post
+      shell: bash
+      env:
+        SLACK_TOKEN: ${{ inputs.slack-token }}
+        CHANNEL: ${{ inputs.channel }}
+        ISSUE_NUMBER: ${{ inputs.issue-number }}
+        ISSUE_TITLE: ${{ inputs.issue-title }}
+        ISSUE_URL: ${{ inputs.issue-url }}
+        ISSUE_AUTHOR: ${{ inputs.issue-author }}
+        ISSUE_BODY: ${{ inputs.issue-body }}
+        REPOSITORY: ${{ inputs.repository }}
+        PRIORITY: ${{ inputs.priority }}
+        CLASSIFICATION: ${{ inputs.classification }}
+        TASK_BOT_USER_ID: ${{ inputs.task-bot-user-id }}
+        AGENT: ${{ inputs.agent }}
+        WAIT_SECONDS: ${{ inputs.wait-seconds }}
+        DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/post_issue_card.py"

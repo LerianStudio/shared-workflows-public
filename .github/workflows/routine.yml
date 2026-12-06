@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       routine:
-        description: Routine to run (all, branch-cleanup-stale, stale-pr, stale-issue, labels-sync, workflow-runs-cleanup)
+        description: Routine to run (all, branch-cleanup-stale, stale-pr, stale-issue, labels-sync, workflow-runs-cleanup, issue-card); issue-card runs only when named, never as part of all
         required: false
         type: string
         default: all
@@ -73,6 +73,21 @@ on:
         required: false
         type: string
         default: ""
+      issue_number:
+        description: Issue the issue-card routine posts; empty reads the number from the caller's issues event
+        required: false
+        type: string
+        default: ""
+      issue_card_channel:
+        description: Slack channel the issue-card routine posts to, its name (#channel) or its id; empty posts nothing
+        required: false
+        type: string
+        default: ""
+      issue_card_agent:
+        description: Agent the issue-card routine tags after Severino's last answer to triage and hand over the issue (e.g. @noro), its name or Slack user id; empty tags nobody
+        required: false
+        type: string
+        default: ""
 
     secrets:
       MANAGE_TOKEN:
@@ -83,6 +98,18 @@ on:
           only way to reach it, and that hands every repository and
           organization secret to this workflow and to everything it calls.
           Optional — the routines fall back to their own GITHUB_TOKEN.
+        required: false
+      HOB_BOT_SLACK_TOKEN:
+        description: >-
+          Slack bot token (Hob-bot) the issue-card routine posts with. Only
+          that routine's steps use it. Optional — without it the routine ends
+          with a notice and posts nothing.
+        required: false
+      SLACK_BOT_SEVERINO:
+        description: >-
+          Slack user id of Severino, the task bot the issue-card routine talks
+          to. Only that routine's steps use it. Optional — without it the
+          routine ends with a notice and posts nothing.
         required: false
 
 permissions:
@@ -180,3 +207,170 @@ jobs:
     with:
       retention_days: ${{ inputs.workflow_runs_retention_days }}
       dry_run: ${{ inputs.dry_run }}
+
+  # ----------------- Issue Card -----------------
+  # Posts an issue to Slack through the slack-issue-card composite, which opens
+  # a task card with Severino from the priority and classification in the issue
+  # form. Runs only when the caller names it (`routine: issue-card`), never as
+  # part of `all`: a schedule or a push must not post cards. Without
+  # HOB_BOT_SLACK_TOKEN, SLACK_BOT_SEVERINO or issue_card_channel the job ends
+  # with a notice; a dry run still prints the messages. With issue_card_agent,
+  # that agent (the DevOps orchestrator) is tagged in the thread after
+  # Severino's last answer to triage the issue.
+  #
+  # Author gate: anyone on GitHub can open an issue in a public repository,
+  # and the issues event runs with the caller's secrets. A card is posted only
+  # for an issue whose author_association is MEMBER, OWNER or COLLABORATOR.
+  # On the issues event the gate is this job's `if:`, so for anyone else the
+  # job never starts and the Slack token never reaches a runner; bots are
+  # skipped there too, and issue_card_skipped leaves the notice. On a manual
+  # run the resolve step reads the association from the API and applies the
+  # same rule, ending with a notice and success when it does not hold.
+  #
+  # Security: the issue title, body and author are text someone else chose;
+  # they reach the composite only through step outputs written with a random
+  # delimiter, never through `run:`. The issue number is validated before use.
+
+  issue_card:
+    name: Post issue card
+    if: >-
+      inputs.routine == 'issue-card'
+      && (github.event_name != 'issues'
+        || (github.event.issue.user.type != 'Bot'
+          && contains(fromJSON('["MEMBER","OWNER","COLLABORATOR"]'), github.event.issue.author_association)))
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    # Covers the composite's worst case, so a run is never cancelled mid-thread
+    # without printing the message-ts: up to 120 s of rate limits for each of
+    # the #channel and @agent lookups, three 60 s waits for Severino, and the
+    # 30 s HTTP timeout on the posts and on the reads that end a wait (about
+    # 11.5 minutes), plus the issue read and the runner's start.
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: read
+    concurrency:
+      group: issue-card-${{ github.repository }}-${{ inputs.issue_number || github.event.issue.number }}
+      cancel-in-progress: false
+    steps:
+      # ----------------- Configuration Check -----------------
+      - name: Check the Slack configuration
+        id: config
+        env:
+          SLACK_TOKEN: ${{ secrets.HOB_BOT_SLACK_TOKEN }}
+          TASK_BOT: ${{ secrets.SLACK_BOT_SEVERINO }}
+          CHANNEL: ${{ inputs.issue_card_channel }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ -n "$SLACK_TOKEN" ] && [ -n "$TASK_BOT" ] && [ -n "$CHANNEL" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          elif [ "$DRY_RUN" = "true" ]; then
+            echo "::notice::HOB_BOT_SLACK_TOKEN, SLACK_BOT_SEVERINO or issue_card_channel is not set; the dry run prints the messages anyway."
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::HOB_BOT_SLACK_TOKEN, SLACK_BOT_SEVERINO or issue_card_channel is not set; no issue card is posted."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # ----------------- Issue and Author Gate -----------------
+      # The number comes from the input or the caller's issues event; the
+      # title, URL, author, body and author_association are read with the
+      # run's token. The gate: on the caller's own issue event the association
+      # is the event's (already checked by the job's `if:`), otherwise the
+      # API's; anything but MEMBER, OWNER or COLLABORATOR posts nothing.
+      - name: Resolve the issue
+        id: issue
+        if: steps.config.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_NUMBER: ${{ inputs.issue_number }}
+          EVENT_NUMBER: ${{ github.event.issue.number }}
+          EVENT_ASSOCIATION: ${{ github.event.issue.author_association }}
+        run: |
+          set -euo pipefail
+          number="${INPUT_NUMBER:-$EVENT_NUMBER}"
+          number="${number#\#}"
+          if ! [[ "$number" =~ ^[0-9]+$ ]]; then
+            echo "::error::issue_number must be a number (or the caller's event must be an issue)."
+            exit 1
+          fi
+          issue=$(gh api "repos/$GITHUB_REPOSITORY/issues/$number")
+          if jq -e '.pull_request' <<<"$issue" >/dev/null; then
+            echo "::error::#$number is a pull request, not an issue."
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "issues" ] && [ "$number" = "$EVENT_NUMBER" ]; then
+            association="$EVENT_ASSOCIATION"
+          else
+            association=$(jq -r '.author_association // ""' <<<"$issue")
+          fi
+          case "$association" in
+            MEMBER | OWNER | COLLABORATOR) ;;
+            *)
+              [[ "$association" =~ ^[A-Z_]+$ ]] || association="unknown"
+              echo "::notice::Issue #$number was opened by an author whose association is $association, not MEMBER, OWNER or COLLABORATOR; no issue card is posted."
+              echo "allowed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
+          number=$(jq -r '.number' <<<"$issue")
+          title=$(jq -r '.title' <<<"$issue")
+          url=$(jq -r '.html_url' <<<"$issue")
+          author=$(jq -r '.user.login' <<<"$issue")
+          body=$(jq -r '.body // ""' <<<"$issue")
+          # A random delimiter keeps the title and the body from adding outputs.
+          delim="EOF_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+          {
+            echo "allowed=true"
+            echo "number=$number"
+            echo "url=$url"
+            echo "author=$author"
+            echo "title<<$delim"
+            printf '%s\n' "$title"
+            echo "$delim"
+            echo "body<<$delim"
+            printf '%s\n' "$body"
+            echo "$delim"
+          } >> "$GITHUB_OUTPUT"
+
+      # ----------------- Card -----------------
+      # Priority and classification come from the issue form (### Priority,
+      # ### Classification); a missing priority is medium, a missing
+      # classification leaves the card in needs-classification.
+      - name: Open the task card
+        if: steps.config.outputs.skip != 'true' && steps.issue.outputs.allowed == 'true'
+        uses: LerianStudio/shared-workflows-public/src/notify/slack-issue-card@v1
+        with:
+          slack-token: ${{ secrets.HOB_BOT_SLACK_TOKEN }}
+          task-bot-user-id: ${{ secrets.SLACK_BOT_SEVERINO }}
+          channel: ${{ inputs.issue_card_channel }}
+          agent: ${{ inputs.issue_card_agent }}
+          issue-number: ${{ steps.issue.outputs.number }}
+          issue-title: ${{ steps.issue.outputs.title }}
+          issue-url: ${{ steps.issue.outputs.url }}
+          issue-author: ${{ steps.issue.outputs.author }}
+          issue-body: ${{ steps.issue.outputs.body }}
+          repository: ${{ github.repository }}
+          dry-run: ${{ inputs.dry_run }}
+
+  # The issues event case of the author gate above: an issue opened by someone
+  # who is not a member, owner or collaborator skips issue_card, and this job
+  # says why. It holds no token and reads nothing but the event's enum.
+  issue_card_skipped:
+    name: Skip issue card
+    if: >-
+      inputs.routine == 'issue-card'
+      && github.event_name == 'issues'
+      && github.event.issue.user.type != 'Bot'
+      && !contains(fromJSON('["MEMBER","OWNER","COLLABORATOR"]'), github.event.issue.author_association)
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Explain why no card is posted
+        env:
+          NUMBER: ${{ github.event.issue.number }}
+          ASSOCIATION: ${{ github.event.issue.author_association }}
+        run: |
+          [[ "$ASSOCIATION" =~ ^[A-Z_]+$ ]] || ASSOCIATION="unknown"
+          echo "::notice::Issue #$NUMBER was opened by an author whose association is $ASSOCIATION, not MEMBER, OWNER or COLLABORATOR; no issue card is posted."

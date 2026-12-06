@@ -95,6 +95,44 @@ body:
     validations:
       required: true
 
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Priority
+      description: How urgent this is for the DevOps team
+      multiple: false
+      options:
+        - low
+        - medium
+        - high
+        - urgent
+    validations:
+      required: true
+
+  - type: dropdown
+    id: classification
+    attributes:
+      label: Classification
+      description: |
+        The pillar this work belongs to:
+
+        - `operational-excellence`: operations, automation, deploy, observability
+        - `security`: access, secrets, hardening, vulnerabilities
+        - `reliability`: availability, resilience, backup, incidents
+        - `performance-efficiency`: latency, throughput, tuning
+        - `cost-optimization`: waste, sizing, cost
+        - `sustainability`: compute, storage and traffic waste
+      multiple: false
+      options:
+        - operational-excellence
+        - security
+        - reliability
+        - performance-efficiency
+        - cost-optimization
+        - sustainability
+    validations:
+      required: true
+
   - type: checkboxes
     id: checklist
     attributes:
