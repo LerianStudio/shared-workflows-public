@@ -41,12 +41,30 @@ def labelled(label):
     return f"<{CARD_URL}|MAP-1234> classificada como `{label}`."
 
 
-def form_body(priority="high", classification="security"):
+CHECKLIST = (
+    "### Checklist\n\n- [x] I searched existing issues and this is not a duplicate.\n"
+    "- [x] I am using a supported version/ref of the workflow.\n"
+    "- [ ] I have included relevant logs and configuration above.\n\n"
+)
+
+
+def form_body(priority="high", classification="security", logs="_No response_", caller="_No response_",
+              steps="1. Open a PR.\n2. Add the label."):
+    """An issue body in the bug-report form's order: the free-text fields, then Priority, Classification and
+    Checklist one after the other, then Additional Context."""
     return (
         "### Affected Workflow\n\nGo (ci, security, release, pr-analysis)\n\n"
+        "### Workflow Version / Ref\n\nv1.23.0\n\n"
+        "### Bug Description\n\nThe size guard ignores the label.\n\n"
+        f"### Steps to Reproduce\n\n{steps}\n\n"
+        "### Expected Behavior\n\nThe guard reads the label.\n\n"
+        f"### Relevant Logs / Error Output\n\n{logs}\n\n"
+        f"### Caller Workflow Configuration\n\n{caller}\n\n"
+        "### Runner OS\n\nubuntu-latest\n\n"
         f"### Priority\n\n{priority}\n\n"
         f"### Classification\n\n{classification}\n\n"
-        "### Bug Description\n\nThe size guard ignores the label.\n"
+        + CHECKLIST
+        + "### Additional Context\n\n_No response_\n"
     )
 
 
@@ -482,13 +500,70 @@ class FormFieldTest(unittest.TestCase):
         self.assertEqual(card.form_field("### Priority\n\nhigh", "priority"), "high")
 
     def test_headings_inside_fenced_code_are_not_sections(self):
-        logs = "### Logs\n\n```shell\n### Priority\nnot a priority\n~~~\n### Classification\n```\n\n"
-        body = logs + form_body(priority="high", classification="security")
+        logs = "```shell\n### Priority\nnot a priority\n~~~\n### Classification\n```"
+        body = form_body(priority="high", classification="security", logs=logs)
         self.assertEqual(card.form_field(body, "Priority"), "high")
         self.assertEqual(card.form_field(body, "Classification"), "security")
-        tilde = "~~~~\n### Priority\nlow\n```\n~~~~\n### Priority\n\nurgent\n"
-        self.assertEqual(card.form_field(tilde, "Priority"), "urgent")
-        self.assertEqual(card.form_field("```\n### Priority\n\nlow\n", "Priority"), "")
+
+    def test_a_fenced_snippet_in_a_render_field_keeps_the_form_values(self):
+        # GitHub wraps a render: field in its own fence; the pasted snippet's closer used to end it early, and
+        # GitHub's trailing fence then hid the rest of the body.
+        caller = "```yaml\n```yaml\njobs:\n  ci:\n    uses: org/repo/.github/workflows/ci.yml@v1\n```\n```"
+        body = form_body(priority="urgent", classification="reliability", caller=caller)
+        self.assertEqual(card.form_field(body, "Priority"), "urgent")
+        self.assertEqual(card.form_field(body, "Classification"), "reliability")
+        # A pasted opener without its closer: the old filter closed GitHub's fence on it, and GitHub's own closer
+        # then opened a block to the end of the body.
+        unclosed = "```yaml\n```yaml\njobs:\n  ci:\n    uses: org/repo/.github/workflows/ci.yml@v1\n```"
+        body = form_body(priority="high", classification="security", caller=unclosed)
+        self.assertEqual(card.form_field(body, "Priority"), "high")
+        self.assertEqual(card.form_field(body, "Classification"), "security")
+
+    def test_a_fence_opened_in_a_list_item_keeps_the_form_values(self):
+        steps = "1. Run:\n1. ```text\n   make test\n   ```\n2. See the error."
+        body = form_body(priority="urgent", classification="security", steps=steps)
+        self.assertEqual(card.form_field(body, "Priority"), "urgent")
+        self.assertEqual(card.form_field(body, "Classification"), "security")
+        unclosed = "1. ```text\n   make test\n2. See the error."
+        body = form_body(priority="low", classification="sustainability", steps=unclosed)
+        self.assertEqual(card.form_field(body, "Priority"), "low")
+        self.assertEqual(card.form_field(body, "Classification"), "sustainability")
+
+    def test_headings_pasted_before_or_after_the_dropdowns_do_not_count(self):
+        pasted = "### Priority\n\nlow\n\n### Classification\n\ncost-optimization"
+        body = form_body(priority="urgent", classification="security", logs=pasted)
+        self.assertEqual(card.form_field(body, "Priority"), "urgent")
+        self.assertEqual(card.form_field(body, "Classification"), "security")
+        # A full run pasted after the form's own (in Additional Context) loses to the first one.
+        after = body + "### Priority\n\nlow\n\n### Classification\n\ncost-optimization\n\n" + CHECKLIST
+        self.assertEqual(card.form_field(after, "Priority"), "urgent")
+        self.assertEqual(card.form_field(after, "Classification"), "security")
+        # A pasted run ending in a heading of its own is not the form's run either.
+        run = "### Priority\n\nlow\n\n### Classification\n\ncost-optimization\n\n### Notes\n\nx"
+        body = form_body(priority="high", classification="reliability", logs=run)
+        self.assertEqual(card.form_field(body, "Priority"), "high")
+        self.assertEqual(card.form_field(body, "Classification"), "reliability")
+
+    def test_every_issue_form_ends_with_the_run(self):
+        forms = HERE.parents[2] / ".github" / "ISSUE_TEMPLATE"
+        for name in ("bug_report.yml", "feature_request.yml", "documentation.yml"):
+            labels = re.findall(r"(?m)^      label: (.+)$", (forms / name).read_text())
+            labels = [label.strip().lower() for label in labels]
+            start = labels.index("priority")
+            self.assertEqual(tuple(labels[start : start + 3]), card.FORM_RUN, name)
+
+    def test_without_the_run_the_first_valid_section_wins(self):
+        body = "### Priority\n\nsoon\n\n### Notes\n\nx\n\n### Priority\n\nhigh\n"
+        self.assertEqual(card.form_field(body, "Priority", card.PRIORITIES), "high")
+        self.assertEqual(card.form_field(body, "Priority"), "soon")
+        self.assertEqual(card.form_field("### Priority\n\nsoon\n", "Priority", card.PRIORITIES), "soon")
+        self.assertEqual(card.form_field("### Priority\n\n_No response_\n", "Priority", card.PRIORITIES), "")
+        self.assertEqual(card.form_field("```\n### Priority\n\nlow\n", "Priority", card.PRIORITIES), "low")
+
+    def test_the_run_answers_even_when_unanswered(self):
+        body = form_body(priority="urgent", classification="_No response_", logs="### Classification\n\nsecurity")
+        self.assertEqual(card.form_field(body, "Classification", card.CLASSIFICATIONS), "")
+        self.assertEqual(card.form_field(body, "Priority", card.PRIORITIES), "urgent")
 
 
 class ScriptTest(unittest.TestCase):

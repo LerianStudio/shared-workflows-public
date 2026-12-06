@@ -97,8 +97,11 @@ TASK_PATH = re.compile(r"/(browse|tarefas)/", re.IGNORECASE)
 # the root, so such a title gets a prefix; leading @words count, since Severino removes "@<its name>" too.
 COMMAND_START = re.compile(r"^(?:@\w+\s*)*(?:label |assign)", re.IGNORECASE)
 COMMAND_PREFIX = "Issue: "
-# A code fence opening or closing line; issue-form sections are read outside them.
-FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+# A level-3 heading line, the shape GitHub writes for every issue-form field (`### <label>`).
+HEADING = re.compile(r"^###[ \t]+(.+?)[ \t]*$", re.MULTILINE)
+# Every issue form ends its fields with these three, one after the other; the first such run is the form's own.
+FORM_RUN = ("priority", "classification", "checklist")
+NO_RESPONSE = "_No response_"
 # GitHub logins, and the two shapes a bot author takes (gh prints app/<slug>, the API <slug>[bot]); a bot's page
 # is github.com/apps/<slug>. A login shaped like a task key (MAP-9) is not linked: <url|MAP-9> in a bot's message
 # is the reference Severino's task lookup binds a thread to.
@@ -203,30 +206,40 @@ def agent_text(mention, repository, url, card_key):
     return f"{text} ({card_key})" if card_key else text
 
 
-def outside_fences(body):
-    """The body without its fenced code blocks (``` or ~~~), where pasted logs and render: textareas go."""
-    kept, fence = [], ""
-    for line in (body or "").splitlines(keepends=True):
-        marker = FENCE.match(line)
-        if marker and (not fence or marker.group(1).startswith(fence)):
-            fence = "" if fence else marker.group(1)
-        elif not fence:
-            kept.append(line)
-    return "".join(kept)
+def sections(body):
+    """The body's `### <heading>` sections in order, as (lowercased heading, value) pairs; `_No response_` is ''.
+    Code fences are not parsed: a heading pasted inside one is a section too, and form_field tells them apart by
+    position instead."""
+    text = (body or "").replace("\r\n", "\n")
+    found = list(HEADING.finditer(text))
+    result = []
+    for i, heading in enumerate(found):
+        end = found[i + 1].start() if i + 1 < len(found) else len(text)
+        value = text[heading.end() : end].strip()
+        result.append((heading.group(1).strip().lower(), "" if value == NO_RESPONSE else value))
+    return result
 
 
-def form_field(body, label):
-    """Value of an issue-form section (`### <label>`), or '' when unanswered. Headings inside fenced code (pasted
-    logs) are not form sections."""
-    match = re.search(
-        rf"^###[ \t]+{re.escape(label)}[ \t]*\r?\n(.*?)(?=^###[ \t]|\Z)",
-        outside_fences(body),
-        re.MULTILINE | re.DOTALL | re.IGNORECASE,
-    )
-    if not match:
-        return ""
-    value = match.group(1).strip()
-    return "" if value == "_No response_" else value
+def form_field(body, label, allowed=()):
+    """Value of an issue-form section (`### <label>`), or '' when unanswered.
+
+    Priority and Classification are read from the form's own run of `### Priority`, `### Classification` and
+    `### Checklist` (the first one in the body), so a heading pasted into a text field, before or after the
+    dropdowns, does not count. Without that run (an edited body, or another label), the first `### <label>`
+    section whose value is in `allowed` wins; failing that, the first answered one, so the caller can tell an
+    invalid value from an unanswered field."""
+    label = label.strip().lower()
+    found = sections(body)
+    if label in FORM_RUN:
+        names = [name for name, _ in found]
+        for i in range(len(found) - len(FORM_RUN) + 1):
+            if tuple(names[i : i + len(FORM_RUN)]) == FORM_RUN:
+                return found[i + FORM_RUN.index(label)][1]
+    values = [value for name, value in found if name == label]
+    for value in values:
+        if value.lower() in allowed:
+            return value
+    return next((value for value in values if value), "")
 
 
 def resolve(explicit, body, label, allowed, name):
@@ -236,7 +249,7 @@ def resolve(explicit, body, label, allowed, name):
         if explicit not in allowed:
             raise CardError(f"{name} must be one of {', '.join(allowed)}, got '{explicit}'.")
         return explicit, "input"
-    value = form_field(body, label).lower()
+    value = form_field(body, label, allowed).lower()
     if value in allowed:
         return value, "issue form"
     return "", ("issue form: invalid value" if value else "issue form: not answered")
