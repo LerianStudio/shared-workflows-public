@@ -4,6 +4,8 @@
 Execute the actual composite's isolation step, then real Helm commands against
 an intentionally contaminated HOME. No downloads, cluster, or plugin installs.
 Set HELM_BIN to exercise another installed Helm version.
+
+The ArgoCD tests run the sync step's own shell functions against a stub CLI.
 """
 import os
 from pathlib import Path
@@ -125,6 +127,82 @@ class HelmToolingTests(unittest.TestCase):
         self.assertIn("set -euo pipefail", gate["run"])
         self.assertIn('helmfile --file "$helmfile_path" lint', gate["run"])
         self.assertIn('helmfile --file "$helmfile_path" template', gate["run"])
+
+
+class ArgoWaitRetryTests(unittest.TestCase):
+    """sync_and_wait from the sync step, against a stub argocd CLI.
+
+    Call N of `app wait --health` reads the response file waits/N: `ok` exits 0,
+    any other text is printed as the CLI's output (its last line last) and exits 1.
+    """
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="gitops-argo-wait-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        step = next(s for s in STEPS
+                    if s.get("name") == "Sync the affected ArgoCD applications")
+        run = step["run"]
+        start = run.index("\nargo() {") + 1
+        end = run.index("\n# environments/<cluster>")
+        functions = run[start:end].replace("/tmp/argocd", str(self.root / "argocd"))
+        stub = self.root / "argocd"
+        stub.write_text(
+            "#!/usr/bin/env bash\n"
+            "case \"$2\" in\n"
+            "  get) exit 1 ;;\n"
+            "  sync) exit 0 ;;\n"
+            "esac\n"
+            f"echo x >> {self.root}/calls\n"
+            f"n=$(wc -l < {self.root}/calls)\n"
+            f"r=$(cat {self.root}/waits/$n)\n"
+            "[ \"$r\" = ok ] && exit 0\n"
+            "printf '%s\\n' \"$r\"; exit 1\n")
+        stub.chmod(0o755)
+        self.script = ("set -euo pipefail\nARGOCD_URL=u ARGOCD_TOKEN=t SYNC_TIMEOUT=5\n"
+                       + functions + "sleep() { :; }\nsync_and_wait app\n")
+
+    def wait(self, *readings):
+        waits = self.root / "waits"
+        shutil.rmtree(waits, ignore_errors=True)
+        waits.mkdir()
+        for n, reading in enumerate(readings, 1):
+            (waits / str(n)).write_text(reading)
+        (self.root / "calls").write_text("")
+        result = subprocess.run(["bash", "-c", self.script],
+                                text=True, capture_output=True)
+        calls = len((self.root / "calls").read_text().splitlines())
+        return result.returncode, calls
+
+    DEGRADED = ('{"level":"fatal","msg":"application \'app\' health state has '
+                'transitioned from Healthy to Degraded"}')
+    RPC = '{"level":"fatal","msg":"rpc error: code = Unavailable desc = 504"}'
+    TIMEOUT_THEN_RPC = ('This is the state of the app after `wait` timed out:\n'
+                        '{"level":"fatal","msg":"rpc error: code = Canceled desc = '
+                        'context canceled"}')
+    TIMEOUT = ('This is the state of the app after `wait` timed out:\n'
+               '{"level":"fatal","msg":"timed out (5s) waiting for app"}')
+
+    def test_degraded_transition_is_retried(self):
+        self.assertEqual(self.wait(self.DEGRADED, "ok"), (0, 2))
+
+    def test_rpc_error_is_still_retried(self):
+        self.assertEqual(self.wait(self.RPC, "ok"), (0, 2))
+
+    def test_timeout_is_not_retried(self):
+        self.assertEqual(self.wait(self.TIMEOUT, "ok"), (1, 1))
+
+    def test_api_error_after_a_timeout_is_not_retried(self):
+        # The CLI's timeout handler can die with an API error after its banner.
+        self.assertEqual(self.wait(self.TIMEOUT_THEN_RPC, "ok"), (1, 1))
+
+    def test_degraded_on_every_attempt_fails_after_the_last(self):
+        self.assertEqual(self.wait(self.DEGRADED, self.DEGRADED, self.DEGRADED, "ok"),
+                         (1, 3))
+
+    def test_other_failure_is_not_retried(self):
+        self.assertEqual(self.wait('{"level":"fatal","msg":"permission denied"}', "ok"),
+                         (1, 1))
 
 
 if __name__ == "__main__":
