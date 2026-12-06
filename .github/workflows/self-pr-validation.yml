@@ -921,6 +921,33 @@ jobs:
       - name: Run slack-notify message tests
         run: python3 tests/slack-notify/test_message.py
 
+  # ----------------- Slack Issue Card Tests -----------------
+  # Runs src/notify/slack-issue-card against a fake Slack thread with a scripted
+  # Severino (the conversation, form parsing, dry_run, errors and timeouts), and
+  # the issue-card routine's author gate against a fake gh.
+  slack-issue-card-tests:
+    name: Slack Issue Card Tests
+    runs-on: ${{ vars.PUBLIC_RUNNERS || vars.FALLBACK_RUNNERS }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The author gate tests read routine.yml with PyYAML; do not depend on
+      # the runner image happening to ship it.
+      - name: Install dependencies
+        run: |
+          if ! python3 -c "import yaml" 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends python3-yaml
+          fi
+
+      - name: Run slack-issue-card tests
+        run: python3 -I src/notify/slack-issue-card/test.py
+
   # ----------------- Slack Run Summary -----------------
   # One message for the whole run, the same one the PR umbrellas send: every
   # job that ran, grouped, failures linked. Needs every job, so the verdict is
@@ -967,6 +994,7 @@ jobs:
       - lint-report
       - slack-run-summary-tests
       - chart-bump-tests
+      - slack-issue-card-tests
     if: always() && github.event_name == 'pull_request' && github.event.pull_request.draft != true
     runs-on: ${{ vars.PUBLIC_RUNNERS || vars.FALLBACK_RUNNERS }}
     permissions:
