@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.23.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.23.1)
+
+🛠️ Fixes:
+- The Slack issue card now reads the form's own Priority and Classification, even when the issue body contains pasted code blocks. (#87, @juvenal-lerian)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.23.0...v1.23.1)
+
+---
+
 ## [1.23.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.23.0)
 
 ✨ Features:
