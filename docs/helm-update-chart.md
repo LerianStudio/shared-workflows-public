@@ -13,7 +13,18 @@ The Slack notification is two messages: the update card, and a Severino mention 
 
 For every component it updates the image tag in `values.yaml` — `<values_key>.image.tag` for the usual nested layout, or the root `image.tag` for a chart annotated `lerian.studio/chart-type: single-service` that keeps its image at the values root (a stray top-level `<values_key>:` block from older runs is removed) — sets `Chart.yaml` `appVersion` to the highest component version, appends newly detected environment variables to the component `configmap.yaml` or `secret.yaml`, and optionally refreshes the README compatibility matrix. It does not push chart updates directly to the base branch — the result is always a PR. The one write outside a PR is seeding a new legacy chart line branch (see below).
 
-The payload's `env_vars` list what is new to the app release, not to the chart, so a variable the chart already renders for that component is skipped: one named in the component's templates (`templates/<values_key>/`, or the chart's top-level manifests when there is no such directory), or in a named template they include, directly or through other helpers, from the chart or from a library chart it depends on that lives in the same `charts_path` (e.g. `lerian-common`). Comments don't count, and neither does a helper the component never includes, so a variable only such a helper mentions is still added and flagged. Only the variables actually added reach the PR's "New Env Vars" column, the `feat` commit type and title, and the Slack warning. A sensitive variable gets no generated `secret.yaml` when the component already has a `secrets.yaml`, or when the chart does not define `<chart name>.fullname` and `<chart name>.labels`, which that template includes; the run warns instead, and the variable is wired by hand.
+The payload's `env_vars` list what is new to the app release, not to the chart, so a variable the chart already renders for that component is skipped: one named in the component's templates (`templates/<values_key>/`, or the chart's top-level manifests when there is no such directory), or in a named template they include, directly or through other helpers, from the chart or from a library chart it depends on that lives in the same `charts_path` (e.g. `lerian-common`). Comments don't count, and neither does a helper the component never includes, so a variable only such a helper mentions is still added and flagged. Only the variables actually added reach the PR's "New Env Vars" column. A sensitive variable gets no generated `secret.yaml` when the component already has a `secrets.yaml`, or when the chart does not define `<chart name>.fullname` and `<chart name>.labels`, which that template includes; the run warns instead, and the variable is wired by hand.
+
+### Env vars not wired
+
+A new variable is written only into `templates/<values_key>/configmap.yaml` (or `secret.yaml` for a sensitive one) above the `# Extra Env Vars` (`# Extra Secret Vars`) marker. When that file or its marker is missing, as in a chart with a template-owned ConfigMap at `templates/configmap.yaml`, the variable is skipped and reported apart from the ones added:
+
+- the run warns once per variable and once with the count;
+- the PR body gets an **Env Vars Not Wired (N)** section, a table of component, variable and target (`configmap` or `secret`);
+- the Slack card's warning lists the added variables and, apart, the ones that need manual wiring;
+- the job summary lists them too.
+
+A skipped variable is still new to the chart, so it keeps the `feat` commit type and title and the `Attention` note: chart-bump-automerge does not treat the PR as a routine bump, and a person wires the variables in that PR before the merge. The workflow does not write into a template-owned ConfigMap or Secret.
 
 When the payload is flagged as a legacy patch, the PR is routed to a **chart line branch** instead of the mainline branch.
 
