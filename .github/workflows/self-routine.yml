@@ -1,6 +1,20 @@
 name: Self — Repository Routines
 
+# An issue opened here runs only the issue-card routine, which posts it to the
+# DevOps Slack channel (variable HOB_BOT_ISSUE_CARD_CHANNEL) with the Hob-bot
+# token, for real: dry_run is false on the issues event. Anyone on GitHub can
+# open an issue here, so routine.yml posts only issues whose author is a member
+# or owner of the organization or a collaborator of this repository; anything
+# else ends with a notice. Only the issue number is passed; routine.yml reads
+# the title, body and author itself and keeps them out of `run:`. The variable
+# HOB_BOT_ISSUE_CARD_AGENT (@name or user id) names the agent tagged at the end
+# of the thread to triage the issue, normally @noro, the DevOps orchestrator,
+# which hands it to the domain agent. A repository variable overrides an
+# organization one of the same name.
+
 on:
+  issues:
+    types: [opened]
   schedule:
     - cron: "0 3 * * 1"
   pull_request:
@@ -21,11 +35,16 @@ on:
           - stale-issue
           - labels-sync
           - workflow-runs-cleanup
+          - issue-card
         default: all
       dry_run:
         description: Preview changes without applying them
         type: boolean
         default: true
+      issue_number:
+        description: Issue to post (routine issue-card only)
+        type: string
+        default: ""
       protected_branches:
         description: Comma-separated branch patterns to never delete (full override of default)
         type: string
@@ -45,10 +64,15 @@ jobs:
   routine:
     uses: ./.github/workflows/routine.yml
     with:
-      routine: ${{ inputs.routine || 'all' }}
+      routine: ${{ github.event_name == 'issues' && 'issue-card' || inputs.routine || 'all' }}
       dry_run: ${{ inputs.dry_run || false }}
       merged_branch: ${{ github.head_ref }}
       protected_branches: ${{ inputs.protected_branches || 'main,master,hotfix/*,tier-*' }}
       extra_protected_branches: ${{ inputs.extra_protected_branches || '' }}
+      issue_number: ${{ github.event_name == 'issues' && format('{0}', github.event.issue.number) || inputs.issue_number || '' }}
+      issue_card_channel: ${{ vars.HOB_BOT_ISSUE_CARD_CHANNEL }}
+      issue_card_agent: ${{ vars.HOB_BOT_ISSUE_CARD_AGENT }}
     secrets:
       MANAGE_TOKEN: ${{ secrets.MANAGE_TOKEN }}
+      HOB_BOT_SLACK_TOKEN: ${{ secrets.HOB_BOT_SLACK_TOKEN }}
+      SLACK_BOT_SEVERINO: ${{ secrets.SLACK_BOT_SEVERINO }}
