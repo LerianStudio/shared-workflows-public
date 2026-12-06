@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.23.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.23.0)
+
+✨ Features:
+- New opt-in routine `issue-card` in `routine.yml` posts an issue to Slack so Severino opens a task card from the issue form's Priority and Classification. It only acts on issues opened by organization members, owners or repository collaborators; bots and any other author are skipped with a notice. (#85, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.22.0...v1.23.0)
+
+---
+
 ## [1.22.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.22.0)
 
 ✨ Features:
