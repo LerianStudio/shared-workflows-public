@@ -4,6 +4,8 @@
 Execute the actual composite's isolation step, then real Helm commands against
 an intentionally contaminated HOME. No downloads, cluster, or plugin installs.
 Set HELM_BIN to exercise another installed Helm version.
+
+The ArgoCD tests run the sync step's own shell functions against a stub CLI.
 """
 import os
 from pathlib import Path
@@ -125,6 +127,71 @@ class HelmToolingTests(unittest.TestCase):
         self.assertIn("set -euo pipefail", gate["run"])
         self.assertIn('helmfile --file "$helmfile_path" lint', gate["run"])
         self.assertIn('helmfile --file "$helmfile_path" template', gate["run"])
+
+
+class ArgoWaitRetryTests(unittest.TestCase):
+    """sync_and_wait from the sync step, against a stub argocd CLI.
+
+    Each `app wait --health` call takes the next line of the wait script: `ok`
+    exits 0, any other line is printed as the CLI's last line and exits 1.
+    """
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="gitops-argo-wait-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        step = next(s for s in STEPS
+                    if s.get("name") == "Sync the affected ArgoCD applications")
+        run = step["run"]
+        start = run.index("\nargo() {") + 1
+        end = run.index("\n# environments/<cluster>")
+        functions = run[start:end].replace("/tmp/argocd", str(self.root / "argocd"))
+        stub = self.root / "argocd"
+        stub.write_text(
+            "#!/usr/bin/env bash\n"
+            "case \"$2\" in\n"
+            "  get) exit 1 ;;\n"
+            "  sync) exit 0 ;;\n"
+            "esac\n"
+            f"q={self.root}/waits\n"
+            "line=$(head -n1 \"$q\"); sed -i 1d \"$q\"\n"
+            f"echo x >> {self.root}/calls\n"
+            "[ \"$line\" = ok ] && exit 0\n"
+            "echo \"$line\"; exit 1\n")
+        stub.chmod(0o755)
+        self.script = ("set -euo pipefail\nARGOCD_URL=u ARGOCD_TOKEN=t SYNC_TIMEOUT=5\n"
+                       + functions + "sleep() { :; }\nsync_and_wait app\n")
+
+    def wait(self, *readings):
+        (self.root / "waits").write_text("".join(r + "\n" for r in readings))
+        (self.root / "calls").write_text("")
+        result = subprocess.run(["bash", "-c", self.script],
+                                text=True, capture_output=True)
+        calls = len((self.root / "calls").read_text().splitlines())
+        return result.returncode, calls
+
+    DEGRADED = ('{"level":"fatal","msg":"application \'app\' health state has '
+                'transitioned from Healthy to Degraded"}')
+    RPC = '{"level":"fatal","msg":"rpc error: code = Unavailable desc = 504"}'
+    TIMEOUT = ('This is the state of the app after `wait` timed out:\n'
+               '{"level":"fatal","msg":"timed out (5s) waiting for app"}')
+
+    def test_degraded_transition_is_retried(self):
+        self.assertEqual(self.wait(self.DEGRADED, "ok"), (0, 2))
+
+    def test_rpc_error_is_still_retried(self):
+        self.assertEqual(self.wait(self.RPC, "ok"), (0, 2))
+
+    def test_timeout_is_not_retried(self):
+        self.assertEqual(self.wait(self.TIMEOUT, "ok"), (1, 1))
+
+    def test_degraded_on_every_attempt_fails_after_the_last(self):
+        self.assertEqual(self.wait(self.DEGRADED, self.DEGRADED, self.DEGRADED, "ok"),
+                         (1, 3))
+
+    def test_other_failure_is_not_retried(self):
+        self.assertEqual(self.wait('{"level":"fatal","msg":"permission denied"}', "ok"),
+                         (1, 1))
 
 
 if __name__ == "__main__":

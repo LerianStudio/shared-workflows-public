@@ -68,6 +68,8 @@ Before every sync attempt the composite reads the application with `argocd app g
 
 An ArgoCD API error, such as a 504 from a proxy in front of the server, is retried: the sync up to five attempts, the health wait up to three. A sync whose operation failed, or a wait that runs out its timeout, fails the run at once.
 
+The health wait also retries a transition from `Healthy` to `Degraded`. `argocd app wait --health` stops on the first `Degraded` reading, and a Deployment can read `Degraded` for a moment while it replaces its pods. The retried wait starts on the `Degraded` state and does not stop on it. So an application that stays `Degraded` fails the run when that wait runs out its timeout.
+
 The application name is derived from the environment path — `environments/<cluster>/helmfile/applications/<env>/<app>/` becomes `<cluster>-<app>-<env>`, with the context separator flattened, so `chaos/dev-st` gives `anacleto-midaz-chaos-dev-st`.
 
 ### What gets synced, and when
