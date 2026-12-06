@@ -464,9 +464,10 @@ runs:
         # Retried: an API error (a 504 from the edge), read from the CLI's last line. Not retried:
         # its own timeout, announced even when it then dies with 'context canceled', or a sync that ran and failed.
         transient() { tail -n1 /tmp/argocd.log | grep -q 'rpc error' && ! grep -qE 'after .?wait.? timed out' /tmp/argocd.log; }
-        # The health wait also retries a Healthy-to-Degraded transition: the CLI ends the wait on the first Degraded
-        # reading, and a Deployment can read Degraded for a moment while it swaps pods. A retried wait does not stop on
-        # a Degraded start, so an app that stays Degraded fails on the next wait's timeout, which is never retried.
+        # The health wait also retries a transition to Degraded: the CLI ends the wait when a resource it saw in another
+        # known state (Healthy, Progressing) turns Degraded, and a Deployment can do that for a moment while it swaps
+        # pods. A resource already Degraded when a wait starts does not end it, so an app that stays Degraded fails on
+        # the next wait's timeout, which is never retried.
         wait_retryable() {
           transient && return 0
           tail -n1 /tmp/argocd.log | grep -q 'health state has transitioned' && ! grep -qE 'after .?wait.? timed out' /tmp/argocd.log

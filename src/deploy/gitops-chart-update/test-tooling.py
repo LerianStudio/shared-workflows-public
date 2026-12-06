@@ -132,8 +132,8 @@ class HelmToolingTests(unittest.TestCase):
 class ArgoWaitRetryTests(unittest.TestCase):
     """sync_and_wait from the sync step, against a stub argocd CLI.
 
-    Each `app wait --health` call takes the next line of the wait script: `ok`
-    exits 0, any other line is printed as the CLI's last line and exits 1.
+    Call N of `app wait --health` reads the response file waits/N: `ok` exits 0,
+    any other text is printed as the CLI's output (its last line last) and exits 1.
     """
 
     def setUp(self):
@@ -153,17 +153,21 @@ class ArgoWaitRetryTests(unittest.TestCase):
             "  get) exit 1 ;;\n"
             "  sync) exit 0 ;;\n"
             "esac\n"
-            f"q={self.root}/waits\n"
-            "line=$(head -n1 \"$q\"); sed -i 1d \"$q\"\n"
             f"echo x >> {self.root}/calls\n"
-            "[ \"$line\" = ok ] && exit 0\n"
-            "echo \"$line\"; exit 1\n")
+            f"n=$(wc -l < {self.root}/calls)\n"
+            f"r=$(cat {self.root}/waits/$n)\n"
+            "[ \"$r\" = ok ] && exit 0\n"
+            "printf '%s\\n' \"$r\"; exit 1\n")
         stub.chmod(0o755)
         self.script = ("set -euo pipefail\nARGOCD_URL=u ARGOCD_TOKEN=t SYNC_TIMEOUT=5\n"
                        + functions + "sleep() { :; }\nsync_and_wait app\n")
 
     def wait(self, *readings):
-        (self.root / "waits").write_text("".join(r + "\n" for r in readings))
+        waits = self.root / "waits"
+        shutil.rmtree(waits, ignore_errors=True)
+        waits.mkdir()
+        for n, reading in enumerate(readings, 1):
+            (waits / str(n)).write_text(reading)
         (self.root / "calls").write_text("")
         result = subprocess.run(["bash", "-c", self.script],
                                 text=True, capture_output=True)
@@ -173,6 +177,9 @@ class ArgoWaitRetryTests(unittest.TestCase):
     DEGRADED = ('{"level":"fatal","msg":"application \'app\' health state has '
                 'transitioned from Healthy to Degraded"}')
     RPC = '{"level":"fatal","msg":"rpc error: code = Unavailable desc = 504"}'
+    TIMEOUT_THEN_RPC = ('This is the state of the app after `wait` timed out:\n'
+                        '{"level":"fatal","msg":"rpc error: code = Canceled desc = '
+                        'context canceled"}')
     TIMEOUT = ('This is the state of the app after `wait` timed out:\n'
                '{"level":"fatal","msg":"timed out (5s) waiting for app"}')
 
@@ -184,6 +191,10 @@ class ArgoWaitRetryTests(unittest.TestCase):
 
     def test_timeout_is_not_retried(self):
         self.assertEqual(self.wait(self.TIMEOUT, "ok"), (1, 1))
+
+    def test_api_error_after_a_timeout_is_not_retried(self):
+        # The CLI's timeout handler can die with an API error after its banner.
+        self.assertEqual(self.wait(self.TIMEOUT_THEN_RPC, "ok"), (1, 1))
 
     def test_degraded_on_every_attempt_fails_after_the_last(self):
         self.assertEqual(self.wait(self.DEGRADED, self.DEGRADED, self.DEGRADED, "ok"),
