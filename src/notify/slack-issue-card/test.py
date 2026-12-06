@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = Path(__file__).parent
@@ -538,6 +539,19 @@ class FormFieldTest(unittest.TestCase):
         after = body + "### Priority\n\nlow\n\n### Classification\n\ncost-optimization\n\n" + CHECKLIST
         self.assertEqual(card.form_field(after, "Priority"), "urgent")
         self.assertEqual(card.form_field(after, "Classification"), "security")
+        # A full run pasted before the dropdowns is followed by the next form field, not by Additional Context.
+        full = "### Priority\n\nlow\n\n### Classification\n\ncost-optimization\n\n" + CHECKLIST.strip()
+        for field in ("steps", "logs", "caller"):
+            body = form_body(priority="urgent", classification="security", **{field: full})
+            self.assertEqual(card.form_field(body, "Priority"), "urgent", field)
+            self.assertEqual(card.form_field(body, "Classification"), "security", field)
+        # In the documentation form, Additional Context comes before the dropdowns, and Checklist ends the body.
+        doc = (
+            "### Additional Context\n\n" + full + "\n\n"
+            "### Priority\n\nhigh\n\n### Classification\n\nreliability\n\n" + CHECKLIST
+        )
+        self.assertEqual(card.form_field(doc, "Priority"), "high")
+        self.assertEqual(card.form_field(doc, "Classification"), "reliability")
         # A pasted run ending in a heading of its own is not the form's run either.
         run = "### Priority\n\nlow\n\n### Classification\n\ncost-optimization\n\n### Notes\n\nx"
         body = form_body(priority="high", classification="reliability", logs=run)
@@ -551,6 +565,15 @@ class FormFieldTest(unittest.TestCase):
             labels = [label.strip().lower() for label in labels]
             start = labels.index("priority")
             self.assertEqual(tuple(labels[start : start + 3]), card.FORM_RUN, name)
+            # The run's options (Checklist's checkbox labels) sit deeper; the next field, if any, is the tail.
+            self.assertIn(labels[start + 3 :][:1], ([], [card.FORM_TAIL]), name)
+
+    def test_a_line_of_spaces_after_the_hashes_parses_in_linear_time(self):
+        body = "### x" + " " * 50000 + "y\n" + form_body(priority="low")
+        start = time.monotonic()
+        self.assertEqual(card.form_field(body, "Priority"), "low")
+        self.assertLess(time.monotonic() - start, 1)
+        self.assertEqual(card.sections("###   Priority  \t\n\nhigh\n"), [("priority", "high")])
 
     def test_without_the_run_the_first_valid_section_wins(self):
         body = "### Priority\n\nsoon\n\n### Notes\n\nx\n\n### Priority\n\nhigh\n"

@@ -98,9 +98,11 @@ TASK_PATH = re.compile(r"/(browse|tarefas)/", re.IGNORECASE)
 COMMAND_START = re.compile(r"^(?:@\w+\s*)*(?:label |assign)", re.IGNORECASE)
 COMMAND_PREFIX = "Issue: "
 # A level-3 heading line, the shape GitHub writes for every issue-form field (`### <label>`).
-HEADING = re.compile(r"^###[ \t]+(.+?)[ \t]*$", re.MULTILINE)
-# Every issue form ends its fields with these three, one after the other; the first such run is the form's own.
+# Greedy, so a line of spaces does not backtrack; sections() strips the heading.
+HEADING = re.compile(r"^###[ \t]+(.+)$", re.MULTILINE)
+# Every issue form writes these three one after the other, and only Additional Context (or nothing) after them.
 FORM_RUN = ("priority", "classification", "checklist")
+FORM_TAIL = "additional context"
 NO_RESPONSE = "_No response_"
 # GitHub logins, and the two shapes a bot author takes (gh prints app/<slug>, the API <slug>[bot]); a bot's page
 # is github.com/apps/<slug>. A login shaped like a task key (MAP-9) is not linked: <url|MAP-9> in a bot's message
@@ -224,17 +226,20 @@ def form_field(body, label, allowed=()):
     """Value of an issue-form section (`### <label>`), or '' when unanswered.
 
     Priority and Classification are read from the form's own run of `### Priority`, `### Classification` and
-    `### Checklist` (the first one in the body), so a heading pasted into a text field, before or after the
-    dropdowns, does not count. Without that run (an edited body, or another label), the first `### <label>`
-    section whose value is in `allowed` wins; failing that, the first answered one, so the caller can tell an
-    invalid value from an unanswered field."""
+    `### Checklist`, so a heading pasted into a text field, before or after the dropdowns, does not count. The
+    form's run is the first one followed by `### Additional Context` or by the end of the body, which is where
+    every issue form puts it; without such a run, the first run in the body. Without any run (an edited body, or
+    another label), the first `### <label>` section whose value is in `allowed` wins; failing that, the first
+    answered one, so the caller can tell an invalid value from an unanswered field."""
     label = label.strip().lower()
     found = sections(body)
     if label in FORM_RUN:
         names = [name for name, _ in found]
-        for i in range(len(found) - len(FORM_RUN) + 1):
-            if tuple(names[i : i + len(FORM_RUN)]) == FORM_RUN:
-                return found[i + FORM_RUN.index(label)][1]
+        size = len(FORM_RUN)
+        runs = [i for i in range(len(found) - size + 1) if tuple(names[i : i + size]) == FORM_RUN]
+        at_tail = [i for i in runs if i + size == len(names) or names[i + size] == FORM_TAIL]
+        if runs:
+            return found[(at_tail or runs)[0] + FORM_RUN.index(label)][1]
     values = [value for name, value in found if name == label]
     for value in values:
         if value.lower() in allowed:
