@@ -91,7 +91,8 @@ This repository runs a consolidated weekly routine (`.github/workflows/self-rout
 | `schedule` | Mondays 03:00 UTC | Branch cleanup, stale PRs, stale issues, labels sync, workflow runs cleanup |
 | `pull_request: closed` | On every PR merge | Delete the merged feature branch |
 | `push` to `main` (`.github/labels.yml`) | On label config change | Sync labels to the repo |
-| `workflow_dispatch` | Manual | Run any single routine or all of them, with a `dry_run` toggle |
+| `issues: opened` | On every issue opened here | Post the issue card (routine `issue-card` only), for members, owners and collaborators |
+| `workflow_dispatch` | Manual | Run any single routine or all of them, with a `dry_run` toggle; `issue-card` also takes `issue_number` |
 
 ### Jobs
 
@@ -120,6 +121,9 @@ Deletes old workflow runs from the Actions tab to keep history navigable. Two gu
 
 The minimum-runs floor protects rarely-triggered workflows (e.g. release backmerges) from having their entire history wiped. By default all workflows, all conclusions (`success`, `failure`, `cancelled`), and all states (active, disabled) are eligible — adjust via `delete_workflow_pattern`, `delete_run_by_conclusion_pattern`, and `delete_workflow_by_state_pattern` if you call the reusable workflow directly.
 
+#### Issue card (`issue_card`)
+Posts an issue to the DevOps Slack channel so Severino opens a task card for it — see [Issue Cards](#issue-cards). Triggers: an issue opened here (bots excluded), or a dispatch with `routine: issue-card` and `issue_number`. Only issues opened by a member or owner of the organization or a collaborator of this repository are posted; anything else ends with a notice. It never runs on the schedule, on a push, or as part of `all`.
+
 ### Effective windows
 
 Because the cron runs weekly, items pass through the windows with up to one cron cycle of jitter. The 7-day close window aligns with the cron cadence so items are reliably picked up on the next run.
@@ -135,8 +139,9 @@ Because the cron runs weekly, items pass through the windows with up to one cron
 ```yaml
 # Actions → Self — Repository Routines → Run workflow
 # Pick a routine and toggle dry_run (default: true)
-routine: stale-pr | stale-issue | branch-cleanup-stale | labels-sync | workflow-runs-cleanup | all
+routine: stale-pr | stale-issue | branch-cleanup-stale | labels-sync | workflow-runs-cleanup | issue-card | all
 dry_run: true | false
+issue_number: 85   # issue-card only
 ```
 
 In `dry_run: true` mode no labels, comments, branches, or runs are touched — the per-item log under *"actions/stale per-item log"* shows exactly what would happen on a real run.
@@ -144,6 +149,10 @@ In `dry_run: true` mode no labels, comments, branches, or runs are touched — t
 ### Opting out
 
 Add the `no-stale` label to any issue or PR you want to keep open indefinitely. The routine skips it on every scan.
+
+## Issue Cards
+
+The `issue-card` routine of [`routine.yml`](docs/routine.md#issue-card), run by `.github/workflows/self-routine.yml` on `issues: opened`, posts issues opened here to the DevOps Slack channel through [`slack-issue-card`](src/notify/slack-issue-card/README.md), which opens a task card with Severino using the priority and classification from the issue form. This repository is public, so anyone on GitHub can open an issue: only issues whose author is a member or owner of the organization or a collaborator of this repository (`author_association` `MEMBER`, `OWNER` or `COLLABORATOR`) are posted, bots never; any other issue ends with a notice and nothing is sent. It does nothing until the secrets `HOB_BOT_SLACK_TOKEN` and `SLACK_BOT_SEVERINO` and the variable `HOB_BOT_ISSUE_CARD_CHANNEL` (a `#channel` name or an id) are available here. With the variable `HOB_BOT_ISSUE_CARD_AGENT` (an `@name` or a user id, normally `@noro`), Hob-bot then tags that agent in the thread with the repository and the card key: Noro, the DevOps orchestrator, triages the issue and hands the card to the domain agent it picks by repository. A repository variable overrides an organization one of the same name, so a repository can still name its agent directly. Another repository can call the same routine with `routine: issue-card`, its own channel and agent variables and the organization secrets.
 
 ## AI Assistant Support
 

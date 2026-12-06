@@ -5,7 +5,7 @@
   </tr>
 </table>
 
-Reusable workflow that orchestrates standard repository maintenance routines: branch cleanup (stale and post-merge), stale PR/issue triage, label synchronization, and workflow runs cleanup.
+Reusable workflow that orchestrates standard repository maintenance routines: branch cleanup (stale and post-merge), stale PR/issue triage, label synchronization, workflow runs cleanup, and the issue card (`issue-card`), which posts an issue to Slack as a task card through Severino. The issue card runs only when the caller names it in the `routine` input, and only for issues opened by members, owners and collaborators. `all` never includes it.
 
 This is an aggregator — it does not contain logic itself, but dispatches to the underlying reusable workflows based on the caller event and the `routine` input. Use it as the single integration point in consumer repositories instead of wiring each routine workflow individually.
 
@@ -19,6 +19,8 @@ This is an aggregator — it does not contain logic itself, but dispatches to th
 | `stale_issue` | `schedule` or dispatch with `routine: all\|stale-issue` | `stale-issue.yml` |
 | `labels_sync` | `push`, `schedule`, or dispatch with `routine: all\|labels-sync` | `labels-sync.yml` |
 | `workflow_runs_cleanup` | `schedule` or dispatch with `routine: all\|workflow-runs-cleanup` | `workflow-runs-cleanup.yml` |
+| `issue_card` | `routine: issue-card` only, never `all`; on the `issues` event, only for an author whose `author_association` is `MEMBER`, `OWNER` or `COLLABORATOR`, bots skipped | [`slack-issue-card`](../src/notify/slack-issue-card/README.md) composite |
+| `issue_card_skipped` | `routine: issue-card` on the `issues` event for any other human author | Prints a `::notice::`; holds no token |
 
 The caller controls the triggers (schedule cron, push paths, pull_request types, workflow_dispatch inputs). `routine.yml` decides which jobs run based on `github.event_name` and the `routine` input.
 
@@ -26,7 +28,7 @@ The caller controls the triggers (schedule cron, push paths, pull_request types,
 
 | Input | Type | Required | Default | Description |
 |---|---|:---:|---|---|
-| `routine` | `string` | No | `all` | Routine to run: `all`, `branch-cleanup-stale`, `stale-pr`, `stale-issue`, `labels-sync`, `workflow-runs-cleanup` |
+| `routine` | `string` | No | `all` | Routine to run: `all`, `branch-cleanup-stale`, `stale-pr`, `stale-issue`, `labels-sync`, `workflow-runs-cleanup`, `issue-card` (only when named; `all` never includes it) |
 | `dry_run` | `boolean` | No | `false` | Preview changes without applying them |
 | `merged_branch` | `string` | No | `""` | Branch to delete in merged-PR mode — typically `${{ github.head_ref }}` |
 | `branch_stale_days` | `number` | No | `20` | Days without commits before a branch is stale |
@@ -39,15 +41,20 @@ The caller controls the triggers (schedule cron, push paths, pull_request types,
 | `workflow_runs_retention_days` | `number` | No | `45` | Delete workflow runs older than this many days |
 | `protected_branches` | `string` | No | `main,master,develop,release-candidate,hotfix/*,tier-*` | Branch patterns the cleanup never deletes — full override |
 | `extra_protected_branches` | `string` | No | `""` | Branch patterns appended to `protected_branches` (use this when you only want to add patterns) |
+| `issue_number` | `string` | No | `""` | Issue the `issue-card` routine posts; empty reads the number from the caller's `issues` event |
+| `issue_card_channel` | `string` | No | `""` | Slack channel the `issue-card` routine posts to: its name (`#channel`) or its id. Empty posts nothing |
+| `issue_card_agent` | `string` | No | `""` | Agent the `issue-card` routine tags in the thread after Severino's last answer to triage and hand over the issue (e.g. the DevOps orchestrator `@noro`): its name (`@name`, needs `users:read`) or its Slack user id. Empty tags nobody |
 
 ## Secrets
 
-`MANAGE_TOKEN` is declared in the `workflow_call` contract, so a caller can
-pass it by name and nothing else:
+`MANAGE_TOKEN`, `HOB_BOT_SLACK_TOKEN` and `SLACK_BOT_SEVERINO` are declared in
+the `workflow_call` contract, so a caller can pass them by name and nothing else:
 
 ```yaml
     secrets:
       MANAGE_TOKEN: ${{ secrets.MANAGE_TOKEN }}
+      HOB_BOT_SLACK_TOKEN: ${{ secrets.HOB_BOT_SLACK_TOKEN }}   # issue-card only
+      SLACK_BOT_SEVERINO: ${{ secrets.SLACK_BOT_SEVERINO }}     # issue-card only
 ```
 
 `secrets: inherit` still works, but it is not equivalent: inheritance hands this
@@ -60,6 +67,8 @@ valid too — the routines then run on `GITHUB_TOKEN`.
 |---|---|---|
 | `GITHUB_TOKEN` | No | Auto-injected; covers branch cleanup, label sync, workflow runs cleanup |
 | `MANAGE_TOKEN` | No | Preferred for stale PR/issue scans so the bot identity attributes the labels and comments. Falls back to `GITHUB_TOKEN` when absent. Only the stale routines receive it. |
+| `HOB_BOT_SLACK_TOKEN` | No | Slack bot token (Hob-bot, an organization secret) the issue card posts with. Only the issue card receives it; without it the job prints a `::notice::` and posts nothing. |
+| `SLACK_BOT_SEVERINO` | No | Slack user id of Severino (an organization secret), the task bot the issue card talks to. Only the issue card receives it; without it the job prints a `::notice::` and posts nothing. |
 
 ## Permissions
 
@@ -183,6 +192,58 @@ jobs:
     secrets:
       MANAGE_TOKEN: ${{ secrets.MANAGE_TOKEN }}
 ```
+
+## Issue card
+
+The `issue_card` job posts an issue to Slack through the [`slack-issue-card`](../src/notify/slack-issue-card/README.md) composite, which opens a task card with Severino from the priority and classification in the issue form. It runs only when the caller passes `routine: issue-card`, never as part of `all`, so a schedule or a push never posts a card. It reads the issue (number from `issue_number` or from the event) with the run's token, under `contents: read` and `issues: read` only, and one issue's cards never run in parallel. Without `HOB_BOT_SLACK_TOKEN`, `SLACK_BOT_SEVERINO` or `issue_card_channel` it prints a `::notice::` and succeeds; with `dry_run: true` it prints the priority, classification and messages and posts nothing.
+
+### Author gate
+
+In a public repository anyone on GitHub can open an issue, and the `issues` event runs with the caller's secrets. So a card is posted only when the issue's `author_association` is `MEMBER` or `OWNER` (of the organization) or `COLLABORATOR` (of the repository):
+
+- **On the `issues` event** the gate is the `issue_card` job's `if:`, together with the bot check: for any other author the job never starts, so the Slack token never reaches a runner. The `issue_card_skipped` job, which holds no token, prints a `::notice::` naming the association, and the run succeeds.
+- **On a manual run** (or any event other than `issues`), the resolve step reads the issue through the API and applies the same rule to its `author_association`. Any other value ends the step with a `::notice::` and success, and the card step is skipped. A dry run is gated the same way.
+
+`CONTRIBUTOR`, `FIRST_TIME_CONTRIBUTOR`, `FIRST_TIMER`, `MANNEQUIN` and `NONE` post nothing. GitHub may report an organization member whose membership is private as `CONTRIBUTOR` or `NONE`; such a person makes the membership public, or is added to the repository as a collaborator, to get cards. The gate is not configurable. In a private repository only people with access can open an issue, so it rarely changes anything there.
+
+The issue title, body and author are text someone else chose: they reach the composite only through step outputs written with a random delimiter, never through `run:`, and the issue number is validated before use. The tests in [`src/notify/slack-issue-card/test.py`](../src/notify/slack-issue-card/test.py) check the job's `if:` and run the resolve step against a fake `gh` for each association.
+
+### Message and agent
+
+The root message is two lines of Slack mrkdwn: `<@SEVERINO> <title> <<issue url>|#<number>>`, then `Opened by <https://github.com/<author>|<author>>`. Slack shows them as the title followed by a `#<number>` link to the issue, and `Opened by <author>` linked to the author's GitHub page (a bot's app page for a bot; plain text for a login it cannot link). Only the title is cut at 200 characters, never the link. With `issue_card_agent`, after Severino's last answer (the label confirmation, or the card creation when the issue has no classification) Hob-bot tags the agent in the thread, in Portuguese: ``@<agent> faça a triagem desta issue de `<owner/repo>` e passe ao agente do domínio: <issue url> (<MAP-n>)``, with the card key Severino returned (no parenthesis when it is missing), and awaits nothing. A `@name` is resolved to the user id before the root is posted, so an unknown name fails with nothing posted. Callers pass a variable, `HOB_BOT_ISSUE_CARD_AGENT` by convention, normally `@noro`: Noro, the DevOps orchestrator, triages the issue and hands the card to the domain agent it picks by repository. A repository variable overrides an organization variable of the same name, so a repository can still name its agent directly.
+
+### Calling it
+
+This repository runs it on `issues: opened` from `self-routine.yml`, posting for real, and on a manual run (`routine: issue-card`, `issue_number`, `dry_run` defaulting to `true`). Another repository can call the same routine with its own channel variable and the organization secrets:
+
+```yaml
+on:
+  issues:
+    types: [opened]
+
+# The issue card itself reads only; the block is routine.yml's, whose other
+# jobs GitHub checks against the caller's grant even when they are skipped.
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+jobs:
+  issue-card:
+    uses: LerianStudio/shared-workflows-public/.github/workflows/routine.yml@tier-1
+    with:
+      routine: issue-card
+      issue_card_channel: ${{ vars.MY_TEAM_ISSUE_CARD_CHANNEL }}   # "#my-team" or a channel id
+      issue_card_agent: ${{ vars.HOB_BOT_ISSUE_CARD_AGENT }}       # "@noro" or a user id; empty tags nobody
+    secrets:
+      HOB_BOT_SLACK_TOKEN: ${{ secrets.HOB_BOT_SLACK_TOKEN }}
+      SLACK_BOT_SEVERINO: ${{ secrets.SLACK_BOT_SEVERINO }}
+```
+
+The Hob-bot app must be a member of the channel, and so must Severino. A channel given by name needs the `channels:read` and `groups:read` scopes; an agent given by name needs `users:read`. The agent, a Slack app, must accept mentions from other bots.
+
+The routine calls the composite at `@v1`, which does not contain it until it is released. Before release, a branch test must temporarily point that `uses:` at the branch, and revert it to `@v1` before merging.
 
 ## Notes
 

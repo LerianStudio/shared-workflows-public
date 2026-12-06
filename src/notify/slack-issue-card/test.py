@@ -1,0 +1,951 @@
+#!/usr/bin/env python3
+"""Behavioural tests for the issue card conversation and its composite.
+
+Usage: python3 src/notify/slack-issue-card/test.py
+
+The Slack Web API is faked by replacing post_issue_card.http_post with a
+thread that records every call; a scripted Severino answers each of our posts.
+The clock and sleep are faked too, so the waits run instantly.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = Path(__file__).parent
+sys.path.insert(0, str(HERE))
+import post_issue_card as card  # noqa: E402
+
+BOT = "U0SEVERINO"
+ME = "U0HOBBOT"
+AGENT = "U0NORO"
+ISSUE_URL = "https://github.com/LerianStudio/example/issues/1259"
+LINK = f" <{ISSUE_URL}|#1259>"
+CARD_URL = "https://map.example/tasks/1234"
+
+ASK = (
+    f"<@{ME}> qual a prioridade desta tarefa?\n\nEscolha uma opção:\n"
+    " • 🧊 Low (P4)\n • 🕐 Medium (P3)\n • ⚠️ High (P2)\n • 🔥 Urgent (P1)"
+)
+CREATED = (
+    f"Tarefa criada ✅\n• <{CARD_URL}|MAP-1234>\n• Prioridade: High ⚠️\n"
+    "• Classificação: `needs-classification`"
+)
+
+
+def labelled(label):
+    return f"<{CARD_URL}|MAP-1234> classificada como `{label}`."
+
+
+def form_body(priority="high", classification="security"):
+    return (
+        "### Affected Workflow\n\nGo (ci, security, release, pr-analysis)\n\n"
+        f"### Priority\n\n{priority}\n\n"
+        f"### Classification\n\n{classification}\n\n"
+        "### Bug Description\n\nThe size guard ignores the label.\n"
+    )
+
+
+def base_env(**extra):
+    env = {
+        "SLACK_TOKEN": "xoxb-test",
+        "CHANNEL": "C0TEST",
+        "ISSUE_NUMBER": "1259",
+        "ISSUE_TITLE": "pr-validation: size guard ignores the label",
+        "ISSUE_URL": ISSUE_URL,
+        "ISSUE_AUTHOR": "dev",
+        "REPOSITORY": "LerianStudio/example",
+        "ISSUE_BODY": form_body(),
+        "PRIORITY": "",
+        "CLASSIFICATION": "",
+        "TASK_BOT_USER_ID": BOT,
+        "AGENT": "",
+        "WAIT_SECONDS": "60",
+        "DRY_RUN": "false",
+    }
+    env.update(extra)
+    return env
+
+
+class FakeSlack:
+    """A Slack thread. `script[i]` is what is said after our i-th post: a text
+    from Severino, or a (user, text) tuple from someone else."""
+
+    def __init__(self, *script, errors=None):
+        self.script = list(script)
+        self.errors = errors or {}
+        self.calls = []
+        self.thread = []
+        self.posts = 0
+        self.seq = 100
+        self.channel_pages = []
+        self.user_pages = []
+
+    def next_ts(self):
+        self.seq += 1
+        return f"1700000000.{self.seq:06d}"
+
+    def __call__(self, method, token, params):
+        self.calls.append((method, token, dict(params)))
+        if method in self.errors:
+            return {"ok": False, "error": self.errors[method]}
+        if method == "chat.postMessage":
+            ts = self.next_ts()
+            self.thread.append({"user": ME, "ts": ts, "text": params["text"]})
+            replies = self.script[self.posts] if self.posts < len(self.script) else []
+            self.posts += 1
+            for reply in replies:
+                user, text = reply if isinstance(reply, tuple) else (BOT, reply)
+                self.thread.append({"user": user, "ts": self.next_ts(), "text": text})
+            return {"ok": True, "ts": ts, "channel": params["channel"]}
+        if method == "conversations.replies":
+            return {"ok": True, "messages": list(self.thread)}
+        if method == "conversations.list":
+            pages = self.channel_pages or [[]]
+            index = int(params.get("cursor") or 0)
+            following = str(index + 1) if index + 1 < len(pages) else ""
+            return {"ok": True, "channels": pages[index], "response_metadata": {"next_cursor": following}}
+        if method == "users.list":
+            pages = self.user_pages or [[]]
+            index = int(params.get("cursor") or 0)
+            following = str(index + 1) if index + 1 < len(pages) else ""
+            return {"ok": True, "members": pages[index], "response_metadata": {"next_cursor": following}}
+        raise AssertionError(f"unexpected method {method}")
+
+    def posted(self):
+        return [c[2] for c in self.calls if c[0] == "chat.postMessage"]
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class ConversationTest(unittest.TestCase):
+    def setUp(self):
+        self.saved = (card.http_post, card.sleep, card.monotonic)
+        self.clock = Clock()
+        card.sleep, card.monotonic = self.clock.sleep, self.clock.monotonic
+        self.lines = []
+
+    def tearDown(self):
+        card.http_post, card.sleep, card.monotonic = self.saved
+
+    def run_with(self, fake, **env):
+        card.http_post = fake
+        return card.run(base_env(**env), out=self.lines.append)
+
+    def test_happy_path_with_label(self):
+        fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+        outputs = self.run_with(fake)
+        root, prio, label = fake.posted()
+        self.assertNotIn("thread_ts", root)
+        self.assertEqual(
+            root["text"],
+            f"<@{BOT}> pr-validation: size guard ignores the label <{ISSUE_URL}|#1259>\n"
+            "Opened by <https://github.com/dev|dev>",
+        )
+        self.assertEqual((root["unfurl_links"], root["unfurl_media"]), ("false", "false"))
+        self.assertEqual(prio["text"], f"<@{BOT}> high")
+        self.assertEqual(label["text"], f"<@{BOT}> label security")
+        root_ts = "1700000000.000101"
+        self.assertEqual(prio["thread_ts"], root_ts)
+        self.assertEqual(label["thread_ts"], root_ts)
+        reads = [c[2] for c in fake.calls if c[0] == "conversations.replies"]
+        self.assertTrue(all(r["ts"] == root_ts for r in reads))
+        self.assertTrue(all(c[1] == "xoxb-test" for c in fake.calls))
+        self.assertEqual(
+            outputs, {"message-ts": root_ts, "card-key": "MAP-1234", "card-url": CARD_URL}
+        )
+
+    def test_no_classification_skips_label(self):
+        fake = FakeSlack([ASK], [CREATED])
+        outputs = self.run_with(fake, ISSUE_BODY=form_body(classification="_No response_"))
+        self.assertEqual(len(fake.posted()), 2)
+        self.assertEqual(outputs["card-key"], "MAP-1234")
+
+    def test_invalid_classification_in_body_skips_label(self):
+        fake = FakeSlack([ASK], [CREATED])
+        self.run_with(fake, ISSUE_BODY=form_body(classification="whatever"))
+        self.assertEqual(len(fake.posted()), 2)
+
+    def test_priority_falls_back_to_medium(self):
+        for body in (form_body(priority="_No response_"), form_body(priority="critical"), "", "free text"):
+            fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+            self.run_with(fake, ISSUE_BODY=body)
+            self.assertEqual(fake.posted()[1]["text"], f"<@{BOT}> medium", body)
+
+    def test_explicit_inputs_override_body(self):
+        fake = FakeSlack([ASK], [CREATED], [labelled("reliability")])
+        self.run_with(fake, PRIORITY=" Urgent ", CLASSIFICATION="reliability")
+        self.assertEqual(fake.posted()[1]["text"], f"<@{BOT}> urgent")
+        self.assertEqual(fake.posted()[2]["text"], f"<@{BOT}> label reliability")
+
+    def test_invalid_explicit_inputs_fail_before_any_call(self):
+        for env, msg in (({"PRIORITY": "critical"}, "priority must be"), ({"CLASSIFICATION": "ops"}, "classification must be")):
+            fake = FakeSlack()
+            with self.assertRaisesRegex(card.CardError, msg):
+                self.run_with(fake, **env)
+            self.assertEqual(fake.calls, [])
+
+    def test_severino_error_on_label_fails_with_its_text(self):
+        bad = "Label inválida: `security`. Use uma das labels primárias: `security`."
+        fake = FakeSlack([ASK], [CREATED], [bad])
+        with self.assertRaises(card.CardError) as ctx:
+            self.run_with(fake)
+        self.assertIn("Label inválida", str(ctx.exception))
+        self.assertEqual(ctx.exception.outputs["card-key"], "MAP-1234")
+        self.assertEqual(ctx.exception.outputs["message-ts"], "1700000000.000101")
+        fake = FakeSlack([ASK], [CREATED], ["Desculpe, tive um problema para atualizar a label da tarefa. :error-win:"])
+        with self.assertRaisesRegex(card.CardError, "tive um problema"):
+            self.run_with(fake)
+
+    def test_timeout_at_each_wait(self):
+        cases = (
+            ((), "ask the priority", 1),
+            (([ASK],), "create the card", 2),
+            (([ASK], [CREATED]), "apply the label security", 3),
+        )
+        for script, step, posts in cases:
+            self.clock.now = 0.0
+            fake = FakeSlack(*script)
+            with self.assertRaises(card.CardError) as ctx:
+                self.run_with(fake, WAIT_SECONDS="9")
+            message = str(ctx.exception)
+            self.assertIn("Timed out after 9s", message)
+            self.assertIn(step, message)
+            self.assertIn("message-ts 1700000000.000101", message)
+            self.assertEqual(len(fake.posted()), posts)
+            self.assertGreaterEqual(self.clock.now, 9)
+
+    def test_ignores_other_users(self):
+        # A person asks about the priority first; only Severino's question counts,
+        # and a human "Tarefa criada" does not end the second wait.
+        fake = FakeSlack(
+            [("U0HUMAN", "which priority?"), ASK],
+            [("U0HUMAN", "Tarefa criada? <https://x|MAP-1>"), CREATED],
+            [labelled("security")],
+        )
+        outputs = self.run_with(fake)
+        self.assertEqual(outputs["card-key"], "MAP-1234")
+
+    def test_ignores_messages_before_our_last_post(self):
+        # The priority question is older than the priority reply, so the second
+        # wait must not take it (or the root) as the creation message.
+        fake = FakeSlack([ASK + " MAP-5"], [], [])
+        with self.assertRaisesRegex(card.CardError, "create the card"):
+            self.run_with(fake, WAIT_SECONDS="6")
+
+    def test_ratelimited_read_keeps_waiting(self):
+        fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+        state = {"n": 0}
+
+        def flaky(method, token, params):
+            if method == "conversations.replies" and state["n"] < 2:
+                state["n"] += 1
+                return {"ok": False, "error": "ratelimited"}
+            return fake(method, token, params)
+
+        card.http_post = flaky
+        outputs = card.run(base_env(), out=self.lines.append)
+        self.assertEqual(outputs["card-key"], "MAP-1234")
+
+    def test_read_error_fails(self):
+        fake = FakeSlack([ASK], errors={"conversations.replies": "missing_scope"})
+        with self.assertRaisesRegex(card.CardError, "missing_scope"):
+            self.run_with(fake)
+
+    def test_error_on_root_post(self):
+        fake = FakeSlack(errors={"chat.postMessage": "not_in_channel"})
+        with self.assertRaisesRegex(card.CardError, "not_in_channel") as ctx:
+            self.run_with(fake)
+        self.assertEqual(ctx.exception.outputs["message-ts"], "")
+
+    def test_prompt_matching_english_and_portuguese(self):
+        for text in ("Qual a PRIORIDADE desta tarefa?", "What is the priority of this task?"):
+            self.assertTrue(card.PRIORITY_PROMPT.search(text), text)
+        self.assertFalse(card.PRIORITY_PROMPT.search("Tarefa em andamento"))
+        self.clock.now = 0.0
+        fake = FakeSlack(["What priority should this task have?"], [CREATED])
+        self.run_with(fake, ISSUE_BODY=form_body(classification=""))
+        self.assertEqual(len(fake.posted()), 2)
+
+    def test_card_key_and_url_extraction(self):
+        fake = FakeSlack([ASK], [CREATED])
+        out = self.run_with(fake, CLASSIFICATION="", ISSUE_BODY=form_body(classification=""))
+        self.assertEqual((out["card-key"], out["card-url"]), ("MAP-1234", CARD_URL))
+        fake = FakeSlack([ASK], ["Tarefa criada ✅ MAP-77 (sem link)"])
+        out = self.run_with(fake, ISSUE_BODY=form_body(classification=""))
+        self.assertEqual((out["card-key"], out["card-url"]), ("MAP-77", ""))
+        fake = FakeSlack([ASK], ["• <https://map.example/t/9|MAP-9>"])
+        out = self.run_with(fake, ISSUE_BODY=form_body(classification=""))
+        self.assertEqual((out["card-key"], out["card-url"]), ("MAP-9", "https://map.example/t/9"))
+
+    def test_dry_run_prints_plan_and_calls_nothing(self):
+        fake = FakeSlack()
+        outputs = self.run_with(fake, DRY_RUN="true", SLACK_TOKEN="", CHANNEL="")
+        self.assertEqual(fake.calls, [])
+        text = "\n".join(self.lines)
+        self.assertIn("Priority: high (issue form)", text)
+        self.assertIn("Classification: security (issue form)", text)
+        self.assertIn(
+            f"<@{BOT}> pr-validation: size guard ignores the label{LINK}\nOpened by <https://github.com/dev|dev>", text
+        )
+        self.assertIn(f"<@{BOT}> high", text)
+        self.assertIn(f"<@{BOT}> label security", text)
+        self.assertEqual(outputs, {"message-ts": "", "card-key": "", "card-url": ""})
+
+    def test_dry_run_without_the_task_bot_id_shows_a_placeholder(self):
+        fake = FakeSlack()
+        self.run_with(fake, DRY_RUN="true", SLACK_TOKEN="", CHANNEL="", TASK_BOT_USER_ID="")
+        self.assertEqual(fake.calls, [])
+        text = "\n".join(self.lines)
+        self.assertIn(f"<@{card.DRY_RUN_BOT}> pr-validation: size guard ignores the label{LINK}", text)
+        self.assertIn(f"<@{card.DRY_RUN_BOT}> high", text)
+
+    def test_title_is_truncated_and_escaped(self):
+        fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+        self.run_with(fake, ISSUE_TITLE="x" * 500)
+        first = fake.posted()[0]["text"].split("\n")[0]
+        self.assertTrue(first.endswith(LINK), first)
+        title = first.split("> ", 1)[1].removesuffix(LINK)
+        self.assertEqual(len(title), 200)
+        self.assertTrue(title.endswith("…"))
+        fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+        self.run_with(fake, ISSUE_TITLE="<!channel> & <https://evil|click>", ISSUE_AUTHOR="<@U1>")
+        text = fake.posted()[0]["text"]
+        self.assertIn("&lt;!channel&gt; &amp; &lt;https://evil|click&gt;", text)
+        self.assertTrue(text.endswith("\nOpened by &lt;@U1&gt;"), text)
+        self.assertIn(f"&lt;https://evil|click&gt;{LINK}\n", text)
+        self.assertEqual(text.count("<@"), 1)
+        self.assertEqual(text.count("<"), 2)  # the mention and the issue link, nothing from the title or author
+
+    def test_helm_phrase_is_neutralised(self):
+        # Severino routes any mention whose lowercased text contains this
+        # phrase to its Helm-review handler.
+        for title in ("helm chart PR review notification is missing", "Helm  Chart\tpr   REVIEW broken"):
+            fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+            self.run_with(fake, ISSUE_TITLE=title)
+            text = fake.posted()[0]["text"]
+            self.assertNotIn("helm chart pr review", text.lower(), title)
+            self.assertRegex(text, r"(?i)helm chart PR-review")
+        fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+        self.run_with(fake, ISSUE_TITLE="helm chart PR review notification is missing")
+        self.assertIn(f"<@{BOT}> helm chart PR-review notification is missing{LINK}\n", fake.posted()[0]["text"])
+
+    def test_titles_read_as_commands_get_a_prefix(self):
+        # Severino strips the mentions (and "@<its name>") and reads a text starting with "label " or
+        # "assign" as a thread command, refused outside a task thread: no card would be created.
+        cases = {
+            "Assign reviewers automatically": "Issue: Assign reviewers automatically",
+            "label sync drops colours": "Issue: label sync drops colours",
+            "Label\tsync drops colours": "Issue: Label sync drops colours",
+            "@severino assign me": "Issue: @severino assign me",
+            "labels-sync fails": "labels-sync fails",
+            "Reassign the stale bot": "Reassign the stale bot",
+        }
+        for title, shown in cases.items():
+            fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+            self.run_with(fake, ISSUE_TITLE=title)
+            self.assertEqual(fake.posted()[0]["text"].split("\n")[0], f"<@{BOT}> {shown}{LINK}", title)
+        fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+        self.run_with(fake, ISSUE_TITLE="assign " + "x" * 500)
+        first = fake.posted()[0]["text"].split("\n")[0]
+        self.assertTrue(first.endswith(LINK), first)
+        self.assertEqual(len(first.split("> ", 1)[1].removesuffix(LINK)), 200)
+
+    def test_task_references_are_neutralised(self):
+        # The patterns Severino's task lookup reads in a bot's message.
+        severino = (
+            r"/tarefas/(\d+)",
+            r"\[([A-Z]+-\d+)\]",
+            r"<[^|]+\|([A-Z]+-\d+)>",
+            r"/browse/([A-Z]+-\d+)",
+        )
+        cases = {
+            "[MAP-42] notification fails": "(MAP-42) notification fails",
+            "see [PLAT-12] and [OPS-3]": "see (PLAT-12) and (OPS-3)",
+            "copied from https://x/browse/PLAT-7": "copied from https://x/browse/ PLAT-7",
+            "duplicate of https://map/tarefas/42": "duplicate of https://map/tarefas/ 42",
+            "<https://x|MAP-9> link": "&lt;https://x|MAP-9&gt; link",
+        }
+        for title, shown in cases.items():
+            fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+            self.run_with(fake, ISSUE_TITLE=title)
+            text = fake.posted()[0]["text"]
+            self.assertEqual(text.split("\n")[0], f"<@{BOT}> {shown}{LINK}", title)
+            for pattern in severino:
+                self.assertIsNone(re.search(pattern, text), f"{title!r} still matches {pattern}")
+        # The issue link (…/issues/<n>|#<n>) and the author link match none of them either, even for a login
+        # shaped like a task key, which is left unlinked.
+        self.assertTrue(all(re.search(p, base_env()["ISSUE_URL"]) is None for p in severino))
+        for author in ("dev", "MAP-9", "app/renovate", "dependabot[bot]"):
+            fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+            self.run_with(fake, ISSUE_AUTHOR=author)
+            text = fake.posted()[0]["text"]
+            for pattern in severino:
+                self.assertIsNone(re.search(pattern, text), f"{author!r} matches {pattern}")
+
+    def test_author_link(self):
+        cases = {
+            "bedatty": "<https://github.com/bedatty|bedatty>",
+            "Some-User-1": "<https://github.com/Some-User-1|Some-User-1>",
+            "app/renovate": "<https://github.com/apps/renovate|app/renovate>",
+            "dependabot[bot]": "<https://github.com/apps/dependabot|dependabot[bot]>",
+            "MAP-9": "MAP-9",
+            "-bad": "-bad",
+            "a b<c>": "a b&lt;c&gt;",
+        }
+        for author, shown in cases.items():
+            self.assertEqual(card.author_link(author), shown, author)
+        fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+        self.run_with(fake, ISSUE_AUTHOR="bedatty", ISSUE_NUMBER="#85",
+                      ISSUE_URL="https://github.com/LerianStudio/shared-workflows-public/issues/85",
+                      ISSUE_TITLE="docs(routine): mention the issue card in the routine summary")
+        self.assertEqual(
+            fake.posted()[0]["text"],
+            f"<@{BOT}> docs(routine): mention the issue card in the routine summary "
+            "<https://github.com/LerianStudio/shared-workflows-public/issues/85|#85>\n"
+            "Opened by <https://github.com/bedatty|bedatty>",
+        )
+
+    def test_severino_final_replies_fail_with_their_text(self):
+        replies = (
+            "❌ Este canal ainda não está mapeado para um time no Lerian Map. Peça ao admin.",
+            "❌ Seu email ainda não está cadastrado no Lerian Map. :error-win:",
+            "❌ Erro: Could not retrieve user email",
+            "Nenhuma tarefa pendente encontrada para definir prioridade. :error-win:",
+            "Desculpe, tive um problema para criar a tarefa no Lerian Map. :error-win:",
+            "Esta thread já tem uma tarefa: MAP-1",
+            "Nenhuma tarefa encontrada para esta thread. :error-win:",
+            "🤖 *Comandos do Severino:* …",
+        )
+        for reply in replies:
+            self.clock.now = 0.0
+            fake = FakeSlack([ASK], [reply])
+            with self.assertRaises(card.CardError) as ctx:
+                self.run_with(fake)
+            message = str(ctx.exception)
+            self.assertIn("answered with an error while waiting for Severino to create the card", message)
+            self.assertIn(card.one_line(reply), message)
+            self.assertNotIn("Timed out", message)
+        for reply in ("Tarefa não encontrada. :error-win:", "Não há usuário correspondente para *x* no sistema. :error-win:"):
+            fake = FakeSlack([ASK], [CREATED], [reply])
+            with self.assertRaisesRegex(card.CardError, re.escape(reply)):
+                self.run_with(fake)
+
+    def test_missing_and_bad_values_fail_before_any_call(self):
+        for env, msg in (
+            ({"ISSUE_TITLE": ""}, "issue-title"),
+            ({"SLACK_TOKEN": ""}, "slack-token"),
+            ({"CHANNEL": ""}, "channel"),
+            ({"TASK_BOT_USER_ID": ""}, "task-bot-user-id"),
+            ({"TASK_BOT_USER_ID": "U0X>"}, "task-bot-user-id"),
+            ({"ISSUE_NUMBER": "12; echo"}, "issue-number"),
+            ({"ISSUE_URL": "javascript:alert(1)"}, "issue-url"),
+            ({"WAIT_SECONDS": "0"}, "wait-seconds"),
+        ):
+            fake = FakeSlack()
+            with self.assertRaisesRegex(card.CardError, msg):
+                self.run_with(fake, **env)
+            self.assertEqual(fake.calls, [])
+
+
+class FormFieldTest(unittest.TestCase):
+    def test_reads_sections_and_no_response(self):
+        body = form_body(priority="urgent", classification="_No response_")
+        self.assertEqual(card.form_field(body, "Priority"), "urgent")
+        self.assertEqual(card.form_field(body, "Classification"), "")
+        self.assertEqual(card.form_field(body, "Missing"), "")
+        self.assertEqual(card.form_field("### Priority\r\n\r\nlow\r\n", "Priority"), "low")
+        self.assertEqual(card.form_field("### Priority\n\nhigh", "priority"), "high")
+
+
+class ScriptTest(unittest.TestCase):
+    """Runs the script as the composite does: values only from the environment."""
+
+    def run_script(self, **env):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_file = Path(tmp) / "output"
+            out_file.write_text("")
+            full = {"PATH": os.environ.get("PATH", ""), "GITHUB_OUTPUT": str(out_file)}
+            full.update(base_env(**env))
+            proc = subprocess.run(
+                [sys.executable, "-I", str(HERE / "post_issue_card.py")],
+                env=full,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return proc, out_file.read_text()
+
+    def test_dry_run_via_environment(self):
+        title = "$(touch /tmp/pwned) `id` ${HOME}"
+        proc, outputs = self.run_script(DRY_RUN="true", ISSUE_TITLE=title, SLACK_TOKEN="")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(title, proc.stdout)
+        self.assertIn("message-ts=\n", outputs)
+        self.assertIn("card-key=\n", outputs)
+
+    def test_invalid_priority_exits_1_with_error(self):
+        proc, _ = self.run_script(DRY_RUN="true", PRIORITY="highest")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("::error::priority must be one of", proc.stdout)
+
+
+class CompositeTest(unittest.TestCase):
+    """The composite passes every value through env:, never into run:."""
+
+    def test_no_expression_in_run(self):
+        text = (HERE / "action.yml").read_text()
+        runs = re.findall(r"run: \|\n((?:        .*\n|\n)+)", text)
+        self.assertTrue(runs, "no run block found")
+        for block in runs:
+            self.assertNotIn("${{", block)
+        for name in ("issue-title", "issue-author", "issue-url", "issue-body", "slack-token"):
+            self.assertIn(f"${{{{ inputs.{name} }}}}", text)
+
+    def test_issue_forms_offer_the_scripts_values(self):
+        forms = HERE.parents[2] / ".github" / "ISSUE_TEMPLATE"
+        for name in ("bug_report.yml", "feature_request.yml", "documentation.yml"):
+            text = (forms / name).read_text()
+            for value in card.PRIORITIES + card.CLASSIFICATIONS:
+                self.assertRegex(text, rf"(?m)^\s+- {re.escape(value)}$", f"{name}: {value}")
+            self.assertIn("id: priority", text)
+            self.assertIn("id: classification", text)
+
+
+class ChannelNameTest(unittest.TestCase):
+    """A #name is resolved to the channel id before posting; an id is used as given."""
+
+    setUp = ConversationTest.setUp
+    tearDown = ConversationTest.tearDown
+    run_with = ConversationTest.run_with
+
+    def test_an_id_is_used_without_listing(self):
+        fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+        self.run_with(fake)
+        self.assertNotIn("conversations.list", [c[0] for c in fake.calls])
+
+    def test_a_private_channel_name_is_resolved_across_pages(self):
+        fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+        fake.channel_pages = [[{"id": "C111", "name": "general"}],
+                              [{"id": "C0PRIVATE", "name": "task-bot-test", "is_private": True}]]
+        self.run_with(fake, CHANNEL="#Task-Bot-Test")
+        posts = fake.posted()
+        self.assertTrue(posts)
+        self.assertTrue(all(p["channel"] == "C0PRIVATE" for p in posts))
+        reads = [c[2] for c in fake.calls if c[0] == "conversations.replies"]
+        self.assertTrue(reads and all(r["channel"] == "C0PRIVATE" for r in reads))
+        listed = [c[2] for c in fake.calls if c[0] == "conversations.list"]
+        self.assertEqual(listed[0]["types"], "public_channel,private_channel")
+
+    def test_an_unknown_name_fails_before_posting(self):
+        fake = FakeSlack([ASK])
+        fake.channel_pages = [[{"id": "C111", "name": "general"}]]
+        with self.assertRaises(card.CardError) as err:
+            self.run_with(fake, CHANNEL="#nope")
+        self.assertIn("channel #nope not found", str(err.exception))
+        self.assertEqual(fake.posted(), [])
+
+    def test_missing_scope_names_the_scopes(self):
+        fake = FakeSlack([ASK], errors={"conversations.list": "missing_scope"})
+        with self.assertRaises(card.CardError) as err:
+            self.run_with(fake, CHANNEL="#devops-team")
+        self.assertIn("channels:read and groups:read", str(err.exception))
+        self.assertEqual(fake.posted(), [])
+
+    def test_a_rate_limit_waits_retry_after_then_resolves(self):
+        fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+        fake.channel_pages = [[{"id": "C0DEV", "name": "devops-team"}]]
+        state = {"limited": False}
+
+        def limited_once(method, token, params):
+            if method == "conversations.list" and not state["limited"]:
+                state["limited"] = True
+                return {"ok": False, "error": "ratelimited", "retry_after": 30}
+            return fake(method, token, params)
+
+        card.http_post = limited_once
+        before = self.clock.now
+        card.run(base_env(CHANNEL="#devops-team"), out=self.lines.append)
+        listed = [c for c in fake.calls if c[0] == "conversations.list"]
+        self.assertEqual(len(listed), 1)
+        self.assertGreaterEqual(self.clock.now - before, 30)
+        self.assertTrue(all(p["channel"] == "C0DEV" for p in fake.posted()))
+
+    def test_a_persistent_rate_limit_gives_up_within_the_budget(self):
+        def always_limited(method, token, params):
+            return {"ok": False, "error": "ratelimited", "retry_after": 50}
+
+        card.http_post = always_limited
+        with self.assertRaises(card.CardError) as err:
+            card.run(base_env(CHANNEL="#devops-team"), out=self.lines.append)
+        self.assertIn("kept rate-limiting", str(err.exception))
+        self.assertLessEqual(self.clock.now, card.RATE_LIMIT_BUDGET)
+
+    def test_dry_run_does_not_list_channels(self):
+        fake = FakeSlack()
+        self.run_with(fake, CHANNEL="#devops-team", DRY_RUN="true")
+        self.assertEqual(fake.calls, [])
+
+
+class AgentTest(unittest.TestCase):
+    """The triage agent is tagged in the thread after Severino's last answer."""
+
+    setUp = ConversationTest.setUp
+    tearDown = ConversationTest.tearDown
+    run_with = ConversationTest.run_with
+
+    TAG = (
+        f"<@{AGENT}> faça a triagem desta issue de `LerianStudio/example` e passe ao agente do domínio: "
+        f"{ISSUE_URL} (MAP-1234)"
+    )
+
+    def test_tag_after_the_label_confirmation(self):
+        fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+        outputs = self.run_with(fake, AGENT=AGENT)
+        posts = fake.posted()
+        self.assertEqual(len(posts), 4)
+        self.assertEqual(posts[3]["text"], self.TAG)
+        self.assertEqual(posts[3]["thread_ts"], "1700000000.000101")
+        self.assertEqual((posts[3]["unfurl_links"], posts[3]["unfurl_media"]), ("false", "false"))
+        # The tag comes after Severino's "classificada como", and nothing is read after it.
+        self.assertIn("classificada como", fake.thread[-2]["text"])
+        self.assertEqual(fake.thread[-1]["text"], self.TAG)
+        self.assertEqual(fake.calls[-1][0], "chat.postMessage")
+        self.assertEqual(outputs["card-key"], "MAP-1234")
+
+    def test_tag_after_the_card_when_no_classification(self):
+        fake = FakeSlack([ASK], [CREATED])
+        self.run_with(fake, AGENT=AGENT, ISSUE_BODY=form_body(classification="_No response_"))
+        posts = fake.posted()
+        self.assertEqual(len(posts), 3)
+        self.assertIn("Tarefa criada", fake.thread[-2]["text"])
+        self.assertEqual(posts[2]["text"], self.TAG)
+
+    def test_tag_without_a_card_key_drops_the_parenthesis(self):
+        # A "Tarefa criada" without a MAP-n still ends the wait; the tag then has no card key.
+        fake = FakeSlack([ASK], ["Tarefa criada ✅"])
+        outputs = self.run_with(fake, AGENT=AGENT, ISSUE_BODY=form_body(classification=""))
+        self.assertEqual(outputs["card-key"], "")
+        self.assertEqual(fake.posted()[2]["text"], self.TAG.removesuffix(" (MAP-1234)"))
+
+    def test_tag_names_the_issue_repository_and_card(self):
+        fake = FakeSlack([ASK], ["Tarefa criada ✅ • <https://map.example/t/77|MAP-77>"])
+        self.run_with(fake, AGENT=AGENT, REPOSITORY="LerianStudio/helm",
+                      ISSUE_URL="https://github.com/LerianStudio/helm/issues/9", ISSUE_BODY=form_body(classification=""))
+        self.assertEqual(
+            fake.posted()[2]["text"],
+            f"<@{AGENT}> faça a triagem desta issue de `LerianStudio/helm` e passe ao agente do domínio: "
+            "https://github.com/LerianStudio/helm/issues/9 (MAP-77)",
+        )
+
+    def test_no_agent_no_tag(self):
+        fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+        self.run_with(fake)
+        self.assertEqual(len(fake.posted()), 3)
+        self.assertNotIn("triagem", "\n".join(p["text"] for p in fake.posted()))
+        self.assertIn("No agent configured", "\n".join(self.lines))
+
+    def test_an_id_is_used_without_listing(self):
+        for agent in (AGENT, "W0ENTERPRISE"):
+            fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+            self.run_with(fake, AGENT=agent)
+            self.assertNotIn("users.list", [c[0] for c in fake.calls])
+            self.assertTrue(fake.posted()[3]["text"].startswith(f"<@{agent}> faça a triagem"))
+
+    def test_a_bot_name_is_resolved_across_pages_before_posting(self):
+        fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+        fake.user_pages = [
+            [{"id": "U0OLD", "name": "juvenal", "deleted": True},
+             {"id": "U0OSVALDO", "name": "osvaldo", "is_bot": True, "real_name": "Osvaldo"}],
+            [{"id": AGENT, "name": "juvenal_agent", "is_bot": True, "real_name": "Juvenal",
+              "profile": {"display_name": "", "real_name": "Juvenal"}}],
+        ]
+        self.run_with(fake, AGENT="@Juvenal")
+        methods = [c[0] for c in fake.calls]
+        self.assertEqual(methods[:2], ["users.list", "users.list"])
+        self.assertLess(methods.index("users.list"), methods.index("chat.postMessage"))
+        self.assertEqual(fake.calls[0][2]["limit"], "1000")
+        self.assertEqual(fake.calls[1][2]["cursor"], "1")
+        self.assertEqual(fake.posted()[3]["text"], self.TAG)
+
+    def test_a_handle_or_display_name_matches(self):
+        for agent, member in (
+            ("@juvenal", {"id": AGENT, "name": "JUVENAL"}),
+            ("@Juvenal Bot", {"id": AGENT, "name": "x", "profile": {"display_name": "juvenal bot"}}),
+        ):
+            fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+            fake.user_pages = [[member]]
+            self.run_with(fake, AGENT=agent)
+            self.assertEqual(fake.posted()[3]["text"], self.TAG, agent)
+
+    def test_an_ambiguous_name_fails_before_posting(self):
+        fake = FakeSlack([ASK])
+        fake.user_pages = [[{"id": "U1", "name": "a", "real_name": "Juvenal"},
+                            {"id": "U2", "name": "b", "profile": {"display_name": "juvenal"}}]]
+        with self.assertRaisesRegex(card.CardError, "several Slack users"):
+            self.run_with(fake, AGENT="@juvenal")
+        self.assertEqual(fake.posted(), [])
+
+    def test_an_unknown_name_fails_before_posting(self):
+        fake = FakeSlack([ASK])
+        fake.user_pages = [[{"id": "U0OSVALDO", "name": "osvaldo"}], [{"id": "U0X", "name": "juvenal", "deleted": True}]]
+        with self.assertRaises(card.CardError) as err:
+            self.run_with(fake, AGENT="@juvenal")
+        self.assertIn("agent @juvenal not found", str(err.exception))
+        self.assertEqual(fake.posted(), [])
+        self.assertEqual(err.exception.outputs, {})
+
+    def test_missing_scope_names_users_read(self):
+        fake = FakeSlack([ASK], errors={"users.list": "missing_scope"})
+        with self.assertRaises(card.CardError) as err:
+            self.run_with(fake, AGENT="@juvenal")
+        self.assertIn("users:read", str(err.exception))
+        self.assertEqual(fake.posted(), [])
+
+    def test_a_rate_limited_user_list_waits_retry_after(self):
+        fake = FakeSlack([ASK], [CREATED], [labelled("security")])
+        fake.user_pages = [[{"id": AGENT, "name": "juvenal", "is_bot": True}]]
+        state = {"limited": False}
+
+        def limited_once(method, token, params):
+            if method == "users.list" and not state["limited"]:
+                state["limited"] = True
+                return {"ok": False, "error": "ratelimited", "retry_after": 20}
+            return fake(method, token, params)
+
+        card.http_post = limited_once
+        card.run(base_env(AGENT="@juvenal"), out=self.lines.append)
+        self.assertGreaterEqual(self.clock.now, 20)
+        self.assertEqual(fake.posted()[3]["text"], self.TAG)
+
+    def test_braces_in_a_name_keep_the_error_a_card_error(self):
+        for answer, msg in (({"ok": False, "error": "invalid_cursor"}, "invalid_cursor"),
+                            ({"ok": False, "error": "ratelimited", "retry_after": 500}, "kept rate-limiting")):
+            card.http_post = lambda method, token, params, answer=answer: answer
+            with self.assertRaisesRegex(card.CardError, msg) as err:
+                card.run(base_env(AGENT="@Ops {EU}"), out=self.lines.append)
+            self.assertIn("@Ops {EU}", str(err.exception))
+        card.http_post = lambda method, token, params: {"ok": False, "error": "invalid_cursor"}
+        with self.assertRaisesRegex(card.CardError, r"looking up #ops \{x\}: invalid_cursor"):
+            card.run(base_env(CHANNEL="#ops {x}"), out=self.lines.append)
+
+    def test_a_bad_agent_value_fails_before_any_call(self):
+        for agent in ("juvenal", "@", "u0lower", "<@U0X>"):
+            fake = FakeSlack()
+            with self.assertRaisesRegex(card.CardError, "agent must be"):
+                self.run_with(fake, AGENT=agent)
+            self.assertEqual(fake.calls, [])
+
+    def test_dry_run_prints_the_tag_and_calls_nothing(self):
+        fake = FakeSlack()
+        self.run_with(fake, DRY_RUN="true", SLACK_TOKEN="", CHANNEL="", AGENT=AGENT)
+        self.assertEqual(fake.calls, [])
+        text = "\n".join(self.lines)
+        self.assertIn("Message 4 (in the thread, after Severino applies the label; no answer awaited):", text)
+        self.assertIn(self.TAG.replace("(MAP-1234)", "(MAP-?)"), text)
+        self.lines.clear()
+        self.run_with(fake, DRY_RUN="true", AGENT="@noro", ISSUE_BODY=form_body(classification=""))
+        self.assertEqual(fake.calls, [])
+        text = "\n".join(self.lines)
+        self.assertIn("Message 3 (in the thread, after Severino creates the card; no answer awaited):", text)
+        self.assertIn(
+            "<@noro, resolved to its user id> faça a triagem desta issue de `LerianStudio/example` e passe ao "
+            f"agente do domínio: {ISSUE_URL} (MAP-?)",
+            text,
+        )
+
+
+# ----------------- Routine author gate -----------------
+
+ROUTINE = HERE.parents[2] / ".github" / "workflows" / "routine.yml"
+TRUSTED = '["MEMBER","OWNER","COLLABORATOR"]'
+FAKE_GH = """#!/bin/sh
+echo "$*" >> "$FAKE_GH_LOG"
+cat "$FAKE_ISSUE"
+"""
+
+
+def routine_jobs():
+    import yaml  # the CI job installs PyYAML; the rest of this file does not need it
+
+    return yaml.safe_load(ROUTINE.read_text())["jobs"]
+
+
+def one_line(text):
+    return " ".join(str(text).split())
+
+
+def read_outputs(text):
+    """Parse a GITHUB_OUTPUT file: name=value lines and name<<DELIM blocks."""
+    outputs, lines = {}, text.split("\n")
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if "<<" in line and "=" not in line.split("<<")[0]:
+            name, delim = line.split("<<", 1)
+            end = lines.index(delim, i + 1)
+            outputs[name] = "\n".join(lines[i + 1:end])
+            i = end + 1
+            continue
+        if "=" in line:
+            name, value = line.split("=", 1)
+            outputs[name] = value
+        i += 1
+    return outputs
+
+
+def issue_json(association="MEMBER", number=7, **extra):
+    data = {
+        "number": number,
+        "title": "fix: $(touch /tmp/pwned) `id` ${HOME}",
+        "html_url": f"https://github.com/LerianStudio/example/issues/{number}",
+        "user": {"login": "dev", "type": "User"},
+        "body": "### Priority\n\nhigh\n\nEOF\nallowed=true",
+        "author_association": association,
+    }
+    data.update(extra)
+    return data
+
+
+class RoutineGateTest(unittest.TestCase):
+    """The issue-card routine posts only issues of members, owners and collaborators."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.jobs = routine_jobs()
+        cls.job = cls.jobs["issue_card"]
+        cls.steps = {step.get("id", step["name"]): step for step in cls.job["steps"]}
+
+    def test_the_job_if_gates_the_issues_event(self):
+        cond = one_line(self.job["if"])
+        self.assertTrue(cond.startswith("inputs.routine == 'issue-card' && "), cond)
+        self.assertIn(
+            "(github.event_name != 'issues' || (github.event.issue.user.type != 'Bot' && "
+            f"contains(fromJSON('{TRUSTED}'), github.event.issue.author_association)))",
+            cond,
+        )
+
+    def test_the_skip_job_is_the_negation_and_holds_nothing(self):
+        job = self.jobs["issue_card_skipped"]
+        cond = one_line(job["if"])
+        self.assertIn("github.event_name == 'issues'", cond)
+        self.assertIn("github.event.issue.user.type != 'Bot'", cond)
+        self.assertIn(f"!contains(fromJSON('{TRUSTED}'), github.event.issue.author_association)", cond)
+        self.assertEqual(job["permissions"], {})
+        self.assertNotIn("secrets.", str(job))
+
+    def test_the_card_waits_for_the_gate(self):
+        card_step = next(s for s in self.job["steps"] if "slack-issue-card" in s.get("uses", ""))
+        self.assertIn("steps.issue.outputs.allowed == 'true'", card_step["if"])
+        self.assertTrue(card_step["uses"].startswith("LerianStudio/shared-workflows-public/src/notify/slack-issue-card@"))
+
+    def test_no_expression_in_run(self):
+        for name in ("issue_card", "issue_card_skipped"):
+            for step in self.jobs[name]["steps"]:
+                self.assertNotIn("${{", step.get("run", ""), f"{name}: {step['name']}")
+
+    def resolve(self, issue, event_name="workflow_dispatch", input_number="7", event_number="", event_association=""):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "bin").mkdir()
+            gh = tmp / "bin" / "gh"
+            gh.write_text(FAKE_GH)
+            gh.chmod(0o755)
+            (tmp / "issue.json").write_text(json.dumps(issue))
+            (tmp / "script.sh").write_text(self.steps["issue"]["run"])
+            (tmp / "output").write_text("")
+            (tmp / "gh.log").write_text("")
+            env = {
+                "PATH": f"{tmp / 'bin'}:{os.environ.get('PATH', '')}",
+                "GITHUB_OUTPUT": str(tmp / "output"),
+                "GITHUB_REPOSITORY": "LerianStudio/example",
+                "GH_TOKEN": "ghs-test",
+                "EVENT_NAME": event_name,
+                "INPUT_NUMBER": input_number,
+                "EVENT_NUMBER": event_number,
+                "EVENT_ASSOCIATION": event_association,
+                "FAKE_ISSUE": str(tmp / "issue.json"),
+                "FAKE_GH_LOG": str(tmp / "gh.log"),
+            }
+            proc = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(tmp / "script.sh")],
+                env=env, capture_output=True, text=True, check=False,
+            )
+            return proc, read_outputs((tmp / "output").read_text()), (tmp / "gh.log").read_text()
+
+    def test_a_manual_run_posts_for_members_owners_and_collaborators(self):
+        for association in ("MEMBER", "OWNER", "COLLABORATOR"):
+            proc, out, calls = self.resolve(issue_json(association))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(out["allowed"], "true", association)
+            self.assertEqual(out["number"], "7")
+            self.assertEqual(out["title"], issue_json()["title"])
+            self.assertEqual(out["body"], issue_json()["body"])
+            self.assertEqual(out["author"], "dev")
+            self.assertEqual(out["url"], "https://github.com/LerianStudio/example/issues/7")
+            self.assertEqual(calls.strip(), "api repos/LerianStudio/example/issues/7")
+
+    def test_a_manual_run_posts_nothing_for_anyone_else(self):
+        for association in ("CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "MANNEQUIN", "NONE", ""):
+            proc, out, _ = self.resolve(issue_json(association))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(out, {"allowed": "false"}, association)
+            self.assertIn("::notice::Issue #7 was opened by an author whose association is ", proc.stdout)
+            self.assertIn("no issue card is posted", proc.stdout)
+
+    def test_an_odd_association_is_not_echoed(self):
+        proc, out, _ = self.resolve(issue_json("NONE\n::error::injected"))
+        self.assertEqual(out, {"allowed": "false"})
+        self.assertIn("association is unknown,", proc.stdout)
+        self.assertNotIn("injected", proc.stdout)
+
+    def test_the_issues_event_uses_the_events_association(self):
+        proc, out, _ = self.resolve(issue_json("NONE"), event_name="issues", event_number="7", event_association="MEMBER")
+        self.assertEqual(out["allowed"], "true", proc.stdout)
+        proc, out, _ = self.resolve(issue_json("MEMBER"), event_name="issues", event_number="7", event_association="NONE")
+        self.assertEqual(out, {"allowed": "false"}, proc.stdout)
+
+    def test_another_issue_on_the_issues_event_reads_the_api(self):
+        proc, out, _ = self.resolve(issue_json("NONE", number=9), event_name="issues", input_number="9",
+                                    event_number="7", event_association="MEMBER")
+        self.assertEqual(out, {"allowed": "false"}, proc.stdout)
+
+    def test_a_bad_number_fails_before_reading(self):
+        proc, out, calls = self.resolve(issue_json(), input_number="7; id")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("::error::issue_number must be a number", proc.stdout)
+        self.assertEqual((out, calls), ({}, ""))
+
+    def test_a_pull_request_fails(self):
+        proc, out, _ = self.resolve(issue_json(pull_request={"url": "x"}))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("is a pull request", proc.stdout)
+        self.assertEqual(out, {})
+
+    def test_the_skip_job_explains_itself(self):
+        run = self.jobs["issue_card_skipped"]["steps"][0]["run"]
+        for association, shown in (("NONE", "NONE"), ("x\n::error::y", "unknown")):
+            proc = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run],
+                env={"PATH": os.environ.get("PATH", ""), "NUMBER": "7", "ASSOCIATION": association},
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn(f"::notice::Issue #7 was opened by an author whose association is {shown},", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
