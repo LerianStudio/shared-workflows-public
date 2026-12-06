@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.22.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.22.0)
+
+✨ Features:
+- A dry run of `helm-chart-release.yml` started from a dispatch can now take an optional `charts` list, so you can choose which charts the dry run covers. (#84, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.21.0...v1.22.0)
+
+---
+
 ## [1.21.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.21.0)
 
 ✨ Features:
