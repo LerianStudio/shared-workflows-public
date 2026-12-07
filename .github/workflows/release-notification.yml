@@ -52,6 +52,11 @@ on:
         required: false
         type: string
         default: ":rocket:"
+      awaiting_approval:
+        description: Add an "Approve action" button linking to this run, for a caller whose run waits on an environment approval after the announcement (the tier train). Off leaves the button out.
+        required: false
+        type: boolean
+        default: false
       dry_run:
         description: Preview changes without sending notifications
         required: false
@@ -240,6 +245,7 @@ jobs:
           SLACK_CHANNEL: ${{ inputs.slack_channel }}
           SLACK_COLOR: ${{ inputs.slack_color }}
           SLACK_ICON_EMOJI: ${{ inputs.slack_icon_emoji }}
+          AWAITING_APPROVAL: ${{ inputs.awaiting_approval || false }}
         run: |
           DISCORD_STATE="not set"
           ENABLE_DISCORD=false
@@ -277,6 +283,7 @@ jobs:
           echo "  slack_channel    : $SLACK_CHANNEL"
           echo "  slack_color      : $SLACK_COLOR"
           echo "  slack_icon_emoji : $SLACK_ICON_EMOJI"
+          echo "  awaiting_approval: $AWAITING_APPROVAL"
           echo "  enable_slack     : $ENABLE_SLACK"
 
       - name: Discord notification
@@ -302,5 +309,6 @@ jobs:
           release-tag: ${{ steps.release.outputs.tag }}
           color: ${{ inputs.slack_color }}
           icon-emoji: ${{ inputs.slack_icon_emoji }}
+          approval-url: ${{ inputs.awaiting_approval && format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) || '' }}
           github-token: ${{ steps.app-token.outputs.token }}
           dry-run: ${{ inputs.dry_run }}

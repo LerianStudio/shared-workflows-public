@@ -125,7 +125,7 @@ class Message(unittest.TestCase):
         payload, previous = render.render(RELEASES, base_env())
         self.assertEqual(previous, "v1.2.1")
         self.assertEqual(lines(payload), [
-            "🚀 *Example* released *v1.3.0* in *example-service*",
+            "📦 *Product:* Example | *Version:* `v1.3.0` | *Repository:* example-service",
             "🏷️ *Type:* stable | *Previous:* `v1.2.1`",
             "📌 *Branch:* `main` | *Commit:* `077cbf7`",
         ])
@@ -135,7 +135,9 @@ class Message(unittest.TestCase):
         self.assertEqual(att["author_link"], "https://github.com/dev")
         self.assertEqual(att["author_icon"], "https://github.com/dev.png?size=32")
         self.assertEqual(att["footer"], "Workflow: Release")
-        self.assertEqual(att["fallback"], "🚀 Example released v1.3.0 in example-service")
+        self.assertEqual(att["title"], "🚀 New Release Published")
+        self.assertEqual(att["title_link"], REPO_URL + "/releases/tag/v1.3.0")
+        self.assertEqual(att["fallback"], "🚀 New Release Published: Example v1.3.0 (example-service)")
         self.assertEqual(att["mrkdwn_in"], ["text"])
         self.assertEqual(buttons(payload), {
             "📦 View release": REPO_URL + "/releases/tag/v1.3.0",
@@ -173,7 +175,7 @@ class Message(unittest.TestCase):
     def test_product_name_and_branch_escaped(self):
         payload, _ = render.render([], base_env(PRODUCT_NAME="<!channel> & co", BRANCH="feat/<x>"))
         text = attachment(payload)["text"]
-        self.assertIn("*&lt;!channel&gt; &amp; co*", text)
+        self.assertIn("*Product:* &lt;!channel&gt; &amp; co |", text)
         self.assertIn("`feat/&lt;x&gt;`", text)
         self.assertNotIn("<!channel>", json.dumps(payload, ensure_ascii=False))
 
@@ -192,7 +194,32 @@ class Message(unittest.TestCase):
 
     def test_product_defaults_to_repo(self):
         payload, _ = render.render([], base_env(PRODUCT_NAME=""))
-        self.assertTrue(lines(payload)[0].startswith("🚀 *example-service* released"))
+        self.assertEqual(lines(payload)[0], "📦 *Product:* example-service | *Version:* `v1.3.0`")
+        self.assertEqual(attachment(payload)["fallback"], "🚀 New Release Published: example-service v1.3.0")
+
+    def test_product_named_as_repo_is_not_repeated(self):
+        for product in ("example-service", "Example Service", "EXAMPLE_SERVICE"):
+            payload, _ = render.render([], base_env(PRODUCT_NAME=product))
+            self.assertEqual(lines(payload)[0], f"📦 *Product:* {product} | *Version:* `v1.3.0`", product)
+
+    def test_long_product_named_as_repo(self):
+        repo = "a" * 120
+        payload, _ = render.render([], base_env(REPO=f"LerianStudio/{repo}", PRODUCT_NAME=repo.upper()))
+        self.assertNotIn("Repository", attachment(payload)["text"])
+
+    def test_backtick_does_not_close_code_spans(self):
+        payload, _ = render.render([], base_env(RELEASE_TAG="v1`x`", PREVIOUS_TAG="v0`y", BRANCH="feat/`z`"))
+        text = attachment(payload)["text"]
+        self.assertIn("*Version:* `v1'x'`", text)
+        self.assertIn("*Previous:* `v0'y`", text)
+        self.assertIn("*Branch:* `feat/'z'`", text)
+
+    def test_approve_button_only_when_asked(self):
+        payload, _ = render.render(RELEASES, base_env())
+        self.assertNotIn("✅ Approve action", buttons(payload))
+        payload, _ = render.render(RELEASES, base_env(APPROVAL_URL=RUN_URL))
+        self.assertEqual(list(buttons(payload))[-1], "✅ Approve action")
+        self.assertEqual(buttons(payload)["✅ Approve action"], RUN_URL)
 
 
 class Script(unittest.TestCase):

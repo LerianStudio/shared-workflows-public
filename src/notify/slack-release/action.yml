@@ -9,7 +9,7 @@ inputs:
     description: Slack channel name. Honoured by legacy webhooks only; a webhook made by a Slack app posts to its own channel.
     required: true
   product-name:
-    description: Product name displayed in the notification title
+    description: Product name shown in the Product field (the title is fixed)
     required: true
   release-tag:
     description: Release tag (e.g. v1.2.3)
@@ -24,6 +24,10 @@ inputs:
     default: ${{ github.token }}
   workflow-name:
     description: Name shown in the footer. Empty uses the name of the running workflow.
+    required: false
+    default: ""
+  approval-url:
+    description: Link of an "Approve action" button, for a run that waits on an environment approval after the announcement (the tier train). Empty leaves the button out.
     required: false
     default: ""
   color:
@@ -115,6 +119,7 @@ runs:
         COLOR: ${{ inputs.color }}
         CHANNEL: ${{ inputs.channel }}
         ICON_EMOJI: ${{ inputs.icon-emoji }}
+        APPROVAL_URL: ${{ inputs.approval-url }}
         WORKFLOW_NAME: ${{ inputs.workflow-name || github.workflow }}
         REPO: ${{ github.repository }}
         ACTOR: ${{ github.actor }}
