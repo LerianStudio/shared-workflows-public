@@ -627,7 +627,7 @@ func scanDualSecret(root, chartDir, chartName string, deps []chartDependency) []
 			// The standard prescribes a required gate on the external or
 			// disabled path, where no subchart sources the password; only a
 			// gate the bundled path also reaches keeps a second copy.
-			if onExternalPath(enclosingConditions(content[:loc[0]]), declared[sub]) {
+			if stack, ok := enclosingConditions(content[:loc[0]]); ok && onExternalPath(stack, sub, declared[sub]) {
 				continue
 			}
 			violations = append(violations, newViolation(chartName, "dual-secret-infra-password", rel(root, path)+":"+key,
@@ -640,78 +640,136 @@ func scanDualSecret(root, chartDir, chartName string, deps []chartDependency) []
 }
 
 // templateActionPattern matches one template action, {{ ... }} with optional
-// trim markers; group 1 is its body.
-var templateActionPattern = regexp.MustCompile(`\{\{-?\s*(.*?)\s*-?\}\}`)
+// trim markers, across lines; group 1 is its body.
+var templateActionPattern = regexp.MustCompile(`(?s)\{\{-?\s*(.*?)\s*-?\}\}`)
+
+// lonePathPattern matches a condition that is a single values path, such as
+// .Values.global.externalPostgresDefinitions.enabled.
+var lonePathPattern = regexp.MustCompile(`^\$?\.values(\.[a-z0-9_-]+)+$`)
 
 // templateCondition is one open if/with/range block of a template: the
-// condition it was opened (or last re-opened by `else if`) with, and whether the
-// text being read sits in its else branch.
+// condition of the arm being read ("" in a plain else), and the conditions of
+// the earlier arms of the same block, all of which were false to get here.
 type templateCondition struct {
 	condition string
-	inElse    bool
+	failed    []string
+}
+
+// normalizeCondition lowercases a condition and collapses its whitespace, so a
+// condition written across lines or with tabs reads like a one-line one.
+func normalizeCondition(c string) string {
+	return strings.Join(strings.Fields(strings.ToLower(c)), " ")
 }
 
 // enclosingConditions replays the block actions of a template source up to a
 // point and returns the blocks still open there, outermost first. A define
-// block opens a frame with no condition, so its own end balances it.
-func enclosingConditions(prefix string) []templateCondition {
-	var stack []templateCondition
+// block opens a frame with no condition, so its own end balances it. ok is
+// false when the actions do not balance (an else or end with nothing open), and
+// the caller then cannot tell which branch a line sits in.
+func enclosingConditions(prefix string) (stack []templateCondition, ok bool) {
 	for _, m := range templateActionPattern.FindAllStringSubmatch(prefix, -1) {
-		body := strings.TrimSpace(m[1])
-		if strings.HasPrefix(body, "/*") {
+		fields := strings.Fields(m[1])
+		if len(fields) == 0 || strings.HasPrefix(fields[0], "/*") {
 			continue
 		}
-		word, rest, _ := strings.Cut(body, " ")
-		switch word {
+		rest := strings.Join(fields[1:], " ")
+		switch fields[0] {
 		case "if", "with", "range":
-			stack = append(stack, templateCondition{condition: rest})
+			stack = append(stack, templateCondition{condition: normalizeCondition(rest)})
 		case "define", "block":
 			stack = append(stack, templateCondition{})
 		case "else":
 			if len(stack) == 0 {
-				continue
+				return nil, false
 			}
 			top := &stack[len(stack)-1]
-			if next, ok := strings.CutPrefix(strings.TrimSpace(rest), "if "); ok {
-				// else if: the new condition holds, the earlier ones did not.
-				top.condition, top.inElse = next, false
-			} else {
-				top.inElse = true
+			top.failed = append(top.failed, top.condition)
+			top.condition = ""
+			if len(fields) > 1 && (fields[1] == "if" || fields[1] == "with") {
+				top.condition = normalizeCondition(strings.Join(fields[2:], " "))
 			}
 		case "end":
-			if len(stack) > 0 {
-				stack = stack[:len(stack)-1]
+			if len(stack) == 0 {
+				return nil, false
 			}
+			stack = stack[:len(stack)-1]
 		}
 	}
-	return stack
+	return stack, true
 }
 
-// onExternalPath reports whether any enclosing condition places the text on the
-// path where the bundled subchart does not source the password: a condition that
-// reads an external database, a negated `<subchart>.enabled`, or the else branch
-// of a plain `<subchart>.enabled`. Conditions are read as text, so one written
-// against a variable the subchart's values were bound to is not recognised and
-// the line stays flagged.
-func onExternalPath(conditions []templateCondition, subchartKeys []string) bool {
-	for _, c := range conditions {
-		lower := strings.ToLower(c.condition)
-		readsEnabled := false
-		for _, key := range subchartKeys {
-			// .Values.<key>.enabled, (index .Values "<key>").enabled, or
-			// index .Values "<key>" "enabled".
-			if strings.Contains(lower, "."+key+".enabled") || strings.Contains(lower, `"`+key+`").enabled`) || strings.Contains(lower, `"`+key+`" "enabled"`) {
-				readsEnabled = true
+// subchartFamilies names the words an external-database selector carries for
+// each Bitnami subchart, e.g. externalPostgresDefinitions for postgresql.
+var subchartFamilies = map[string][]string{
+	"postgresql": {"postgres"},
+	"mongodb":    {"mongo"},
+	"valkey":     {"valkey", "redis"},
+}
+
+// onExternalPath reports whether the enclosing conditions place a line on the
+// path where the bundled subchart does not source the password. Only exact
+// forms count, each tied to the credential's own subchart (keys: its name and
+// alias):
+//   - an arm whose condition is the subchart's enabled selector negated:
+//     `not <sel>` or `eq (toString <sel>) "false"`;
+//   - an arm whose condition is a lone values path naming an external database
+//     of the same family (.Values.global.externalPostgresDefinitions.enabled);
+//   - a later arm (else, else if) of a block whose earlier condition was the
+//     plain selector `<sel>` or `ne (toString <sel>) "false"`, which failed.
+//
+// Any other condition, a compound one included, leaves the line flagged.
+func onExternalPath(conditions []templateCondition, subchart string, keys []string) bool {
+	var selectors []string
+	for _, key := range keys {
+		selectors = append(selectors,
+			".values."+key+".enabled",
+			"$.values."+key+".enabled",
+			`(index .values "`+key+`").enabled`,
+			`(index $.values "`+key+`").enabled`,
+			`index .values "`+key+`" "enabled"`,
+			`index $.values "`+key+`" "enabled"`,
+		)
+	}
+	isNegatedEnabled := func(c string) bool {
+		for _, sel := range selectors {
+			if c == "not "+sel || c == "not ("+sel+")" || c == `eq (tostring `+sel+`) "false"` {
+				return true
 			}
 		}
-		negated := strings.Contains(lower, "not ") || strings.Contains(lower, `"false"`)
-		switch {
-		case !c.inElse && strings.Contains(lower, "external"):
+		return false
+	}
+	isPlainEnabled := func(c string) bool {
+		for _, sel := range selectors {
+			if c == sel || c == "("+sel+")" || c == `ne (tostring `+sel+`) "false"` {
+				return true
+			}
+		}
+		return false
+	}
+	isExternalSelector := func(c string) bool {
+		if !lonePathPattern.MatchString(c) || !strings.Contains(c, "external") {
+			return false
+		}
+		words := append([]string{}, subchartFamilies[subchart]...)
+		for _, key := range keys {
+			words = append(words, strings.ReplaceAll(key, "-", ""))
+		}
+		flat := strings.ReplaceAll(c, "-", "")
+		for _, w := range words {
+			if strings.Contains(flat, w) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, frame := range conditions {
+		if frame.condition != "" && (isNegatedEnabled(frame.condition) || isExternalSelector(frame.condition)) {
 			return true
-		case !c.inElse && readsEnabled && negated:
-			return true
-		case c.inElse && readsEnabled && !negated:
-			return true
+		}
+		for _, f := range frame.failed {
+			if isPlainEnabled(f) {
+				return true
+			}
 		}
 	}
 	return false

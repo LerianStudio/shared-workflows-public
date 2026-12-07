@@ -34,6 +34,22 @@ func TestScanDualSecretSkipsTheExternalPath(t *testing.T) {
 		{"aliased subchart disabled by index", "{{- if not (index .Values \"auth-db\" \"enabled\") }}\n" + req("MONGO_PASSWORD") + "{{- end }}\n", false},
 		{"aliased subchart disabled by key", "{{- if not .Values.auth-db.enabled }}\n" + req("MONGO_PASSWORD") + "{{- end }}\n", false},
 		{"subchart not declared", req("REDIS_PASSWORD"), false},
+		// Gates the bundled path reaches stay flagged, whatever words their
+		// condition happens to contain.
+		{"nil-aware enabled", "{{- if ne (toString .Values.postgresql.enabled) \"false\" }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", true},
+		{"else of nil-aware enabled", "{{- if ne (toString .Values.postgresql.enabled) \"false\" }}\n  X: y\n{{- else }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", false},
+		{"enabled and an unrelated negation", "{{- if and .Values.postgresql.enabled (not .Values.secrets.existingSecret) }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", true},
+		{"else of a compound enabled", "{{- if and .Values.postgresql.enabled .Values.app.createSecret }}\n  X: y\n{{- else }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", true},
+		{"another datastore external", "{{- if .Values.mongodb.external }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", true},
+		{"external negated", "{{- if not .Values.postgresql.external }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", true},
+		{"own external selector", "{{- if .Values.postgresql.external }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", false},
+		// An else-if arm runs only after the enabled test failed.
+		{"else if after enabled", "{{- if .Values.postgresql.enabled }}\n  X: y\n{{- else if .Values.app.createSecret }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", false},
+		// An inner block written across lines or with a tab still opens a
+		// frame, so its else cannot turn the outer bundled branch into an else.
+		{"multiline inner if", "{{- if .Values.postgresql.enabled }}\n{{- if\n  .Values.app.flag }}\n  X: y\n{{- else }}\n  Z: w\n{{- end }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", true},
+		{"tabbed inner if", "{{- if .Values.postgresql.enabled }}\n{{- if\t.Values.app.flag }}\n  X: y\n{{- else }}\n  Z: w\n{{- end }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", true},
+		{"unbalanced blocks", "{{- end }}\n{{- if not .Values.postgresql.enabled }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", true},
 	}
 	for _, c := range cases {
 		chartDir := filepath.Join(t.TempDir(), "chart")
@@ -52,15 +68,15 @@ func TestScanDualSecretSkipsTheExternalPath(t *testing.T) {
 }
 
 // Block actions are replayed in order: a define frame balances its own end, an
-// else-if replaces the condition, and a closed block leaves the stack.
+// else-if keeps the failed earlier condition, and a closed block leaves the
+// stack.
 func TestEnclosingConditions(t *testing.T) {
 	src := "{{- define \"x\" }}{{ end }}\n{{- if .a }}\n{{- with .b }}{{ end }}\n{{- else if .c }}\n{{/* if .d */}}\n"
-	got := enclosingConditions(src)
-	if len(got) != 1 || got[0].condition != ".c" || got[0].inElse {
-		var parts []string
-		for _, c := range got {
-			parts = append(parts, c.condition)
-		}
-		t.Errorf("enclosingConditions = %v (%s), want one open frame on .c", got, strings.Join(parts, ","))
+	got, ok := enclosingConditions(src)
+	if !ok || len(got) != 1 || got[0].condition != ".c" || strings.Join(got[0].failed, ",") != ".a" {
+		t.Errorf("enclosingConditions = %+v (ok=%v), want one open frame on .c after .a failed", got, ok)
+	}
+	if _, ok := enclosingConditions("{{- end }}"); ok {
+		t.Error("an end with nothing open must report the structure as unknown")
 	}
 }
