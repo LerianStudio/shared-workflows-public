@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.23.8](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.23.8)
+
+🛠️ Fixes:
+- A numeric template default on a password key, such as `| default "123456"`, is now flagged as a credential by `template-default-secret` and `secret-in-configmap`. Charts that use such defaults may now report findings they did not before. (#100, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.23.7...v1.23.8)
+
+---
+
 ## [1.23.7](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.23.7)
 
 🛠️ Fixes:
