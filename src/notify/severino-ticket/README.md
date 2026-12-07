@@ -38,6 +38,24 @@ Severino parses the text, so the format is a contract and must not change:
 - `|` separates Severino's fields, so in `reason` and `<chart>` every `|` becomes `/`, every newline a space, and the text is cut (300 characters for `reason`, 100 for `<chart>`).
 - Slack reads `&`, `<` and `>` as markup (`<!channel>`, `<@U…>`, links), so in `reason` and `<chart>` they become `&amp;`, `&lt;` and `&gt;`, after the cut. The fixed `<@BOT>` mention and the pull request URL are sent as they are.
 
+### Follow-up: label and review agent
+
+With `classification` or `agent` set, the step keeps talking in the ticket's thread after the ticket went out, the way the [slack-issue-card](../slack-issue-card/README.md) composite does for an issue card:
+
+```
+@Severino helm chart PR review | <url> | Chart: lender | Reason: …                    ← the ticket
+  ├─ Severino: ✅ MAP-1234 | PR: <url>                                                ← card-key
+  ├─ @Severino label operational-excellence                                          ← only with classification
+  ├─ Severino: MAP-1234 classificada como `operational-excellence`.
+  └─ @Noro faça a revisão deste PR de chart `lender` de `LerianStudio/helm-internal` e passe ao agente do domínio: <url> (MAP-1234)   ← only with agent
+```
+
+1. Polls the thread (`conversations.replies`, every 3 s, up to `wait-seconds`) until Severino answers with a `MAP-n` and reads the card key (`card-key` output).
+2. With `classification`, replies `<@BOT> label <classification>` and waits for `classificada como <classification>`. Severino's helm review handler already creates the card with that label; the reply makes the classification explicit in the thread, as for issue cards. Only Severino's primary labels are accepted (`operational-excellence`, `security`, `reliability`, `performance-efficiency`, `cost-optimization`, `sustainability`); anything else fails the step before anything is posted.
+3. With `agent` (a Slack user id, `U…`/`W…`), tags it last. No answer is awaited. The agent is normally Noro, which picks the domain agent by repository (Osvaldo for the helm repositories) and hands the card over; the agent must admit mentions from the bot of `slack-bot-token` (Helmilton).
+
+The ticket and both labels are already in place by then, so nothing in the follow-up fails the step: a refused post, an unreadable thread (the token lacks `channels:history`, or `groups:history` in a private channel), a Severino refusal (`:warning:`, `❌`, `:error-win:`) or a wait past `wait-seconds` each end the follow-up with a warning that names the step and the thread's ts, so a person can finish there. Severino's text is never copied to the log. A rate-limited read only waits longer. A dry run prints the follow-up messages too, with `MAP-?` for the card key.
+
 ### Dry run
 
 `dry-run: true` still reads the pull request and applies the open and dedupe rules, then prints the message it would send. It calls neither Slack nor the labels API, needs no Slack token, and outputs `sent=false`.
@@ -50,11 +68,14 @@ Severino parses the text, so the format is a contract and must not change:
 | `pr-number` | Pull request the ticket is about | Yes | — |
 | `reason` | Why a human is needed; sanitized to one line, no `\|`, 300 characters, `&` `<` `>` escaped | No | `''` |
 | `chart` | Chart the pull request bumps; empty falls back to the head branch's second segment | No | `''` |
-| `slack-bot-token` | Slack bot token that posts the mention (`chat:write`) | Yes | — |
+| `slack-bot-token` | Slack bot token that posts the mention (`chat:write`; plus `channels:history`, or `groups:history` for a private channel, when `classification` or `agent` is set) | Yes | — |
 | `bot-mention` | Slack user ID of Severino | Yes | — |
 | `slack-channel` | Slack channel ID the mention goes to | Yes | — |
 | `ticket-label` | Dedupe label, added once Slack accepted the ticket | No | `severino-ticket-sent` |
 | `review-label` | Veto label, added before the ticket is posted; keeps the pull request off auto-merge | No | `needs-human-review` |
+| `classification` | Severino label replied in the thread once the card is confirmed; empty sends none | No | `''` |
+| `agent` | Slack user id (`U…`/`W…`) tagged last in the thread to review the pull request; empty tags nobody | No | `''` |
+| `wait-seconds` | How long to wait for each Severino answer before giving up with a warning | No | `60` |
 | `dry-run` | Print the message that would be sent; send nothing, add no label | No | `false` |
 
 The repository is the running one (`github.repository`).
@@ -64,6 +85,7 @@ The repository is the running one (`github.repository`).
 | Output | Description |
 |--------|-------------|
 | `sent` | Whether Slack accepted the ticket message (`true`/`false`) |
+| `card-key` | Card Severino confirmed (`MAP-n`); empty without `classification` or `agent`, or when no confirmation came |
 
 ## Usage as composite step
 
@@ -98,4 +120,4 @@ permissions:
 
 ## Tests
 
-`python3 src/notify/severino-ticket/test.py` drives `ticket.sh` with stub `gh` and `curl` on `PATH`, so nothing reaches GitHub or Slack. It pins the exact message bytes and covers: an open pull request sent once, with the veto label added before the Slack call and the dedupe label after it, an empty reason, an already labelled pull request, a closed or merged one, a dry run (no Slack call, no label, no token needed), sanitizing of `|`, newlines and length in `reason`, escaping of `&`, `<` and `>` in `reason` and the chart, the `chart` input over the branch name, a Slack refusal failing the step with only the veto label added, a failed veto label failing the step with no Slack call and no dedupe label, and the missing-config error.
+`python3 src/notify/severino-ticket/test.py` drives `ticket.sh` with stub `gh` and `curl` on `PATH`, so nothing reaches GitHub or Slack. It pins the exact message bytes and covers: an open pull request sent once, with the veto label added before the Slack call and the dedupe label after it, an empty reason, an already labelled pull request, a closed or merged one, a dry run (no Slack call, no label, no token needed), sanitizing of `|`, newlines and length in `reason`, escaping of `&`, `<` and `>` in `reason` and the chart, the `chart` input over the branch name, a Slack refusal failing the step with only the veto label added, a failed veto label failing the step with no Slack call and no dedupe label, the missing-config error, and the follow-up: off by default, label then agent tag in the thread with the card key, each one alone, no confirmation, a Severino refusal stopping before the agent, a missing history scope, invalid `classification` or `agent` failing before anything is posted, and the dry run printing the follow-up.

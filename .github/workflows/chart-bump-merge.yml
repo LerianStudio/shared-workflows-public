@@ -152,6 +152,20 @@ on:
         required: false
         type: string
         default: 'severino-ticket-sent'
+      ticket_classification:
+        description: >-
+          Severino label the Helmilton thread sends once Severino confirms the card (`@Severino label <it>`),
+          e.g. operational-excellence. Empty sends none. Needs channels:history on SLACK_BOT_TOKEN_HELM
+        required: false
+        type: string
+        default: ''
+      ticket_agent:
+        description: >-
+          Slack user id of the agent tagged last in the ticket thread to review the pull request and hand it to
+          the domain agent (Noro, the DevOps orchestrator). Empty tags nobody. Needs channels:history on SLACK_BOT_TOKEN_HELM
+        required: false
+        type: string
+        default: ''
       slack_channel:
         description: Slack channel ID the Severino mention goes to
         required: true
@@ -377,6 +391,8 @@ jobs:
           bot-mention: ${{ secrets.SLACK_BOT_SEVERINO }}
           slack-channel: ${{ inputs.slack_channel }}
           ticket-label: ${{ inputs.ticket_label }}
+          classification: ${{ inputs.ticket_classification }}
+          agent: ${{ inputs.ticket_agent }}
           review-label: ${{ inputs.review_label }}
           dry-run: ${{ inputs.dry_run }}
 
@@ -427,6 +443,8 @@ jobs:
           bot-mention: ${{ secrets.SLACK_BOT_SEVERINO }}
           slack-channel: ${{ inputs.slack_channel }}
           ticket-label: ${{ inputs.ticket_label }}
+          classification: ${{ inputs.ticket_classification }}
+          agent: ${{ inputs.ticket_agent }}
           review-label: ${{ inputs.review_label }}
           dry-run: ${{ inputs.dry_run }}
 
@@ -554,6 +572,8 @@ jobs:
           bot-mention: ${{ secrets.SLACK_BOT_SEVERINO }}
           slack-channel: ${{ inputs.slack_channel }}
           ticket-label: ${{ inputs.ticket_label }}
+          classification: ${{ inputs.ticket_classification }}
+          agent: ${{ inputs.ticket_agent }}
           review-label: ${{ inputs.review_label }}
           dry-run: ${{ inputs.dry_run }}
 
@@ -841,5 +861,7 @@ jobs:
           bot-mention: ${{ secrets.SLACK_BOT_SEVERINO }}
           slack-channel: ${{ inputs.slack_channel }}
           ticket-label: ${{ inputs.ticket_label }}
+          classification: ${{ inputs.ticket_classification }}
+          agent: ${{ inputs.ticket_agent }}
           review-label: ${{ inputs.review_label }}
           dry-run: ${{ inputs.dry_run }}
