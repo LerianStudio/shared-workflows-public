@@ -9,7 +9,7 @@ Reusable workflow for sending Slack notifications from GitHub Actions. Designed 
 - **Graceful degradation**: Skips silently if `SLACK_WEBHOOK_URL` is not configured
 - **Custom messages**: Optional additional context in notifications
 - **PR support**: Shows PR number and branch for pull request events
-- **No third-party action**: posted straight to the webhook with `curl`, in the payload `rtCamp/action-slack-notify` built with `MSG_MINIMAL=true`, so the message looks the same and no container image is pulled
+- **No third-party action**: posted straight to the webhook with `curl`, in the payload `rtCamp/action-slack-notify` (v2.4.1, the version this workflow pinned) built with `MSG_MINIMAL=true`: one untitled field holding the message, the actor as author, the workflow in the footer. The message looks the same and no container image is pulled. The `rtBot` username and icon are not sent (a Slack app webhook ignores them). The webhook is trimmed of whitespace and passed to `curl` on stdin. The runner needs `jq` and `curl` (GitHub-hosted Ubuntu and Blacksmith images ship both; a custom image must provide them)
 
 ## Usage
 

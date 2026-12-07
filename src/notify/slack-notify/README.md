@@ -7,7 +7,9 @@
 
 Composite action that sends a workflow status notification to Slack with rich formatting. Includes repo name, workflow name, failed jobs, author, branch, commit, and a link to the workflow run. Gracefully skips if the webhook URL is empty.
 
-The message is posted straight to the webhook with `curl`, with no third-party action or container image. The payload is the one `rtCamp/action-slack-notify` built with `MSG_MINIMAL=true`: the actor as author, one field titled with the repository and holding the message, and `Workflow: <name>` in the footer. The channel therefore shows the same message as before. A message Slack refuses, or a webhook that does not answer, fails the step with `::error` and `sent=false`, as rtCamp did. A 200 whose body is cut off still counts as posted.
+The message is posted straight to the webhook with `curl`, with no third-party action or container image. The payload is the one `rtCamp/action-slack-notify` (v2.3.3, the version this action pinned) built with `MSG_MINIMAL=true`: the actor as author, one field titled with the repository and holding the message, and `Workflow: <name>` in the footer. The channel therefore shows the same message as before. rtCamp's `rtBot` username and icon are not sent; a webhook created by a Slack app ignores both anyway. The webhook URL is trimmed of surrounding whitespace, as rtCamp did, and reaches `curl` on stdin, never on its command line. A message Slack refuses, or a webhook that does not answer within 30 s, fails the step with `::error` and `sent=false`, as rtCamp did. A 200 whose body is cut off still counts as posted.
+
+**Runner prerequisites:** `bash`, `jq` and `curl` on the runner host. GitHub-hosted Ubuntu and Blacksmith images ship all three; a custom runner image must provide them, since rtCamp brought its own in a container image.
 
 ## Inputs
 

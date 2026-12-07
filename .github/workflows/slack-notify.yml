@@ -163,7 +163,13 @@ jobs:
           SERVER_URL: ${{ github.server_url }}
         run: |
           set -uo pipefail
+          # rtCamp read the webhook through strings.TrimSpace: a secret saved with a
+          # trailing newline still delivered, so strip surrounding whitespace too.
+          url="${SLACK_URL#"${SLACK_URL%%[![:space:]]*}"}"
+          url="${url%"${url##*[![:space:]]}"}"
           payload="${RUNNER_TEMP:-/tmp}/slack-notify-payload.json"
+          # The payload rtCamp v2.4.1 built with MSG_MINIMAL=true: one untitled field
+          # holding the message, the actor as author, the workflow in the footer.
           jq -n --arg color "$COLOR" --arg title "$TITLE" --arg text "$MESSAGE" \
             --arg footer "Workflow: $WORKFLOW" --arg actor "$ACTOR" --arg server "$SERVER_URL" '
             def trim: sub("^\\s+"; "") | sub("\\s+$"; "");
@@ -174,12 +180,17 @@ jobs:
               author_link: "\($server)/\($actor)",
               author_icon: "\($server)/\($actor).png?size=32",
               footer: ($footer | trim),
-              fields: [{title: ($title | trim), value: ($text | trim), short: false}]
+              fields: [{value: ($text | trim), short: false}]
             }]}' > "$payload" || { echo "::error::Could not build the Slack payload (jq)."; exit 1; }
-          # Bounded: an endpoint that never answers must not hold the run open.
-          # curl prints the status it got even when the transfer fails after it.
-          code=$(curl -sS --connect-timeout 10 --max-time 30 -o "${payload}.response" -w '%{http_code}' \
-            -X POST -H 'Content-Type: application/json' --data-binary "@${payload}" "$SLACK_URL") || true
+          # The webhook is a secret: it reaches curl on stdin (--config -), never on its
+          # command line, where any process on the runner could read it. Bounded: an
+          # endpoint that never answers must not hold the run open. curl prints the
+          # status it got even when the transfer fails after it.
+          esc="${url//\\/\\\\}"
+          esc="${esc//\"/\\\"}"
+          code=$(printf 'url = "%s"\n' "$esc" | curl -sS --config - --connect-timeout 10 --max-time 30 \
+            -o "${payload}.response" -w '%{http_code}' \
+            -X POST -H 'Content-Type: application/json' --data-binary "@${payload}") || true
           [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
           if [ "$code" = "200" ]; then
             echo "sent=true" >> "$GITHUB_OUTPUT"

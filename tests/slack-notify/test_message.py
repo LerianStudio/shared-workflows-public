@@ -210,49 +210,93 @@ def run_send(script, url):
 
 
 class SendTests(unittest.TestCase):
-    """The send step of the composite and of the reusable workflow: rtCamp's
-    MSG_MINIMAL payload, posted with curl, failing on a refusal."""
+    """The send step of the composite and of the reusable workflow: the payload
+    each one's rtCamp pin built with MSG_MINIMAL=true (v2.3.3 titled the field
+    with the repository, v2.4.1 did not), posted with curl."""
 
     SCRIPTS = {
         "composite": step("send")["run"],
         "workflow": next(s for s in WORKFLOW_STEPS if s.get("id") == "send")["run"],
     }
+    TITLED = {"composite": True, "workflow": False}
+    LEVEL = {"composite": "error", "workflow": "error"}
+
+    def expected(self, kind):
+        message = SEND_ENV["MESSAGE"].strip()
+        field = {"value": message, "short": False}
+        if self.TITLED[kind]:
+            field = {"title": "LerianStudio/example", **field}
+        return {"attachments": [{
+            "fallback": message,
+            "color": "danger",
+            "author_name": "octocat",
+            "author_link": "https://github.com/octocat",
+            "author_icon": "https://github.com/octocat.png?size=32",
+            "footer": "Workflow: CI",
+            "fields": [field],
+        }]}
+
+    def post(self, kind, status=200, cut_body=False, url_suffix=""):
+        stub = Stub(status, cut_body=cut_body)
+        try:
+            proc, outputs = run_send(self.SCRIPTS[kind], stub.url + url_suffix)
+        finally:
+            stub.close()
+        return stub, proc, outputs
 
     def test_no_third_party_action(self):
-        self.assertNotIn("uses:", "".join(str(s.get("uses", "")) for s in STEPS))
-        self.assertFalse([s for s in WORKFLOW_STEPS if "uses" in s and "action-slack-notify" in s["uses"]])
+        self.assertFalse([s for s in STEPS if "uses" in s])
+        self.assertFalse([s for s in WORKFLOW_STEPS if "uses" in s and "slack" in s["uses"].lower()])
 
-    def test_payload_matches_rtcamp_minimal(self):
-        message = SEND_ENV["MESSAGE"].strip()
+    def test_payload_matches_each_rtcamp_pin(self):
+        import json
+        for kind in self.SCRIPTS:
+            stub, proc, outputs = self.post(kind)
+            self.assertEqual(proc.returncode, 0, kind + proc.stderr)
+            self.assertEqual(outputs.get("sent"), "true", kind)
+            self.assertEqual(json.loads(stub.body), self.expected(kind), kind)
+
+    def test_webhook_whitespace_is_trimmed(self):
+        for kind in self.SCRIPTS:
+            stub, proc, outputs = self.post(kind, url_suffix=" \n")
+            self.assertEqual(proc.returncode, 0, kind + proc.stdout + proc.stderr)
+            self.assertEqual(outputs.get("sent"), "true", kind)
+
+    def test_webhook_stays_off_the_command_line(self):
+        for kind, script in self.SCRIPTS.items():
+            self.assertIn("--config -", script, kind)
+            self.assertNotRegex(script, r'curl[^\n]*"\$(SLACK_URL|url)"', kind)
+
+    def test_request_is_bounded(self):
+        for kind, script in self.SCRIPTS.items():
+            self.assertIn("--max-time 30", script, kind)
+            self.assertIn("--connect-timeout 10", script, kind)
+
+    def test_payload_build_failure_fails_before_posting(self):
         for kind, script in self.SCRIPTS.items():
             stub = Stub(200)
             try:
-                proc, outputs = run_send(script, stub.url)
-            finally:
-                stub.close()
-            self.assertEqual(proc.returncode, 0, kind + proc.stderr)
-            self.assertEqual(outputs.get("sent"), "true", kind)
-            import json
-            self.assertEqual(json.loads(stub.body), {"attachments": [{
-                "fallback": message,
-                "color": "danger",
-                "author_name": "octocat",
-                "author_link": "https://github.com/octocat",
-                "author_icon": "https://github.com/octocat.png?size=32",
-                "footer": "Workflow: CI",
-                "fields": [{"title": "LerianStudio/example", "value": message, "short": False}],
-            }]}, kind)
-
-    def test_refused_fails_the_step(self):
-        for kind, script in self.SCRIPTS.items():
-            stub = Stub(403)
-            try:
-                proc, outputs = run_send(script, stub.url)
+                with tempfile.TemporaryDirectory() as tmp:
+                    output = Path(tmp) / "github_output"
+                    output.touch()
+                    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_OUTPUT": str(output),
+                           "RUNNER_TEMP": str(Path(tmp) / "missing"), "SLACK_URL": stub.url}
+                    env.update(SEND_ENV)
+                    proc = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", script],
+                                          env=env, cwd=tmp, capture_output=True, text=True, check=False)
             finally:
                 stub.close()
             self.assertEqual(proc.returncode, 1, kind)
+            self.assertIsNone(stub.body, kind)
+            self.assertIn(f"::{self.LEVEL[kind]}::Could not build the Slack payload", proc.stdout, kind)
+
+    def test_refused_fails_the_step(self):
+        for kind in self.SCRIPTS:
+            _, proc, outputs = self.post(kind, status=403)
+            self.assertEqual(proc.returncode, 1, kind)
             self.assertEqual(outputs.get("sent"), "false", kind)
-            self.assertIn("Slack refused the notification (HTTP 403): invalid_token", proc.stdout, kind)
+            self.assertIn(f"::{self.LEVEL[kind]}::Slack refused the notification (HTTP 403): invalid_token",
+                          proc.stdout, kind)
 
     def test_no_answer_fails_the_step(self):
         for kind, script in self.SCRIPTS.items():
@@ -262,19 +306,14 @@ class SendTests(unittest.TestCase):
             self.assertIn("(HTTP 000)", proc.stdout, kind)
 
     def test_accepted_with_cut_body_counts_as_sent(self):
-        for kind, script in self.SCRIPTS.items():
-            stub = Stub(200, cut_body=True)
-            try:
-                proc, outputs = run_send(script, stub.url)
-            finally:
-                stub.close()
+        for kind in self.SCRIPTS:
+            _, proc, outputs = self.post(kind, cut_body=True)
             self.assertEqual(proc.returncode, 0, kind + proc.stdout + proc.stderr)
             self.assertEqual(outputs.get("sent"), "true", kind)
 
-    def test_workflow_fails_like_the_composite(self):
+    def test_workflow_fails_on_a_refusal(self):
         send = next(s for s in WORKFLOW_STEPS if s.get("id") == "send")
         self.assertFalse(send.get("continue-on-error"))
-        self.assertEqual(send["run"], step("send")["run"])
 
 if __name__ == "__main__":
     unittest.main()
