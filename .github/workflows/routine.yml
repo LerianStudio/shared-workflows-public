@@ -318,6 +318,12 @@ jobs:
               exit 0
               ;;
           esac
+          # The response's number: a transferred issue answers with its new one.
+          number=$(jq -r '.number' <<<"$issue")
+          if ! [[ "$number" =~ ^[0-9]+$ ]]; then
+            echo "::error::The issue read has no valid number."
+            exit 1
+          fi
           file="$RUNNER_TEMP/issue-card-$number.json"
           jq '{title: (.title // ""), html_url: (.html_url // ""), author: (.user.login // ""), body: (.body // "")}' \
             <<<"$issue" > "$file"

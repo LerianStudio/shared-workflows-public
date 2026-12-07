@@ -1116,6 +1116,12 @@ class RoutineGateTest(unittest.TestCase):
                                     event_number="7", event_association="MEMBER")
         self.assertEqual(out, {"allowed": "false"}, proc.stdout)
 
+    def test_a_transferred_issue_takes_the_responses_number(self):
+        proc, out, _ = self.resolve(issue_json(number=12), input_number="7")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(out["number"], "12")
+        self.assertTrue(out["file"].endswith("/issue-card-12.json"), out["file"])
+
     def test_a_bad_number_fails_before_reading(self):
         proc, out, calls = self.resolve(issue_json(), input_number="7; id")
         self.assertEqual(proc.returncode, 1)
