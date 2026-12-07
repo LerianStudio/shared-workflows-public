@@ -313,7 +313,7 @@ func TestRenderGateFailsAnUndecodableManifest(t *testing.T) {
 			t.Errorf("%s row %q, want prefix %q", chart, rows[chart], want)
 		}
 	}
-	if !strings.Contains(rows["dup-label"], "in Deployment/dup-label") {
+	if !strings.Contains(rows["dup-label"], "(Deployment/dup-label)") {
 		t.Errorf("dup-label must name the object: %q", rows["dup-label"])
 	}
 	if !strings.Contains(rows["dup-on-collapse"], `collapse render (release "postgresql")`) {

@@ -156,13 +156,18 @@ func TestDecodeManifestsReportsARejectedDocument(t *testing.T) {
 	if err == nil {
 		t.Fatal("a document with a duplicated mapping key must be reported")
 	}
-	if !strings.Contains(err.Error(), "document 2 cannot be decoded as an object: ") || !strings.HasSuffix(err.Error(), " in Deployment/api") {
-		t.Errorf("the failure must give the reason, then name the object, got %q", err)
+	if !strings.Contains(err.Error(), "document 2 (Deployment/api) cannot be decoded as an object: ") {
+		t.Errorf("the failure must name the object, then give the reason, got %q", err)
 	}
 	// A name set through an alias names the resolved value, not the anchor.
 	const aliased = "---\nkind: Deployment\nx: &appName api\nmetadata:\n  name: *appName\n  labels:\n    app: a\n    app: b\n"
-	if _, err := decodeManifests(aliased); err == nil || !strings.HasSuffix(err.Error(), " in Deployment/api") {
+	if _, err := decodeManifests(aliased); err == nil || !strings.Contains(err.Error(), "(Deployment/api)") {
 		t.Errorf("an aliased name must resolve, got %v", err)
+	}
+	// Several duplicates make a long reason; the object still leads the row.
+	several := "---\nkind: Deployment\nmetadata:\n  name: api\n  labels:\n    app: a\n    app: b\n    tier: a\n    tier: b\n    team: a\n    team: b\n"
+	if _, err := decodeManifests(several); err == nil || !strings.Contains(oneLine(err.Error()), "(Deployment/api)") {
+		t.Errorf("the object must survive oneLine with several duplicates, got %q", oneLine(fmt.Sprint(err)))
 	}
 	// A long name is capped, so oneLine keeps the reason in the row.
 	long := "---\nkind: ConfigMap\nmetadata:\n  name: " + strings.Repeat("a", 200) + "\ndata:\n  k: a\n  k: b\n"

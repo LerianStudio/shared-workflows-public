@@ -1184,8 +1184,10 @@ func buildRenderRows(root string, chartSelection map[string]bool, sampleValuesDi
 		// Every assertion below decodes the render one document at a time and
 		// skips what it cannot read, so a document yaml.v3 refuses (Helm accepts
 		// a duplicated mapping key) would drop out of all of them and the chart
-		// would still report render-ok. Refuse the render instead. The check
-		// reads stdout alone: a warning helm logs to stderr is not a manifest.
+		// would still report render-ok. Refuse the render instead. This check
+		// and every assertion below read stdout alone: a warning helm logs to
+		// stderr is not a manifest, and one holding a "---" would otherwise
+		// move stripNonManifest's start into the warning.
 		if _, err := decodeManifests(normalManifest); err != nil {
 			row.Status = "fail"
 			row.Class = "undecodable-manifest"
@@ -1196,7 +1198,7 @@ func buildRenderRows(root string, chartSelection map[string]bool, sampleValuesDi
 		}
 
 		// H1: dangling-secretKeyRef assertion on the normal render.
-		if msg := danglingSecretRefMessage(normalOut); msg != "" {
+		if msg := danglingSecretRefMessage(normalManifest); msg != "" {
 			row.Status = "fail"
 			row.Class = "dangling-secret-ref"
 			row.Detail = appendDetail(row.Detail, "release "+chartName+": "+msg)
@@ -1211,7 +1213,7 @@ func buildRenderRows(root string, chartSelection map[string]bool, sampleValuesDi
 		// other, which no `helm template` exit code reports and which stops the
 		// pod being created at all. The renders above pass no -n, so "default"
 		// is the namespace an unset metadata.namespace resolves to.
-		if msg := serviceAccountNamespaceMessage(normalOut, "default"); msg != "" {
+		if msg := serviceAccountNamespaceMessage(normalManifest, "default"); msg != "" {
 			row.Status = "fail"
 			row.Class = "service-account-namespace"
 			row.Detail = appendDetail(row.Detail, "release "+chartName+": "+msg)
@@ -1220,7 +1222,7 @@ func buildRenderRows(root string, chartSelection map[string]bool, sampleValuesDi
 			continue
 		}
 
-		if msg := healthPortExposureMessage(normalOut); msg != "" {
+		if msg := healthPortExposureMessage(normalManifest); msg != "" {
 			row.Status = "fail"
 			row.Class = "health-port-exposure"
 			row.Detail = appendDetail(row.Detail, "release "+chartName+": "+msg)
@@ -1313,10 +1315,10 @@ func runCollapseRenders(tmpRoot, tmpChart string, env []string, chartName string
 		if _, err := decodeManifests(manifest); err != nil {
 			return fmt.Sprintf("collapse render (release %q): %s", release, oneLine(err.Error())), "undecodable-manifest", true
 		}
-		if msg := danglingSecretRefMessage(out); msg != "" {
+		if msg := danglingSecretRefMessage(manifest); msg != "" {
 			return fmt.Sprintf("collapse render (release %q): %s", release, msg), "dangling-secret-ref", true
 		}
-		if msg := danglingCollapseHostMessage(out, release, chartName); msg != "" {
+		if msg := danglingCollapseHostMessage(manifest, release, chartName); msg != "" {
 			return fmt.Sprintf("collapse render (release %q): %s", release, msg), "dangling-host-ref", true
 		}
 	}
@@ -1667,7 +1669,7 @@ func decodeManifests(rendered string) ([]map[string]interface{}, error) {
 		// a nil map, and a manifest stream is full of them.
 		var m map[string]interface{}
 		if err := doc.Decode(&m); err != nil {
-			return nil, fmt.Errorf("rendered document %d cannot be decoded as an object: %w%s", n, err, documentIdentity(&doc))
+			return nil, fmt.Errorf("rendered document %d%s cannot be decoded as an object: %w", n, documentIdentity(&doc), err)
 		}
 		if m == nil {
 			continue
@@ -1710,13 +1712,14 @@ func documentIdentity(doc *yaml.Node) string {
 	if kind == "" && name == "" {
 		return ""
 	}
-	// After the decoder's reason, and capped, so a long name cannot push the
-	// reason out of the one-line failure row.
+	// Ahead of the decoder's reason, which can be long (yaml.v3 joins every
+	// duplicate key of a document), and capped so a long name cannot push the
+	// reason out of the one-line failure row either.
 	id := kind + "/" + name
 	if len(id) > 80 {
 		id = id[:80] + "..."
 	}
-	return " in " + id
+	return " (" + id + ")"
 }
 
 // stripNonManifest drops leading non-YAML banner lines (helm warnings, NOTES)
@@ -1890,8 +1893,8 @@ func retryHelm(fn func() (string, error)) (string, error) {
 }
 
 // runHelmTemplate runs `helm template` and returns stderr followed by stdout,
-// which failure details and the existing assertions read, and stdout alone, the
-// manifest stream without the warnings helm logs to stderr (Helm 4 logs
+// which failure details read, and stdout alone, the manifest stream the render
+// assertions read, without the warnings helm logs to stderr (Helm 4 logs
 // `level=WARN msg="this chart is deprecated"` there).
 func runHelmTemplate(workDir string, env []string, args ...string) (string, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
