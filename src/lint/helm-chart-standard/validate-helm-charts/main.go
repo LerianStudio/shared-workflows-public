@@ -715,12 +715,13 @@ var subchartFamilies = map[string][]string{
 
 // onExternalPath reports whether the enclosing conditions place a line on the
 // path where the bundled subchart does not source the password. Only exact
-// forms count, each tied to the credential's own subchart (keys: its name and
-// alias):
+// forms count, each tied to the credential's own subchart (keys: the values key
+// it lives under, its alias when aliased):
 //   - an arm whose condition is the subchart's enabled selector negated:
 //     `not <sel>` or `eq (toString <sel>) "false"`;
-//   - an arm whose condition is a lone values path naming an external database
-//     of the same family (.Values.global.externalPostgresDefinitions.enabled);
+//   - an arm whose condition is the subchart's own external flag, or the
+//     enabled flag of an external-database map of the same family
+//     (.Values.global.externalPostgresDefinitions.enabled);
 //   - a later arm (else, else if) of a block whose earlier condition was the
 //     plain selector `<sel>` or `ne (toString <sel>) "false"`, which failed.
 //
@@ -753,34 +754,47 @@ func onExternalPath(conditions []templateCondition, subchart string, keys []stri
 		}
 		return false
 	}
-	// An external-database selector is either the subchart's own
-	// `.Values.<key>.external`, or a lone path with a segment that starts with
-	// "external" and names the database (externalPostgresDefinitions). A
-	// setting of the bundled subchart itself (mongodb.externalAccess,
-	// postgresql.primary.networkPolicy.allowExternal) is neither.
+	// An external-database selector is the subchart's own external flag
+	// (`.Values.<key>.external`, or its index form for a hyphenated alias), or
+	// the activation flag of an external-database map: a lone path ending in
+	// `<map>.enabled`, where <map> starts with "external" and names the
+	// database (global.externalPostgresDefinitions.enabled). The bare map, a
+	// field under it (connection.host), and a setting of the bundled subchart
+	// itself (postgresql.externalAccess, primary.networkPolicy.allowExternal)
+	// are all truthy while the bundled database runs, and none counts.
 	isExternalSelector := func(c string) bool {
+		for _, key := range keys {
+			for _, own := range []string{
+				".values." + key + ".external",
+				"$.values." + key + ".external",
+				`(index .values "` + key + `").external`,
+				`(index $.values "` + key + `").external`,
+				`index .values "` + key + `" "external"`,
+				`index $.values "` + key + `" "external"`,
+			} {
+				if c == own || c == "("+own+")" {
+					return true
+				}
+			}
+		}
 		if !lonePathPattern.MatchString(c) {
 			return false
 		}
-		path := strings.TrimPrefix(c, "$")
-		for _, key := range keys {
-			if path == ".values."+key+".external" {
-				return true
-			}
+		segments := strings.Split(strings.TrimPrefix(c, "$"), ".")[2:]
+		if len(segments) < 2 || segments[len(segments)-1] != "enabled" {
+			return false
+		}
+		mapName := strings.ReplaceAll(segments[len(segments)-2], "-", "")
+		if !strings.HasPrefix(mapName, "external") {
+			return false
 		}
 		words := append([]string{}, subchartFamilies[subchart]...)
 		for _, key := range keys {
 			words = append(words, strings.ReplaceAll(key, "-", ""))
 		}
-		for _, segment := range strings.Split(path, ".")[2:] {
-			segment = strings.ReplaceAll(segment, "-", "")
-			if !strings.HasPrefix(segment, "external") {
-				continue
-			}
-			for _, w := range words {
-				if strings.Contains(segment, w) {
-					return true
-				}
+		for _, w := range words {
+			if strings.Contains(mapName, w) {
+				return true
 			}
 		}
 		return false

@@ -48,6 +48,14 @@ func TestScanDualSecretSkipsTheExternalPath(t *testing.T) {
 		{"own external selector", "{{- if .Values.postgresql.external }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", false},
 		// Settings of the bundled subchart that merely mention external do not
 		// replace the bundled database.
+		// The bare external map and fields under it are truthy while the
+		// bundled database runs; only the map's enabled flag counts.
+		{"bare external map", "{{- if .Values.global.externalPostgresDefinitions }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", true},
+		{"field under the external map", "{{- if .Values.global.externalPostgresDefinitions.connection.host }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", true},
+		{"aliased own external, index form", "{{- if (index .Values \"auth-db\").external }}\n" + req("MONGO_PASSWORD") + "{{- end }}\n", false},
+		{"aliased own external, index args", "{{- if index .Values \"auth-db\" \"external\" }}\n" + req("MONGO_PASSWORD") + "{{- end }}\n", false},
+		// A compact else-if arm is parsed for its own predicate.
+		{"compact else-if on enabled, then else", "{{- if .Values.app.x }}\n  X: y\n{{- else if(.Values.postgresql.enabled) }}\n  Z: w\n{{- else }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", false},
 		{"bundled subchart's externalAccess", "{{- if .Values.postgresql.externalAccess.enabled }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", true},
 		{"bundled subchart's allowExternal", "{{- if .Values.postgresql.primary.networkPolicy.allowExternal }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", true},
 		// An else-if arm runs only after the enabled test failed.
