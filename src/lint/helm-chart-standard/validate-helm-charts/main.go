@@ -605,11 +605,19 @@ func scanDualSecret(root, chartDir, chartName string, deps []chartDependency) []
 		return nil
 	}
 
-	declared := map[string]bool{}
+	// declared maps each bundled Bitnami subchart to the values keys its
+	// conditions are written against. Helm keeps an aliased subchart's values
+	// under the alias, so an aliased dependency is keyed on its alias alone:
+	// .Values.postgresql is unset in a chart that bundles it as auth-database.
+	declared := map[string][]string{}
 	for _, dep := range deps {
 		name := strings.ToLower(strings.TrimSpace(dep.Name))
 		if bitnamiInfraSubcharts[name] {
-			declared[name] = true
+			key := name
+			if alias := strings.ToLower(strings.TrimSpace(dep.Alias)); alias != "" {
+				key = alias
+			}
+			declared[name] = append(declared[name], key)
 		}
 	}
 	if len(declared) == 0 {
@@ -636,10 +644,17 @@ func scanDualSecret(root, chartDir, chartName string, deps []chartDependency) []
 			return nil
 		}
 
-		for _, match := range dualSecretRequiredPattern.FindAllStringSubmatch(string(data), -1) {
-			key := match[1]
+		content := string(data)
+		for _, loc := range dualSecretRequiredPattern.FindAllStringSubmatchIndex(content, -1) {
+			key := content[loc[2]:loc[3]]
 			sub := infraKeySubchart(key)
-			if sub == "" || !declared[sub] {
+			if sub == "" || declared[sub] == nil {
+				continue
+			}
+			// The standard prescribes a required gate on the external or
+			// disabled path, where no subchart sources the password; only a
+			// gate the bundled path also reaches keeps a second copy.
+			if stack, ok := enclosingConditions(content[:loc[0]]); ok && onExternalPath(stack, sub, declared[sub]) {
 				continue
 			}
 			violations = append(violations, newViolation(chartName, "dual-secret-infra-password", rel(root, path)+":"+key,
@@ -649,6 +664,176 @@ func scanDualSecret(root, chartDir, chartName string, deps []chartDependency) []
 	})
 
 	return violations
+}
+
+// templateActionPattern matches one template action, {{ ... }} with optional
+// trim markers, across lines; group 1 is its body.
+var templateActionPattern = regexp.MustCompile(`(?s)\{\{-?\s*(.*?)\s*-?\}\}`)
+
+// lonePathPattern matches a condition that is a single values path, such as
+// .Values.global.externalPostgresDefinitions.enabled.
+var lonePathPattern = regexp.MustCompile(`^\$?\.values(\.[a-z0-9_-]+)+$`)
+
+// blockActionPattern splits a template action into its keyword and the rest,
+// at a token boundary, so `if(.a)` reads as `if` and `(.a)` like Go templates.
+var blockActionPattern = regexp.MustCompile(`(?s)^(if|with|range|else|end|define|block)\b\s*(.*)$`)
+
+// templateCondition is one open if/with/range block of a template: the
+// condition of the arm being read ("" in a plain else), and the conditions of
+// the earlier arms of the same block, all of which were false to get here.
+type templateCondition struct {
+	condition string
+	failed    []string
+}
+
+// normalizeCondition lowercases a condition and collapses its whitespace, so a
+// condition written across lines or with tabs reads like a one-line one.
+func normalizeCondition(c string) string {
+	return strings.Join(strings.Fields(strings.ToLower(c)), " ")
+}
+
+// enclosingConditions replays the block actions of a template source up to a
+// point and returns the blocks still open there, outermost first. A define
+// block opens a frame with no condition, so its own end balances it. ok is
+// false when the actions do not balance (an else or end with nothing open), and
+// the caller then cannot tell which branch a line sits in.
+func enclosingConditions(prefix string) (stack []templateCondition, ok bool) {
+	for _, m := range templateActionPattern.FindAllStringSubmatch(prefix, -1) {
+		action := blockActionPattern.FindStringSubmatch(strings.TrimSpace(m[1]))
+		if action == nil {
+			continue
+		}
+		keyword, rest := action[1], action[2]
+		switch keyword {
+		case "if", "with", "range":
+			stack = append(stack, templateCondition{condition: normalizeCondition(rest)})
+		case "define", "block":
+			stack = append(stack, templateCondition{})
+		case "else":
+			if len(stack) == 0 {
+				return nil, false
+			}
+			top := &stack[len(stack)-1]
+			top.failed = append(top.failed, top.condition)
+			top.condition = ""
+			if arm := blockActionPattern.FindStringSubmatch(rest); arm != nil && (arm[1] == "if" || arm[1] == "with") {
+				top.condition = normalizeCondition(arm[2])
+			}
+		case "end":
+			if len(stack) == 0 {
+				return nil, false
+			}
+			stack = stack[:len(stack)-1]
+		}
+	}
+	return stack, true
+}
+
+// subchartFamilies names the words an external-database selector carries for
+// each Bitnami subchart, e.g. externalPostgresDefinitions for postgresql.
+var subchartFamilies = map[string][]string{
+	"postgresql": {"postgres"},
+	"mongodb":    {"mongo"},
+	"valkey":     {"valkey", "redis"},
+}
+
+// onExternalPath reports whether the enclosing conditions place a line on the
+// path where the bundled subchart does not source the password. Only exact
+// forms count, each tied to the credential's own subchart (keys: the values key
+// it lives under, its alias when aliased):
+//   - an arm whose condition is the subchart's enabled selector negated:
+//     `not <sel>` or `eq (toString <sel>) "false"`;
+//   - an arm whose condition is the subchart's own external flag, or the
+//     enabled flag of an external-database map of the same family
+//     (.Values.global.externalPostgresDefinitions.enabled);
+//   - a later arm (else, else if) of a block whose earlier condition was the
+//     plain selector `<sel>` or `ne (toString <sel>) "false"`, which failed.
+//
+// Any other condition, a compound one included, leaves the line flagged.
+func onExternalPath(conditions []templateCondition, subchart string, keys []string) bool {
+	var selectors []string
+	for _, key := range keys {
+		selectors = append(selectors,
+			".values."+key+".enabled",
+			"$.values."+key+".enabled",
+			`(index .values "`+key+`").enabled`,
+			`(index $.values "`+key+`").enabled`,
+			`index .values "`+key+`" "enabled"`,
+			`index $.values "`+key+`" "enabled"`,
+		)
+	}
+	isNegatedEnabled := func(c string) bool {
+		for _, sel := range selectors {
+			if c == "not "+sel || c == "not ("+sel+")" || c == `eq (tostring `+sel+`) "false"` {
+				return true
+			}
+		}
+		return false
+	}
+	isPlainEnabled := func(c string) bool {
+		for _, sel := range selectors {
+			if c == sel || c == "("+sel+")" || c == `ne (tostring `+sel+`) "false"` {
+				return true
+			}
+		}
+		return false
+	}
+	// An external-database selector is the subchart's own external flag
+	// (`.Values.<key>.external`, or its index form for a hyphenated alias), or
+	// the activation flag of an external-database map: a lone path ending in
+	// `<map>.enabled`, where <map> starts with "external" and names the
+	// database (global.externalPostgresDefinitions.enabled). The bare map, a
+	// field under it (connection.host), and a setting of the bundled subchart
+	// itself (postgresql.externalAccess, primary.networkPolicy.allowExternal)
+	// are all truthy while the bundled database runs, and none counts.
+	isExternalSelector := func(c string) bool {
+		for _, key := range keys {
+			for _, own := range []string{
+				".values." + key + ".external",
+				"$.values." + key + ".external",
+				`(index .values "` + key + `").external`,
+				`(index $.values "` + key + `").external`,
+				`index .values "` + key + `" "external"`,
+				`index $.values "` + key + `" "external"`,
+			} {
+				if c == own || c == "("+own+")" {
+					return true
+				}
+			}
+		}
+		if !lonePathPattern.MatchString(c) {
+			return false
+		}
+		segments := strings.Split(strings.TrimPrefix(c, "$"), ".")[2:]
+		if len(segments) < 2 || segments[len(segments)-1] != "enabled" {
+			return false
+		}
+		mapName := strings.ReplaceAll(segments[len(segments)-2], "-", "")
+		if !strings.HasPrefix(mapName, "external") {
+			return false
+		}
+		words := append([]string{}, subchartFamilies[subchart]...)
+		for _, key := range keys {
+			words = append(words, strings.ReplaceAll(key, "-", ""))
+		}
+		for _, w := range words {
+			if strings.Contains(mapName, w) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, frame := range conditions {
+		if frame.condition != "" && (isNegatedEnabled(frame.condition) || isExternalSelector(frame.condition)) {
+			return true
+		}
+		for _, f := range frame.failed {
+			if isPlainEnabled(f) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func walkValues(root, chartName, valuesPath string, node *yaml.Node, path []string, inConfigmap bool, violations *[]violation) {
