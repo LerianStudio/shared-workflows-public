@@ -371,6 +371,8 @@ class SeverinoTicket(unittest.TestCase):
         self.assertEqual(r.code, 0, r.stdout + r.stderr)
         self.assertEqual(r.outputs, {"sent": "true", "card-key": "MAP-42"})
         self.assertTrue(r.posts[1]["text"].endswith("(MAP-42)"))
+        # One read finds the confirmation behind the listing: the whole batch is scanned.
+        self.assertEqual(r.order.count("replies"), 1)
 
     def test_confirmation_match_is_case_sensitive(self):
         # The right shape with a lowercase key is not Severino's confirmation.
