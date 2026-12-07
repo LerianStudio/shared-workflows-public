@@ -479,9 +479,11 @@ func scanConfigMapTemplates(root, chartDir, chartName string) []violation {
 			// Skip config flags authored on a secret-shaped key: a value whose
 			// `| default "X"` literal is a boolean/number (e.g.
 			// API_KEY_ENABLED | default "false", MOCK_TOKEN | default "false")
-			// is a toggle, not a credential. Keys without such a default (a
-			// reference or hardcoded literal) are flagged.
-			if def := configMapDefaultLiteralPattern.FindStringSubmatch(value); def != nil && !isCredentialLikeDefault(def[1]) {
+			// is a toggle, not a credential. An empty default is not a toggle:
+			// `| default ""` only means the operator's credential lands here in
+			// plaintext. Keys without such a default (a reference or hardcoded
+			// literal) are flagged.
+			if def := configMapDefaultLiteralPattern.FindStringSubmatch(value); def != nil && isToggleDefault(def[1]) {
 				continue
 			}
 			violations = append(violations, newViolation(chartName, "secret-in-configmap", rel(root, path)+":"+key,
@@ -838,6 +840,23 @@ func isCredentialLikeDefault(value string) bool {
 		return false
 	}
 	return true
+}
+
+// isToggleDefault reports whether a `| default "X"` literal is a boolean, null or
+// numeric flag, the shape of a config toggle that happens to sit on a
+// credential-shaped key (API_KEY_ENABLED, MOCK_TOKEN). An empty default is not
+// one: it is the slot an operator's credential fills.
+func isToggleDefault(value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return false
+	}
+	switch strings.ToLower(value) {
+	case "true", "false", "null", "nil":
+		return true
+	}
+	_, err := strconv.ParseFloat(value, 64)
+	return err == nil
 }
 
 func isSecretValueKey(key string) bool {

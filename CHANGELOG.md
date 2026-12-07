@@ -1,5 +1,17 @@
 # Shared-workflows-public Changelog
 
+## [1.23.5](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.23.5)
+
+⚠️ Breaking changes / action required:
+- The render gate now fails a chart whose rendered output contains a document that `yaml.v3` cannot decode, such as one with a duplicated mapping key, instead of skipping that document in every assertion. If a chart that passed before now fails, fix the offending manifest so it decodes cleanly. (#95, @bedatty)
+
+🛠️ Fixes:
+- `secret-in-configmap` no longer reports the keys of a Secret that shares a template file with a ConfigMap. It now judges only the ConfigMap documents. (#97, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.23.4...v1.23.5)
+
+---
+
 ## [1.23.4](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.23.4)
 
 ⚠️ Breaking changes / action required:
