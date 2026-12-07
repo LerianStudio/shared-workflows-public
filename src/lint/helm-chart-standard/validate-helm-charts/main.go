@@ -866,7 +866,10 @@ func isToggleDefault(value string) bool {
 // same literal in values.yaml is already flagged.
 func isNumericPasswordDefault(key, value string) bool {
 	value = strings.TrimSpace(value)
-	if value == "" || !isPasswordKey(key) {
+	// The same normalisation isTemplateSecretKey applies before this runs, so
+	// db-pass, DB.PASS and dbPass count like DB_PASS.
+	normalized := strings.NewReplacer("_", "", "-", "", ".", "").Replace(strings.ToLower(key))
+	if value == "" || !(strings.Contains(normalized, "password") || strings.HasSuffix(normalized, "pass")) {
 		return false
 	}
 	_, err := strconv.ParseFloat(value, 64)
