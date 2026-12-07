@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -1158,7 +1159,7 @@ func buildRenderRows(root string, chartSelection map[string]bool, sampleValuesDi
 			}
 		}
 
-		normalOut, err := runHelmWithEnv(tmpRoot, helmEnv, templateArgs...)
+		normalOut, normalManifest, err := runHelmTemplate(tmpRoot, helmEnv, templateArgs...)
 		if err != nil {
 			row.Status = "fail"
 			row.Class = classifyTemplateFailure(normalOut)
@@ -1180,8 +1181,24 @@ func buildRenderRows(root string, chartSelection map[string]bool, sampleValuesDi
 			continue
 		}
 
+		// Every assertion below decodes the render one document at a time and
+		// skips what it cannot read, so a document yaml.v3 refuses (Helm accepts
+		// a duplicated mapping key) would drop out of all of them and the chart
+		// would still report render-ok. Refuse the render instead. This check
+		// and every assertion below read stdout alone: a warning helm logs to
+		// stderr is not a manifest, and one holding a "---" would otherwise
+		// move stripNonManifest's start into the warning.
+		if _, err := decodeManifests(normalManifest); err != nil {
+			row.Status = "fail"
+			row.Class = "undecodable-manifest"
+			row.Detail = appendDetail(row.Detail, "release "+chartName+": "+oneLine(err.Error()))
+			rows = append(rows, row)
+			_ = os.RemoveAll(tmpRoot)
+			continue
+		}
+
 		// H1: dangling-secretKeyRef assertion on the normal render.
-		if msg := danglingSecretRefMessage(normalOut); msg != "" {
+		if msg := danglingSecretRefMessage(normalManifest); msg != "" {
 			row.Status = "fail"
 			row.Class = "dangling-secret-ref"
 			row.Detail = appendDetail(row.Detail, "release "+chartName+": "+msg)
@@ -1196,7 +1213,7 @@ func buildRenderRows(root string, chartSelection map[string]bool, sampleValuesDi
 		// other, which no `helm template` exit code reports and which stops the
 		// pod being created at all. The renders above pass no -n, so "default"
 		// is the namespace an unset metadata.namespace resolves to.
-		if msg := serviceAccountNamespaceMessage(normalOut, "default"); msg != "" {
+		if msg := serviceAccountNamespaceMessage(normalManifest, "default"); msg != "" {
 			row.Status = "fail"
 			row.Class = "service-account-namespace"
 			row.Detail = appendDetail(row.Detail, "release "+chartName+": "+msg)
@@ -1205,7 +1222,7 @@ func buildRenderRows(root string, chartSelection map[string]bool, sampleValuesDi
 			continue
 		}
 
-		if msg := healthPortExposureMessage(normalOut); msg != "" {
+		if msg := healthPortExposureMessage(normalManifest); msg != "" {
 			row.Status = "fail"
 			row.Class = "health-port-exposure"
 			row.Detail = appendDetail(row.Detail, "release "+chartName+": "+msg)
@@ -1291,14 +1308,17 @@ func runCollapseRenders(tmpRoot, tmpChart string, env []string, chartName string
 	}
 	for _, release := range releaseNames {
 		args := append([]string{"template", release, tmpChart}, baseArgs[3:]...)
-		out, err := runHelmWithEnv(tmpRoot, env, args...)
+		out, manifest, err := runHelmTemplate(tmpRoot, env, args...)
 		if err != nil {
 			return fmt.Sprintf("collapse render (release %q) failed: %s", release, oneLine(out)), classifyTemplateFailure(out), true
 		}
-		if msg := danglingSecretRefMessage(out); msg != "" {
+		if _, err := decodeManifests(manifest); err != nil {
+			return fmt.Sprintf("collapse render (release %q): %s", release, oneLine(err.Error())), "undecodable-manifest", true
+		}
+		if msg := danglingSecretRefMessage(manifest); msg != "" {
 			return fmt.Sprintf("collapse render (release %q): %s", release, msg), "dangling-secret-ref", true
 		}
-		if msg := danglingCollapseHostMessage(out, release, chartName); msg != "" {
+		if msg := danglingCollapseHostMessage(manifest, release, chartName); msg != "" {
 			return fmt.Sprintf("collapse render (release %q): %s", release, msg), "dangling-host-ref", true
 		}
 	}
@@ -1626,6 +1646,82 @@ func collectLiteralEnv(node interface{}) [][2]string {
 	return out
 }
 
+// decodeManifests returns every object in a rendered manifest stream. A document
+// the decoder rejects is reported rather than read as the end of the stream:
+// swallowing it truncates the list, and the assertions built on that list then
+// pass while asserting nothing. A document that does not decode into an object
+// (a sequence, a scalar, or a mapping with a duplicated key, which Helm accepts
+// and yaml.v3 refuses) is reported for the same reason.
+func decodeManifests(rendered string) ([]map[string]interface{}, error) {
+	var docs []map[string]interface{}
+	dec := yaml.NewDecoder(strings.NewReader(stripNonManifest(rendered)))
+	for n := 1; ; n++ {
+		var doc yaml.Node
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			return docs, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("rendered document %d cannot be decoded: %w", n, err)
+		}
+		// Measured against gopkg.in/yaml.v3: an empty document, one holding
+		// only comments, and an explicit null all decode WITHOUT an error into
+		// a nil map, and a manifest stream is full of them.
+		var m map[string]interface{}
+		if err := doc.Decode(&m); err != nil {
+			return nil, fmt.Errorf("rendered document %d%s cannot be decoded as an object: %w", n, documentIdentity(&doc), err)
+		}
+		if m == nil {
+			continue
+		}
+		docs = append(docs, m)
+	}
+}
+
+// documentIdentity names a document by its kind and metadata.name when the node
+// tree carries them, so a failure points at the object rather than at an index.
+func documentIdentity(doc *yaml.Node) string {
+	root := doc
+	if root.Kind == yaml.DocumentNode && len(root.Content) > 0 {
+		root = root.Content[0]
+	}
+	if root.Kind != yaml.MappingNode {
+		return ""
+	}
+	// An alias node's Value is the anchor's name; its target holds the value.
+	resolve := func(n *yaml.Node) *yaml.Node {
+		for n != nil && n.Kind == yaml.AliasNode {
+			n = n.Alias
+		}
+		return n
+	}
+	var kind, name string
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		switch root.Content[i].Value {
+		case "kind":
+			kind = resolve(root.Content[i+1]).Value
+		case "metadata":
+			meta := resolve(root.Content[i+1])
+			for j := 0; j+1 < len(meta.Content); j += 2 {
+				if meta.Content[j].Value == "name" {
+					name = resolve(meta.Content[j+1]).Value
+				}
+			}
+		}
+	}
+	if kind == "" && name == "" {
+		return ""
+	}
+	// Ahead of the decoder's reason, which can be long (yaml.v3 joins every
+	// duplicate key of a document), and capped so a long name cannot push the
+	// reason out of the one-line failure row either.
+	id := kind + "/" + name
+	if len(id) > 80 {
+		id = id[:80] + "..."
+	}
+	return " (" + id + ")"
+}
+
 // stripNonManifest drops leading non-YAML banner lines (helm warnings, NOTES)
 // that helm template can emit on stderr-merged output, keeping only manifest
 // documents so the YAML decoder does not choke.
@@ -1794,6 +1890,30 @@ func retryHelm(fn func() (string, error)) (string, error) {
 		}
 	}
 	return out, err
+}
+
+// runHelmTemplate runs `helm template` and returns stderr followed by stdout,
+// which failure details read, and stdout alone, the manifest stream the render
+// assertions read, without the warnings helm logs to stderr (Helm 4 logs
+// `level=WARN msg="this chart is deprecated"` there).
+func runHelmTemplate(workDir string, env []string, args ...string) (string, string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "helm", args...)
+	cmd.Dir = workDir
+	if env != nil {
+		cmd.Env = env
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	// Warnings first, as helm prints them before the manifest it renders.
+	combined := stderr.String() + stdout.String()
+	if ctx.Err() == context.DeadlineExceeded {
+		return combined + "\nhelm command timed out", stdout.String(), ctx.Err()
+	}
+	return combined, stdout.String(), err
 }
 
 func runHelmWithEnv(workDir string, env []string, args ...string) (string, error) {
