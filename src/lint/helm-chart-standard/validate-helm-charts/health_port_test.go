@@ -47,12 +47,13 @@ spec:
 	}
 	ingress := func(path, backend string) string { return fmt.Sprintf(ing, path, backend) }
 
-	cases := []struct {
+	type healthCase struct {
 		name     string
 		rendered string
 		wantHit  bool
 		want     string
-	}{
+	}
+	cases := []healthCase{
 		{"ClusterIP health port", service("ClusterIP", "health", "8099", "8099"), false, ""},
 		{"untyped Service health port", service("", "health", "8099", "health"), false, ""},
 		{"Ingress to the http port", ingress("/", "name: http"), false, ""},
@@ -67,6 +68,31 @@ spec:
 		{"Ingress tenant readyz", ingress("/spi/readyz/tenant/x", "number: 80"), true, "Ingress/app path /spi/readyz/tenant/x"},
 		{"Ingress /metrics", ingress("/metrics", "number: 80"), true, "Ingress/app path /metrics"},
 	}
+	// spec.defaultBackend routes every unmatched request, so a health port
+	// behind it is as exposed as one behind a rule.
+	const defaultBackend = `---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: app
+spec:
+  defaultBackend:
+    service:
+      name: app
+      port:
+        %s
+`
+	// An Ingress backend that names a Service port by number reaches whatever
+	// that port is: here port 80 is the ClusterIP health port, which passes on
+	// its own, and the Ingress puts it on the edge.
+	remapped := service("ClusterIP", "health", "80", "8099") + ingress("/", "number: 80")
+	cases = append(cases,
+		healthCase{"defaultBackend to the http port", fmt.Sprintf(defaultBackend, "name: http"), false, ""},
+		healthCase{"defaultBackend named health", fmt.Sprintf(defaultBackend, "name: health"), true, "Ingress/app defaultBackend app:health"},
+		healthCase{"defaultBackend number 8099", fmt.Sprintf(defaultBackend, "number: 8099"), true, "Ingress/app defaultBackend app:8099"},
+		healthCase{"Ingress to a Service port named health", remapped, true, "Ingress/app backend app:80 (Service port health:80 targets 8099)"},
+		healthCase{"Ingress to another Service's port 80", service("ClusterIP", "health", "80", "8099") + strings.Replace(ingress("/", "number: 80"), "name: app\n                port", "name: web\n                port", 1), false, ""},
+	)
 	for _, c := range cases {
 		got := healthPortExposureMessage(c.rendered)
 		if (got != "") != c.wantHit {
