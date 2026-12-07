@@ -1,12 +1,12 @@
 name: Slack Release Notification
-description: Sends a release notification to Slack using rtCamp/action-slack-notify.
+description: Announces a release on Slack in slack-run-summary's layout — product, tag type, previous tag, commit, and links to the release, the run and the diff.
 
 inputs:
   webhook-url:
     description: Slack webhook URL
     required: true
   channel:
-    description: Slack channel name
+    description: Slack channel name. Honoured by legacy webhooks only; a webhook made by a Slack app posts to its own channel.
     required: true
   product-name:
     description: Product name displayed in the notification title
@@ -14,12 +14,24 @@ inputs:
   release-tag:
     description: Release tag (e.g. v1.2.3)
     required: true
+  previous-tag:
+    description: Tag the release is compared against. Empty derives it from the repository's releases (the previous stable one for a stable tag); none found drops the Previous line and the Compare button.
+    required: false
+    default: ""
+  github-token:
+    description: Token that can read the repository's releases and tags, used for the previous tag and the tag's commit
+    required: false
+    default: ${{ github.token }}
+  workflow-name:
+    description: Name shown in the footer. Empty uses the name of the running workflow.
+    required: false
+    default: ""
   color:
     description: Sidebar color for the Slack message
     required: false
     default: "#36a64f"
   icon-emoji:
-    description: Emoji icon for the bot
+    description: Emoji icon for the bot. Honoured by legacy webhooks only.
     required: false
     default: ":rocket:"
   dry-run:
@@ -27,29 +39,133 @@ inputs:
     required: false
     default: "false"
 
+outputs:
+  sent:
+    description: Whether the message was accepted by Slack (true/false)
+    value: ${{ steps.send.outputs.sent || 'false' }}
+  previous-tag:
+    description: Tag the release was compared against (empty when none was found)
+    value: ${{ steps.render.outputs.previous-tag }}
+
 runs:
   using: composite
   steps:
-    # ----------------- Dry Run -----------------
-    - name: Dry run summary
-      if: inputs.dry-run == 'true'
+    # Every value reaches the shell through `env:`: the product name and the
+    # tag are text the caller chose, and the webhook sits in the same steps.
+    # ----------------- Webhook Check -----------------
+    - name: Check if Slack webhook is configured
+      id: check-webhook
       shell: bash
+      env:
+        SLACK_URL: ${{ inputs.webhook-url }}
+        DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        if [ -z "$SLACK_URL" ] && [ "$DRY_RUN" != "true" ]; then
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    # ----------------- Context -----------------
+    # Only for the Previous line, the Compare button and the commit: a failure
+    # here drops them, never the message.
+    - name: List the repository's releases
+      id: releases
+      if: steps.check-webhook.outputs.skip != 'true' && inputs.previous-tag == ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+      run: |
+        set -uo pipefail
+        out="${RUNNER_TEMP}/slack-release-releases.json"
+        # Bounded: a stalled page must not hold the run open.
+        if timeout 60 gh api --paginate "repos/${REPO}/releases?per_page=100" \
+             --jq '.[] | {tag_name, draft}' | jq -s '.' > "$out"; then
+          echo "file=$out" >> "$GITHUB_OUTPUT"
+        else
+          echo "::warning::Could not list the releases; the announcement goes without the previous tag."
+        fi
+
+    - name: Resolve the tag commit
+      id: commit
+      if: steps.check-webhook.outputs.skip != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        RELEASE_TAG: ${{ inputs.release-tag }}
+        FALLBACK_SHA: ${{ github.sha }}
+      run: |
+        set -uo pipefail
+        sha=$(timeout 30 gh api "repos/${REPO}/commits/${RELEASE_TAG}" --jq .sha 2>/dev/null) || sha=""
+        [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || sha="$FALLBACK_SHA"
+        echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+    # ----------------- Render -----------------
+    - name: Render the announcement
+      id: render
+      if: steps.check-webhook.outputs.skip != 'true'
+      shell: bash
+      env:
+        RELEASES_FILE: ${{ steps.releases.outputs.file }}
+        PRODUCT_NAME: ${{ inputs.product-name }}
+        RELEASE_TAG: ${{ inputs.release-tag }}
+        PREVIOUS_TAG: ${{ inputs.previous-tag }}
+        COLOR: ${{ inputs.color }}
+        CHANNEL: ${{ inputs.channel }}
+        ICON_EMOJI: ${{ inputs.icon-emoji }}
+        WORKFLOW_NAME: ${{ inputs.workflow-name || github.workflow }}
+        REPO: ${{ github.repository }}
+        ACTOR: ${{ github.actor }}
+        # A tag-triggered run (release: published) has no branch to name; the
+        # default branch would mislabel a beta or a maintenance release.
+        BRANCH: ${{ github.ref_type == 'branch' && github.ref_name || '' }}
+        SHA: ${{ steps.commit.outputs.sha }}
+        SERVER_URL: ${{ github.server_url }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        set -euo pipefail
+        payload="${RUNNER_TEMP}/slack-release-payload.json"
+        python3 "$GITHUB_ACTION_PATH/render.py" "$RELEASES_FILE" > "$payload"
+        echo "payload=$payload" >> "$GITHUB_OUTPUT"
+
+    - name: Preview the announcement (dry run)
+      if: inputs.dry-run == 'true' && steps.render.outputs.payload != ''
+      shell: bash
+      env:
+        PAYLOAD: ${{ steps.render.outputs.payload }}
       run: |
         echo "::notice::DRY RUN — Slack notification will not be sent"
-        echo "  channel      : ${{ inputs.channel }}"
-        echo "  product-name : ${{ inputs.product-name }}"
-        echo "  release-tag  : ${{ inputs.release-tag }}"
-        echo "  color        : ${{ inputs.color }}"
-        echo "  icon-emoji   : ${{ inputs.icon-emoji }}"
+        jq . "$PAYLOAD"
 
-    # ----------------- Notification -----------------
-    - name: Send Slack notification
-      if: inputs.dry-run != 'true'
-      uses: rtCamp/action-slack-notify@v2
+    # ----------------- Send -----------------
+    # A refused message fails the step, as rtCamp/action-slack-notify did: a
+    # revoked or wrong webhook must not pass as an announced release.
+    - name: Send the announcement
+      id: send
+      if: inputs.dry-run != 'true' && steps.render.outputs.payload != ''
+      shell: bash
       env:
-        SLACK_CHANNEL: ${{ inputs.channel }}
-        SLACK_COLOR: ${{ inputs.color }}
-        SLACK_ICON_EMOJI: ${{ inputs.icon-emoji }}
-        SLACK_TITLE: "${{ inputs.product-name }} New Release: ${{ inputs.release-tag }}"
-        SLACK_MESSAGE: "🎉 *New Release Published!* \n \n <https://github.com/${{ github.repository }}/releases/tag/${{ inputs.release-tag }} | *Click here for details*>"
-        SLACK_WEBHOOK: ${{ inputs.webhook-url }}
+        SLACK_URL: ${{ inputs.webhook-url }}
+        PAYLOAD: ${{ steps.render.outputs.payload }}
+      run: |
+        set -uo pipefail
+        # Bounded: an endpoint that never answers must not hold the run open.
+        # curl prints the status it got even when the transfer fails after it
+        # (a 200 whose body is cut off): keep it, or a posted message would be
+        # reported as refused and a rerun would post it twice.
+        code=$(curl -sS --connect-timeout 10 --max-time 30 -o "${RUNNER_TEMP}/slack-release-response" -w '%{http_code}' \
+          -X POST -H 'Content-Type: application/json' --data-binary "@${PAYLOAD}" "$SLACK_URL") || true
+        [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
+        if [ "$code" = "200" ]; then
+          echo "sent=true" >> "$GITHUB_OUTPUT"
+        elif [ "$code" = "000" ]; then
+          echo "sent=false" >> "$GITHUB_OUTPUT"
+          echo "::error::Slack did not answer the release announcement (HTTP 000); it was not confirmed as posted."
+          exit 1
+        else
+          echo "sent=false" >> "$GITHUB_OUTPUT"
+          echo "::error::Slack refused the release announcement (HTTP ${code}): $(head -c 200 "${RUNNER_TEMP}/slack-release-response" 2>/dev/null)"
+          exit 1
+        fi
