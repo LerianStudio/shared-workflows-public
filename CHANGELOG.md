@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.23.7](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.23.7)
+
+🛠️ Fixes:
+- `dual-secret-infra-password` now accepts a `required` infra password that is gated on the external or disabled path, as the standard prescribes. (#99, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.23.6...v1.23.7)
+
+---
+
 ## [1.23.6](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.23.6)
 
 🛠️ Fixes:
