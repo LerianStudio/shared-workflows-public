@@ -1180,6 +1180,19 @@ func buildRenderRows(root string, chartSelection map[string]bool, sampleValuesDi
 			continue
 		}
 
+		// Every assertion below decodes the render one document at a time and
+		// skips what it cannot read, so a document yaml.v3 refuses (Helm accepts
+		// a duplicated mapping key) would drop out of all of them and the chart
+		// would still report render-ok. Refuse the render instead.
+		if _, err := decodeManifests(normalOut); err != nil {
+			row.Status = "fail"
+			row.Class = "undecodable-manifest"
+			row.Detail = appendDetail(row.Detail, "release "+chartName+": "+oneLine(err.Error()))
+			rows = append(rows, row)
+			_ = os.RemoveAll(tmpRoot)
+			continue
+		}
+
 		// H1: dangling-secretKeyRef assertion on the normal render.
 		if msg := danglingSecretRefMessage(normalOut); msg != "" {
 			row.Status = "fail"
@@ -1294,6 +1307,9 @@ func runCollapseRenders(tmpRoot, tmpChart string, env []string, chartName string
 		out, err := runHelmWithEnv(tmpRoot, env, args...)
 		if err != nil {
 			return fmt.Sprintf("collapse render (release %q) failed: %s", release, oneLine(out)), classifyTemplateFailure(out), true
+		}
+		if _, err := decodeManifests(out); err != nil {
+			return fmt.Sprintf("collapse render (release %q): %s", release, oneLine(err.Error())), "undecodable-manifest", true
 		}
 		if msg := danglingSecretRefMessage(out); msg != "" {
 			return fmt.Sprintf("collapse render (release %q): %s", release, msg), "dangling-secret-ref", true
@@ -1624,6 +1640,68 @@ func collectLiteralEnv(node interface{}) [][2]string {
 	}
 	walk(node)
 	return out
+}
+
+// decodeManifests returns every object in a rendered manifest stream. A document
+// the decoder rejects is reported rather than read as the end of the stream:
+// swallowing it truncates the list, and the assertions built on that list then
+// pass while asserting nothing. A document that does not decode into an object
+// (a sequence, a scalar, or a mapping with a duplicated key, which Helm accepts
+// and yaml.v3 refuses) is reported for the same reason.
+func decodeManifests(rendered string) ([]map[string]interface{}, error) {
+	var docs []map[string]interface{}
+	dec := yaml.NewDecoder(strings.NewReader(stripNonManifest(rendered)))
+	for n := 1; ; n++ {
+		var doc yaml.Node
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			return docs, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("rendered document %d cannot be decoded: %w", n, err)
+		}
+		// Measured against gopkg.in/yaml.v3: an empty document, one holding
+		// only comments, and an explicit null all decode WITHOUT an error into
+		// a nil map, and a manifest stream is full of them.
+		var m map[string]interface{}
+		if err := doc.Decode(&m); err != nil {
+			return nil, fmt.Errorf("rendered document %d%s cannot be decoded as an object: %w", n, documentIdentity(&doc), err)
+		}
+		if m == nil {
+			continue
+		}
+		docs = append(docs, m)
+	}
+}
+
+// documentIdentity names a document by its kind and metadata.name when the node
+// tree carries them, so a failure points at the object rather than at an index.
+func documentIdentity(doc *yaml.Node) string {
+	root := doc
+	if root.Kind == yaml.DocumentNode && len(root.Content) > 0 {
+		root = root.Content[0]
+	}
+	if root.Kind != yaml.MappingNode {
+		return ""
+	}
+	var kind, name string
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		switch root.Content[i].Value {
+		case "kind":
+			kind = root.Content[i+1].Value
+		case "metadata":
+			meta := root.Content[i+1]
+			for j := 0; j+1 < len(meta.Content); j += 2 {
+				if meta.Content[j].Value == "name" {
+					name = meta.Content[j+1].Value
+				}
+			}
+		}
+	}
+	if kind == "" && name == "" {
+		return ""
+	}
+	return fmt.Sprintf(" (%s/%s)", kind, name)
 }
 
 // stripNonManifest drops leading non-YAML banner lines (helm warnings, NOTES)

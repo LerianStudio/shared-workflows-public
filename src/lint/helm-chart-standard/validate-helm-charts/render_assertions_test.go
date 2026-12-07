@@ -1,13 +1,9 @@
 package main
 
 import (
-	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 )
 
 // A file:///tmp/lib dependency yields an absolute relPath ("/tmp/lib"). Helm
@@ -125,39 +121,6 @@ spec:
 	}
 }
 
-// decodeManifests returns every object in a rendered manifest stream. A document
-// the decoder rejects is reported rather than read as the end of the stream:
-// swallowing it truncated the list, and the assertions built on that list then
-// passed while asserting nothing. A document that parses into something other
-// than an object is reported for the same reason.
-func decodeManifests(rendered string) ([]map[string]interface{}, error) {
-	var docs []map[string]interface{}
-	dec := yaml.NewDecoder(strings.NewReader(stripNonManifest(rendered)))
-	for {
-		var doc yaml.Node
-		err := dec.Decode(&doc)
-		if errors.Is(err, io.EOF) {
-			return docs, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("document %d: %w", len(docs)+1, err)
-		}
-		// Measured against gopkg.in/yaml.v3: an empty document, one holding
-		// only comments, and an explicit null all decode WITHOUT an error into
-		// a nil map, and a manifest stream is full of them. Only a sequence or
-		// a non-null scalar reaches the error, and neither is a Kubernetes
-		// object, so reporting it costs no real document.
-		var m map[string]interface{}
-		if err := doc.Decode(&m); err != nil {
-			return nil, fmt.Errorf("document %d is not an object: %w", len(docs)+1, err)
-		}
-		if m == nil {
-			continue
-		}
-		docs = append(docs, m)
-	}
-}
-
 // A rejected document used to end the walk, so renderedNames came back short
 // with no signal at all. The one negative assertion built on it, "with
 // useExistingSecret set the chart must not also create its own Secret", then
@@ -184,6 +147,17 @@ func TestDecodeManifestsReportsARejectedDocument(t *testing.T) {
 		if _, err := decodeManifests(notAnObject); err == nil {
 			t.Errorf("a document that is not an object must be reported, not dropped: %q", notAnObject)
 		}
+	}
+	// Helm accepts a duplicated mapping key (the last value wins) and yaml.v3
+	// refuses it. A Deployment with a duplicated label used to drop out of every
+	// render assertion while the chart reported render-ok.
+	const duplicated = "---\nkind: Secret\nmetadata:\n  name: first\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: api\n  labels:\n    app: a\n    app: b\n"
+	_, err := decodeManifests(duplicated)
+	if err == nil {
+		t.Fatal("a document with a duplicated mapping key must be reported")
+	}
+	if !strings.Contains(err.Error(), "document 2 (Deployment/api)") {
+		t.Errorf("the failure must name the object it could not decode, got %q", err)
 	}
 	// An empty document and one holding only comments are what a manifest
 	// stream is full of, and both decode without an error into a nil map, so

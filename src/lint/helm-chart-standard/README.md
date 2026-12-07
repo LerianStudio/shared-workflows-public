@@ -5,7 +5,7 @@
   </tr>
 </table>
 
-Validate every chart under `<root>/charts` of a Helm chart repository against the [Helm Chart Standard](../../../docs/helm-chart-standard.md): static rules (chart type, required files, template naming, README contract, `Chart.lock`, secret and security defaults) or the render gate (`helm dependency build` + `helm template` per chart, with dangling-Secret, release-name collapse, ServiceAccount namespace, collapse-host and health-port assertions). The standard lists every rule.
+Validate every chart under `<root>/charts` of a Helm chart repository against the [Helm Chart Standard](../../../docs/helm-chart-standard.md): static rules (chart type, required files, template naming, README contract, `Chart.lock`, secret and security defaults) or the render gate (`helm dependency build` + `helm template` per chart, with decodable-manifest, dangling-Secret, release-name collapse, ServiceAccount namespace, collapse-host and health-port assertions). The standard lists every rule.
 
 The validator is a Go program in this directory (`validate-helm-charts/`, with its own `go.mod`). The composite sets up Go from that `go.mod` and runs it with `go run`; it holds no chart-specific exception. Exceptions live in the [config file](#config-file) the calling repository owns.
 
