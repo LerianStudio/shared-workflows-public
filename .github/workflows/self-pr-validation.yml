@@ -336,6 +336,9 @@ jobs:
       - name: Run update_app_version tests
         run: bash tests/helm-update-chart/test-update-app-version.sh
 
+      - name: Run skipped env var report tests
+        run: bash tests/helm-update-chart/test-skipped-env-vars-report.sh
+
   # ----------------- Helm Alpha Release Tests -----------------
   helm-alpha-release-tests:
     name: Helm Alpha Release Tests

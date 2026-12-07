@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.23.2](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.23.2)
+
+🛠️ Fixes:
+- `gitops-chart-update` no longer fails a release when an Argo CD app briefly reads `Degraded` during a rollout, because the health wait is now retried. (#88, @juvenal-lerian)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.23.1...v1.23.2)
+
+---
+
 ## [1.23.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.23.1)
 
 🛠️ Fixes:

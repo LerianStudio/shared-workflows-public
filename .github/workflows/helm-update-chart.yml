@@ -460,7 +460,8 @@ jobs:
           UPDATED_COMPONENTS=""
           # "<component>=<values key>" for every component whose key is missing from values.yaml
           MISSING_KEYS=()
-          # The payload components with env_vars cut down to what this run added to the chart
+          # The payload components with env_vars cut down to what this run added to the chart,
+          # and skipped_env_vars holding the new vars it could not write ({"KEY": "configmap"|"secret"})
           CHART_COMPONENTS="[]"
 
           # Function to check if a variable is sensitive (should go to secrets)
@@ -720,9 +721,13 @@ jobs:
               HIGHEST_VERSION=$(printf '%s\n%s' "$HIGHEST_VERSION" "$COMP_VERSION" | sort -V | tail -n1)
             fi
 
-            # Add new environment variables if any. NEW_ENV_VARS keeps only the ones the
-            # chart does not render yet: they alone reach the PR table, title and Slack card.
+            # Add new environment variables if any. NEW_ENV_VARS keeps only the ones this run
+            # wrote into the chart; SKIPPED_ENV_VARS the ones the chart does not render yet and
+            # this run could not write (no template at the expected path, or no marker). The PR
+            # and the Slack card list each set apart, so a skipped var is never reported as
+            # added (shared-workflows-public#70).
             NEW_ENV_VARS="{}"
+            SKIPPED_ENV_VARS="{}"
             if [ "$COMP_ENV_VARS" != "{}" ] && [ "$COMP_ENV_VARS" != "null" ]; then
               # Template paths use VALUES_KEY (directory structure matches values.yaml keys)
               # Values references also use VALUES_KEY (values.yaml structure)
@@ -736,8 +741,6 @@ jobs:
                     echo "  Skipping ${key}: the chart already renders it"
                     continue
                   fi
-                  NEW_ENV_VARS=$(jq -c --arg k "$key" --arg v "$value" '. + {($k): $v}' <<< "$NEW_ENV_VARS")
-
                   # Escape values for safe sed insertion
                   escaped_value=$(escape_sed "$value")
 
@@ -751,8 +754,10 @@ jobs:
                     # Add to secret template (using 2 spaces indentation for data section)
                     if [ -f "${SECRET_FILE}" ] && grep -q "# Extra Secret Vars" "${SECRET_FILE}"; then
                       sed -i "/# Extra Secret Vars/i\\  ${key}: {{ .Values.${VALUES_KEY}.secrets.${key} | default \"${escaped_value}\" | b64enc | quote }}" "${SECRET_FILE}"
+                      NEW_ENV_VARS=$(jq -c --arg k "$key" --arg v "$value" '. + {($k): $v}' <<< "$NEW_ENV_VARS")
                     else
                       echo "::warning::Secret template not found or missing '# Extra Secret Vars' marker: ${SECRET_FILE} — skipping var ${key}"
+                      SKIPPED_ENV_VARS=$(jq -c --arg k "$key" '. + {($k): "secret"}' <<< "$SKIPPED_ENV_VARS")
                     fi
                   else
                     echo "  Adding configmap var: ${key}=${value}"
@@ -760,14 +765,17 @@ jobs:
                     # Add to configmap template if it exists (using 2 spaces indentation)
                     if [ -f "${CONFIGMAP_FILE}" ] && grep -q "# Extra Env Vars" "${CONFIGMAP_FILE}"; then
                       sed -i "/# Extra Env Vars/i\\  ${key}: {{ .Values.${VALUES_KEY}.configmap.${key} | default \"${escaped_value}\" | quote }}" "${CONFIGMAP_FILE}"
+                      NEW_ENV_VARS=$(jq -c --arg k "$key" --arg v "$value" '. + {($k): $v}' <<< "$NEW_ENV_VARS")
                     else
                       echo "::warning::Configmap template not found or missing '# Extra Env Vars' marker: ${CONFIGMAP_FILE} — skipping var ${key}"
+                      SKIPPED_ENV_VARS=$(jq -c --arg k "$key" '. + {($k): "configmap"}' <<< "$SKIPPED_ENV_VARS")
                     fi
                   fi
                 fi
               done < <(echo "$COMP_ENV_VARS" | jq -r 'to_entries[] | "\(.key)=\(.value)"')
             fi
-            CHART_COMPONENTS=$(jq -c --argjson row "$row" --argjson env "$NEW_ENV_VARS" '. + [$row + {env_vars: $env}]' <<< "$CHART_COMPONENTS")
+            CHART_COMPONENTS=$(jq -c --argjson row "$row" --argjson env "$NEW_ENV_VARS" --argjson skipped "$SKIPPED_ENV_VARS" \
+              '. + [$row + {env_vars: $env, skipped_env_vars: $skipped}]' <<< "$CHART_COMPONENTS")
 
             # Build updated components list for commit message
             if [ -n "$UPDATED_COMPONENTS" ]; then
@@ -788,10 +796,23 @@ jobs:
           fi
 
           # Later steps read the env vars from here (PR table, title, commit type, Slack
-          # card): report what reached the chart, not every var the app release introduced.
+          # card): report what reached the chart, not every var the app release introduced,
+          # and list what did not reach it apart. A skipped var is still new to the chart,
+          # so it keeps the feat title and the attention note: the PR is not a routine bump.
           printf '%s\n' "${CHART_COMPONENTS}" > /tmp/components.json
-          HAS_NEW_ENV_VARS=$(jq -r 'any(.[]; .env_vars != {})' <<< "${CHART_COMPONENTS}")
-          echo "has_new_env_vars=${HAS_NEW_ENV_VARS}" >> "$GITHUB_OUTPUT"
+          HAS_NEW_ENV_VARS=$(jq -r 'any(.[]; .env_vars != {} or .skipped_env_vars != {})' <<< "${CHART_COMPONENTS}")
+          SKIPPED_COUNT=$(jq -r '[.[].skipped_env_vars | keys[]] | length' <<< "${CHART_COMPONENTS}")
+          if [ "${SKIPPED_COUNT}" -gt 0 ]; then
+            HAS_SKIPPED_ENV_VARS=true
+            echo "::warning::${SKIPPED_COUNT} new env var(s) were not wired into ${CHART}: the PR and the Slack card list them for manual wiring"
+          else
+            HAS_SKIPPED_ENV_VARS=false
+          fi
+          {
+            echo "has_new_env_vars=${HAS_NEW_ENV_VARS}"
+            echo "has_skipped_env_vars=${HAS_SKIPPED_ENV_VARS}"
+            echo "skipped_env_vars_count=${SKIPPED_COUNT}"
+          } >> "$GITHUB_OUTPUT"
 
           # A mainline payload must never roll the chart back (e.g. a maintenance tag
           # dispatched without is_legacy_patch). Legacy patches target their own line, and
@@ -900,27 +921,22 @@ jobs:
             exit 1
           fi
 
-      - name: Push branch and create PR
-        id: push-pr
+      # Builds the PR title and body only, with no git or API call, so the tests run it as written.
+      - name: Build PR body
+        id: pr-body
         if: steps.commit.outputs.has_changes == 'true'
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           CHART: ${{ steps.payload.outputs.chart }}
-          BRANCH_NAME: ${{ steps.payload.outputs.branch_name }}
           BASE_BRANCH: ${{ steps.base.outputs.resolved_base }}
           HAS_NEW_ENV_VARS: ${{ steps.process.outputs.has_new_env_vars }}
+          HAS_SKIPPED_ENV_VARS: ${{ steps.process.outputs.has_skipped_env_vars }}
+          SKIPPED_COUNT: ${{ steps.process.outputs.skipped_env_vars_count }}
           UPDATED_COMPONENTS: ${{ steps.process.outputs.updated_components }}
-          SOURCE_REF: ${{ steps.payload.outputs.source_ref }}
           SOURCE_BRANCH: ${{ steps.payload.outputs.source_branch }}
           VERSION_LINE: ${{ steps.payload.outputs.version_line }}
           IS_LEGACY: ${{ steps.base.outputs.is_legacy }}
           CHART_TAG: ${{ steps.base.outputs.chart_tag }}
         run: |
-
-          # Push the branch
-          git push -u origin "${BRANCH_NAME}"
-
-          # Build PR body
           COMPONENTS=$(cat /tmp/components.json)
 
           # Determine PR title prefix
@@ -942,12 +958,34 @@ jobs:
             LEGACY_NOTE="> 🧬 **Legacy patch** — released from \`${SOURCE_BRANCH}\` for the \`${VERSION_LINE}.x\` app line. Base branch \`${BASE_BRANCH}\` carries the chart line seeded from \`${CHART_TAG}\`. Do **not** merge this into the mainline chart."
           fi
 
-          # Build components table
+          # Build components table: the "New Env Vars" column lists only the vars this run
+          # wrote into the chart.
           COMPONENTS_TABLE=$(echo "$COMPONENTS" | jq -r '
             ["| Component | Version | New Env Vars |", "|-----------|---------|--------------|"] +
             [.[] | "| \(.name) | \(.version) | \(.env_vars | if . == {} then "-" else (. | keys | join(", ")) end) |"]
             | .[]
           ')
+
+          # New vars this run could not write: listed apart, so the PR does not read as if
+          # the chart already had them.
+          SKIPPED_SECTION=""
+          if [ "${HAS_SKIPPED_ENV_VARS}" = "true" ]; then
+            SKIPPED_TABLE=$(echo "$COMPONENTS" | jq -r '
+              ["| Component | Env Var | Target |", "|-----------|---------|--------|"] +
+              [.[] | .name as $n | (.skipped_env_vars // {}) | to_entries[] | "| \($n) | \(.key) | \(.value) |"]
+              | .[]
+            ')
+            SKIPPED_SECTION=$(
+              echo "## ⚠️ Env Vars Not Wired (${SKIPPED_COUNT})"
+              echo ""
+              echo "This run did not add these new variables to the chart. The component has no" \
+                "\`configmap.yaml\` / \`secret.yaml\` with the \`# Extra Env Vars\` / \`# Extra Secret Vars\`" \
+                "marker at \`templates/<values_key>/\`. Wire each one by hand in this PR before merging." \
+                "The run log names the template it looked for."
+              echo ""
+              echo "${SKIPPED_TABLE}"
+            )
+          fi
 
           # Create PR body file
           {
@@ -967,9 +1005,30 @@ jobs:
             echo ""
             echo "${COMPONENTS_TABLE}"
             echo ""
+            if [ -n "${SKIPPED_SECTION}" ]; then
+              echo "${SKIPPED_SECTION}"
+              echo ""
+            fi
             echo "---"
             echo "*This PR was automatically generated by the CI/CD pipeline.*"
           } > /tmp/pr_body.md
+
+          echo "pr_title=${PR_TITLE}" >> "$GITHUB_OUTPUT"
+
+      - name: Push branch and create PR
+        id: push-pr
+        if: steps.commit.outputs.has_changes == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          CHART: ${{ steps.payload.outputs.chart }}
+          BRANCH_NAME: ${{ steps.payload.outputs.branch_name }}
+          BASE_BRANCH: ${{ steps.base.outputs.resolved_base }}
+          PR_TITLE: ${{ steps.pr-body.outputs.pr_title }}
+          SOURCE_REF: ${{ steps.payload.outputs.source_ref }}
+        run: |
+
+          # Push the branch
+          git push -u origin "${BRANCH_NAME}"
 
           # Create PR
           PR_URL=$(gh pr create \
@@ -1026,6 +1085,7 @@ jobs:
           IS_LEGACY: ${{ steps.base.outputs.is_legacy }}
           CHART_TAG: ${{ steps.base.outputs.chart_tag }}
           VERSION_LINE: ${{ steps.payload.outputs.version_line }}
+          HAS_SKIPPED_ENV_VARS: ${{ steps.process.outputs.has_skipped_env_vars }}
         run: |
           COMPONENTS=$(cat /tmp/components.json)
 
@@ -1055,6 +1115,15 @@ jobs:
             echo "|-----------|---------|--------------|"
 
             echo "$COMPONENTS" | jq -r '.[] | "| \(.name) | \(.version) | \(.env_vars | if . == {} then "-" else (. | keys | join(", ")) end) |"'
+
+            if [ "${HAS_SKIPPED_ENV_VARS}" = "true" ]; then
+              echo ""
+              echo "**⚠️ Env vars not wired (manual wiring needed):**"
+              echo ""
+              echo "| Component | Env Var | Target |"
+              echo "|-----------|---------|--------|"
+              echo "$COMPONENTS" | jq -r '.[] | .name as $n | (.skipped_env_vars // {}) | to_entries[] | "| \($n) | \(.key) | \(.value) |"'
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Send Slack notification
@@ -1062,6 +1131,8 @@ jobs:
         env:
           CHART: ${{ steps.payload.outputs.chart }}
           HAS_NEW_ENV_VARS: ${{ steps.process.outputs.has_new_env_vars }}
+          HAS_SKIPPED_ENV_VARS: ${{ steps.process.outputs.has_skipped_env_vars }}
+          SKIPPED_COUNT: ${{ steps.process.outputs.skipped_env_vars_count }}
           SOURCE_REF: ${{ steps.payload.outputs.source_ref }}
           SOURCE_REPO: ${{ steps.payload.outputs.source_repo }}
           SOURCE_ACTOR: ${{ steps.payload.outputs.source_actor }}
@@ -1163,9 +1234,23 @@ jobs:
               }]
             }')
 
-          # Add warning block if new env vars detected
+          # Add warning block if new env vars detected: the vars this run added, and apart
+          # from them the ones it could not write, which need manual wiring.
           if [ "${HAS_NEW_ENV_VARS}" = "true" ]; then
-            SLACK_PAYLOAD=$(echo "$SLACK_PAYLOAD" | jq '.attachments[0].blocks = .attachments[0].blocks[0:4] + [{"type": "section", "text": {"type": "mrkdwn", "text": ":warning: *New environment variables detected* - Review required before merging"}}] + .attachments[0].blocks[4:]')
+            WARN_TEXT=":warning: *New environment variables detected* - Review required before merging"
+            ADDED_VARS=$(echo "$COMPONENTS" | jq -r '[.[].env_vars | keys[]] | unique | join(", ")')
+            if [ -n "${ADDED_VARS}" ]; then
+              WARN_TEXT+=$'\n'"*Added to the chart:* ${ADDED_VARS}"
+            fi
+            if [ "${HAS_SKIPPED_ENV_VARS}" = "true" ]; then
+              SKIPPED_VARS=$(echo "$COMPONENTS" | jq -r '[.[].skipped_env_vars // {} | keys[]] | unique | join(", ")')
+              WARN_TEXT+=$'\n'":x: *Not wired, manual wiring needed (${SKIPPED_COUNT}):* ${SKIPPED_VARS}"
+            fi
+            # A section text holds at most 3000 characters.
+            if [ "${#WARN_TEXT}" -gt 2900 ]; then
+              WARN_TEXT="${WARN_TEXT:0:2900}… (see the PR)"
+            fi
+            SLACK_PAYLOAD=$(echo "$SLACK_PAYLOAD" | jq --arg t "${WARN_TEXT}" '.attachments[0].blocks = .attachments[0].blocks[0:4] + [{"type": "section", "text": {"type": "mrkdwn", "text": $t}}] + .attachments[0].blocks[4:]')
           fi
 
           # Send main notification to Slack via Bot API
