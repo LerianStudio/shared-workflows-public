@@ -17,6 +17,7 @@ code:
   CHANNEL         channel override, honoured by legacy webhooks only
   ICON_EMOJI      icon override, honoured by legacy webhooks only
   WORKFLOW_NAME   name in the footer ("Release")
+  APPROVAL_URL    link of the "Approve action" button; empty leaves it out
   REPO, ACTOR, BRANCH, SHA, RUN_URL, SERVER_URL
 """
 import json
@@ -28,6 +29,7 @@ from urllib.parse import quote
 LINE_LIMIT = 1000
 
 RELEASE_MARK = "🚀"
+TITLE = "New Release Published"
 
 SEMVER = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+)(?:\.[0-9A-Za-z-]+)*)?(?:\+.*)?$")
 
@@ -48,6 +50,13 @@ def tag_type(tag):
     if not match:
         return "unknown"
     return (match.group(4) or "stable").lower()
+
+
+def same_name(a, b):
+    """True when two names differ only in case and separators
+    (`Shared Workflows Public` and `shared-workflows-public`)."""
+    norm = lambda n: re.sub(r"[\s_-]+", "", n).lower()  # noqa: E731
+    return norm(a) == norm(b)
 
 
 def precedence(tag):
@@ -104,9 +113,14 @@ def render(releases, environ=None):
     kind = tag_type(tag)
     previous = get("PREVIOUS_TAG") or previous_tag(releases, tag)
 
-    # The layout of slack-run-summary's message, which the channel already
-    # reads: a fixed mark leads, the summary lines follow, links are buttons.
-    lines = [f"{RELEASE_MARK} *{escape(product)}* released *{escape(clip(tag, 100))}* in *{escape(repo_name)}*"]
+    # A title on top, as the announcement had before, then one field line
+    # per topic. The product defaults to the repository's name; the
+    # Repository field only shows when the two differ.
+    release_url = f"{server}/{repo}/releases/tag/{quote(tag, safe='')}" if repo and tag else ""
+    what = f"📦 *Product:* {escape(product)} | *Version:* `{escape(clip(tag, 100))}`"
+    if not same_name(product, repo_name):
+        what += f" | *Repository:* {escape(repo_name)}"
+    lines = [what]
     meta = f"🏷️ *Type:* {escape(kind)}"
     if previous:
         meta += f" | *Previous:* `{escape(clip(previous, 100))}`"
@@ -119,26 +133,32 @@ def render(releases, environ=None):
     text = "\n".join(clip(line, LINE_LIMIT) for line in lines)
 
     # Notifications and screen readers show the fallback; Slack parses it too.
-    fallback = escape(clip(f"{RELEASE_MARK} {product} released {tag} in {repo_name}", 300))
+    fallback = escape(clip(f"{RELEASE_MARK} {TITLE}: {product} {tag}", 300))
 
     # Link buttons; a url button needs no interactivity on the Slack app.
     # Tags go into URLs percent-safe: semver tags hold no reserved characters,
     # and an odd one only breaks its own link.
     actions = []
-    if repo and tag:
-        actions.append({"type": "button", "text": "📦 View release",
-                        "url": f"{server}/{repo}/releases/tag/{quote(tag, safe='')}"})
+    if release_url:
+        actions.append({"type": "button", "text": "📦 View release", "url": release_url})
     if get("RUN_URL"):
         actions.append({"type": "button", "text": "🔍 View run", "url": get("RUN_URL")})
     if repo and tag and previous:
         actions.append({"type": "button", "text": "🔀 Compare",
                         "url": f"{server}/{repo}/compare/{quote(previous, safe='')}...{quote(tag, safe='')}"})
+    # Only when the caller says an approval gate follows (the tier train):
+    # the run page is where GitHub asks for it.
+    if get("APPROVAL_URL"):
+        actions.append({"type": "button", "text": "✅ Approve action", "url": get("APPROVAL_URL")})
 
     # Only a legacy attachment draws the colour bar. The actor leads as its
     # author header; Slack always draws a footer under an attachment with an
     # author, repeating the author when there is none, so the footer names the
     # workflow, as slack-run-summary's does.
-    attachment = {"color": get("COLOR") or "#36a64f", "fallback": fallback, "text": text, "mrkdwn_in": ["text"]}
+    attachment = {"color": get("COLOR") or "#36a64f", "fallback": fallback,
+                  "title": f"{RELEASE_MARK} {TITLE}", "text": text, "mrkdwn_in": ["text"]}
+    if release_url:
+        attachment["title_link"] = release_url
     actor = get("ACTOR")
     if actor:
         attachment["author_name"] = escape(actor)

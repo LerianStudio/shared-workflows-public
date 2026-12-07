@@ -35,6 +35,7 @@ release-notification.yml
 | `skip_beta_discord` | `boolean` | No | `true` | Skip Discord notification for beta releases |
 | `slack_color` | `string` | No | `#36a64f` | Sidebar color for Slack message |
 | `slack_icon_emoji` | `string` | No | `:rocket:` | Emoji icon for Slack bot |
+| `awaiting_approval` | `boolean` | No | `false` | Add an **✅ Approve action** button linking to this run, for a caller whose run waits on an environment approval after the announcement (a tier train). Off leaves the button out |
 | `dry_run` | `boolean` | No | `false` | Preview changes without sending notifications |
 
 ## Tag granularity — `RELEASE_NOTIFY_TAG_TYPES`
