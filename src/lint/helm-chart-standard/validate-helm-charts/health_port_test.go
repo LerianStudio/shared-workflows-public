@@ -85,6 +85,20 @@ spec:
 	// An Ingress backend that names a Service port by number reaches whatever
 	// that port is: here port 80 is the ClusterIP health port, which passes on
 	// its own, and the Ingress puts it on the edge.
+	const httpAndHealth = `---
+apiVersion: v1
+kind: Service
+metadata:
+  name: app
+spec:
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+    - name: health
+      port: 8099
+      targetPort: 8099
+`
 	remapped := service("ClusterIP", "health", "80", "8099") + ingress("/", "number: 80")
 	cases = append(cases,
 		healthCase{"defaultBackend to the http port", fmt.Sprintf(defaultBackend, "name: http"), false, ""},
@@ -99,6 +113,10 @@ spec:
 		healthCase{"rule by number to a port only named health", service("ClusterIP", "health", "80", "8080") + ingress("/", "number: 80"), true, "Ingress/app backend app:80 (Service port health:80 targets 8080)"},
 		healthCase{"rule by name to a port targeting 8099", service("ClusterIP", "web", "80", "8099") + ingress("/", "name: web"), true, "Ingress/app backend app:web (Service port web:80 targets 8099)"},
 		healthCase{"defaultBackend to the http Service port", service("ClusterIP", "http", "80", "8080") + fmt.Sprintf(defaultBackend, "number: 80"), false, ""},
+		// The good-service layout: http and health ports on one Service. A
+		// backend on http must pass, so the port selector is what decides.
+		healthCase{"defaultBackend to http beside a health port", httpAndHealth + fmt.Sprintf(defaultBackend, "name: http"), false, ""},
+		healthCase{"rule by number to http beside a health port", httpAndHealth + ingress("/", "number: 80"), false, ""},
 		healthCase{"Ingress to another Service's port 80", service("ClusterIP", "health", "80", "8099") + strings.Replace(ingress("/", "number: 80"), "name: app\n                port", "name: web\n                port", 1), false, ""},
 	)
 	for _, c := range cases {
