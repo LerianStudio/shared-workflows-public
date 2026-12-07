@@ -913,6 +913,9 @@ jobs:
       - name: Run slack-run-summary renderer tests
         run: python3 src/notify/slack-run-summary/test.py
 
+      - name: Run slack-release renderer tests
+        run: python3 src/notify/slack-release/test.py
+
       # The slack-notify tests read action.yml with PyYAML; do not depend on the
       # runner image happening to ship it.
       - name: Install dependencies

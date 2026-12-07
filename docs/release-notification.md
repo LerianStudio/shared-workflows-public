@@ -18,7 +18,7 @@ secret to announce there.
 ```
 release-notification.yml
     ├── src/notify/discord-release   (SethCohen/github-releases-to-discord)
-    └── src/notify/slack-release     (rtCamp/action-slack-notify)
+    └── src/notify/slack-release     (slack-run-summary layout, posted to the webhook)
 ```
 
 ## Inputs
