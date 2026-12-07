@@ -32,7 +32,10 @@ func TestScanDualSecretSkipsTheExternalPath(t *testing.T) {
 		{"unrelated gate", "{{- if .Values.migrations.enabled }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", true},
 		{"aliased subchart disabled", "{{- if not (index .Values \"auth-db\").enabled }}\n" + req("MONGO_PASSWORD") + "{{- end }}\n", false},
 		{"aliased subchart disabled by index", "{{- if not (index .Values \"auth-db\" \"enabled\") }}\n" + req("MONGO_PASSWORD") + "{{- end }}\n", false},
-		{"aliased subchart disabled by key", "{{- if not .Values.auth-db.enabled }}\n" + req("MONGO_PASSWORD") + "{{- end }}\n", false},
+		// Helm keeps an aliased subchart's values under its alias only, so a
+		// condition on the plain chart name says nothing about it.
+		{"aliased subchart, plain name disabled", "{{- if not .Values.mongodb.enabled }}\n" + req("MONGO_PASSWORD") + "{{- end }}\n", true},
+		{"aliased subchart, else of plain name", "{{- if .Values.mongodb.enabled }}\n  X: y\n{{- else }}\n" + req("MONGO_PASSWORD") + "{{- end }}\n", true},
 		{"subchart not declared", req("REDIS_PASSWORD"), false},
 		// Gates the bundled path reaches stay flagged, whatever words their
 		// condition happens to contain.
@@ -43,12 +46,19 @@ func TestScanDualSecretSkipsTheExternalPath(t *testing.T) {
 		{"another datastore external", "{{- if .Values.mongodb.external }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", true},
 		{"external negated", "{{- if not .Values.postgresql.external }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", true},
 		{"own external selector", "{{- if .Values.postgresql.external }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", false},
+		// Settings of the bundled subchart that merely mention external do not
+		// replace the bundled database.
+		{"bundled subchart's externalAccess", "{{- if .Values.postgresql.externalAccess.enabled }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", true},
+		{"bundled subchart's allowExternal", "{{- if .Values.postgresql.primary.networkPolicy.allowExternal }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", true},
 		// An else-if arm runs only after the enabled test failed.
 		{"else if after enabled", "{{- if .Values.postgresql.enabled }}\n  X: y\n{{- else if .Values.app.createSecret }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", false},
 		// An inner block written across lines or with a tab still opens a
 		// frame, so its else cannot turn the outer bundled branch into an else.
-		{"multiline inner if", "{{- if .Values.postgresql.enabled }}\n{{- if\n  .Values.app.flag }}\n  X: y\n{{- else }}\n  Z: w\n{{- end }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", true},
-		{"tabbed inner if", "{{- if .Values.postgresql.enabled }}\n{{- if\t.Values.app.flag }}\n  X: y\n{{- else }}\n  Z: w\n{{- end }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", true},
+		// The password sits in the inner else: a missed inner opener would
+		// make that else act on the outer bundled block and exempt it.
+		{"multiline inner if", "{{- if .Values.postgresql.enabled }}\n{{- if\n  .Values.app.flag }}\n  X: y\n{{- else }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n{{- end }}\n", true},
+		{"tabbed inner if", "{{- if .Values.postgresql.enabled }}\n{{- if\t.Values.app.flag }}\n  X: y\n{{- else }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n{{- end }}\n", true},
+		{"inner if with no space before its parenthesis", "{{- if .Values.postgresql.enabled }}\n{{- if(.Values.app.flag) }}\n  X: y\n{{- else if(.Values.app.other) }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n{{- end }}\n", true},
 		{"unbalanced blocks", "{{- end }}\n{{- if not .Values.postgresql.enabled }}\n" + req("POSTGRES_PASSWORD") + "{{- end }}\n", true},
 	}
 	for _, c := range cases {

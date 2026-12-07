@@ -582,15 +582,18 @@ func scanDualSecret(root, chartDir, chartName string, deps []chartDependency) []
 	}
 
 	// declared maps each bundled Bitnami subchart to the values keys its
-	// conditions are written against: its name and, when aliased, its alias.
+	// conditions are written against. Helm keeps an aliased subchart's values
+	// under the alias, so an aliased dependency is keyed on its alias alone:
+	// .Values.postgresql is unset in a chart that bundles it as auth-database.
 	declared := map[string][]string{}
 	for _, dep := range deps {
 		name := strings.ToLower(strings.TrimSpace(dep.Name))
 		if bitnamiInfraSubcharts[name] {
-			declared[name] = append(declared[name], name)
+			key := name
 			if alias := strings.ToLower(strings.TrimSpace(dep.Alias)); alias != "" {
-				declared[name] = append(declared[name], alias)
+				key = alias
 			}
+			declared[name] = append(declared[name], key)
 		}
 	}
 	if len(declared) == 0 {
@@ -647,6 +650,10 @@ var templateActionPattern = regexp.MustCompile(`(?s)\{\{-?\s*(.*?)\s*-?\}\}`)
 // .Values.global.externalPostgresDefinitions.enabled.
 var lonePathPattern = regexp.MustCompile(`^\$?\.values(\.[a-z0-9_-]+)+$`)
 
+// blockActionPattern splits a template action into its keyword and the rest,
+// at a token boundary, so `if(.a)` reads as `if` and `(.a)` like Go templates.
+var blockActionPattern = regexp.MustCompile(`(?s)^(if|with|range|else|end|define|block)\b\s*(.*)$`)
+
 // templateCondition is one open if/with/range block of a template: the
 // condition of the arm being read ("" in a plain else), and the conditions of
 // the earlier arms of the same block, all of which were false to get here.
@@ -668,12 +675,12 @@ func normalizeCondition(c string) string {
 // the caller then cannot tell which branch a line sits in.
 func enclosingConditions(prefix string) (stack []templateCondition, ok bool) {
 	for _, m := range templateActionPattern.FindAllStringSubmatch(prefix, -1) {
-		fields := strings.Fields(m[1])
-		if len(fields) == 0 || strings.HasPrefix(fields[0], "/*") {
+		action := blockActionPattern.FindStringSubmatch(strings.TrimSpace(m[1]))
+		if action == nil {
 			continue
 		}
-		rest := strings.Join(fields[1:], " ")
-		switch fields[0] {
+		keyword, rest := action[1], action[2]
+		switch keyword {
 		case "if", "with", "range":
 			stack = append(stack, templateCondition{condition: normalizeCondition(rest)})
 		case "define", "block":
@@ -685,8 +692,8 @@ func enclosingConditions(prefix string) (stack []templateCondition, ok bool) {
 			top := &stack[len(stack)-1]
 			top.failed = append(top.failed, top.condition)
 			top.condition = ""
-			if len(fields) > 1 && (fields[1] == "if" || fields[1] == "with") {
-				top.condition = normalizeCondition(strings.Join(fields[2:], " "))
+			if arm := blockActionPattern.FindStringSubmatch(rest); arm != nil && (arm[1] == "if" || arm[1] == "with") {
+				top.condition = normalizeCondition(arm[2])
 			}
 		case "end":
 			if len(stack) == 0 {
@@ -746,18 +753,34 @@ func onExternalPath(conditions []templateCondition, subchart string, keys []stri
 		}
 		return false
 	}
+	// An external-database selector is either the subchart's own
+	// `.Values.<key>.external`, or a lone path with a segment that starts with
+	// "external" and names the database (externalPostgresDefinitions). A
+	// setting of the bundled subchart itself (mongodb.externalAccess,
+	// postgresql.primary.networkPolicy.allowExternal) is neither.
 	isExternalSelector := func(c string) bool {
-		if !lonePathPattern.MatchString(c) || !strings.Contains(c, "external") {
+		if !lonePathPattern.MatchString(c) {
 			return false
+		}
+		path := strings.TrimPrefix(c, "$")
+		for _, key := range keys {
+			if path == ".values."+key+".external" {
+				return true
+			}
 		}
 		words := append([]string{}, subchartFamilies[subchart]...)
 		for _, key := range keys {
 			words = append(words, strings.ReplaceAll(key, "-", ""))
 		}
-		flat := strings.ReplaceAll(c, "-", "")
-		for _, w := range words {
-			if strings.Contains(flat, w) {
-				return true
+		for _, segment := range strings.Split(path, ".")[2:] {
+			segment = strings.ReplaceAll(segment, "-", "")
+			if !strings.HasPrefix(segment, "external") {
+				continue
+			}
+			for _, w := range words {
+				if strings.Contains(segment, w) {
+					return true
+				}
 			}
 		}
 		return false
