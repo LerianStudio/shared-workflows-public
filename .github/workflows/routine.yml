@@ -227,9 +227,12 @@ jobs:
   # run the resolve step reads the association from the API and applies the
   # same rule, ending with a notice and success when it does not hold.
   #
-  # Security: the issue title, body and author are text someone else chose;
-  # they reach the composite only through step outputs written with a random
-  # delimiter, never through `run:`. The issue number is validated before use.
+  # Security: the issue title, body and author are text someone else chose,
+  # and the run log prints every step's inputs and env. So they never cross a
+  # step boundary: the resolve step saves the issue to a JSON file under
+  # RUNNER_TEMP and hands the composite only its path and the number, and the
+  # dry run shows a placeholder for the author. Nothing of the issue reaches
+  # `run:`; the issue number is validated before use.
 
   issue_card:
     name: Post issue card
@@ -273,10 +276,12 @@ jobs:
 
       # ----------------- Issue and Author Gate -----------------
       # The number comes from the input or the caller's issues event; the
-      # title, URL, author, body and author_association are read with the
-      # run's token. The gate: on the caller's own issue event the association
-      # is the event's (already checked by the job's `if:`), otherwise the
-      # API's; anything but MEMBER, OWNER or COLLABORATOR posts nothing.
+      # issue is read with the run's token. The gate: on the caller's own
+      # issue event the association is the event's (already checked by the
+      # job's `if:`), otherwise the API's; anything but MEMBER, OWNER or
+      # COLLABORATOR posts nothing. The title, URL, author and body go to a
+      # runner-local file, never to an output: outputs feed the next step's
+      # inputs, which the run log prints.
       - name: Resolve the issue
         id: issue
         if: steps.config.outputs.skip != 'true'
@@ -313,24 +318,13 @@ jobs:
               exit 0
               ;;
           esac
-          number=$(jq -r '.number' <<<"$issue")
-          title=$(jq -r '.title' <<<"$issue")
-          url=$(jq -r '.html_url' <<<"$issue")
-          author=$(jq -r '.user.login' <<<"$issue")
-          body=$(jq -r '.body // ""' <<<"$issue")
-          # A random delimiter keeps the title and the body from adding outputs.
-          delim="EOF_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+          file="$RUNNER_TEMP/issue-card-$number.json"
+          jq '{title: (.title // ""), html_url: (.html_url // ""), author: (.user.login // ""), body: (.body // "")}' \
+            <<<"$issue" > "$file"
           {
             echo "allowed=true"
             echo "number=$number"
-            echo "url=$url"
-            echo "author=$author"
-            echo "title<<$delim"
-            printf '%s\n' "$title"
-            echo "$delim"
-            echo "body<<$delim"
-            printf '%s\n' "$body"
-            echo "$delim"
+            echo "file=$file"
           } >> "$GITHUB_OUTPUT"
 
       # ----------------- Card -----------------
@@ -346,10 +340,7 @@ jobs:
           channel: ${{ inputs.issue_card_channel }}
           agent: ${{ inputs.issue_card_agent }}
           issue-number: ${{ steps.issue.outputs.number }}
-          issue-title: ${{ steps.issue.outputs.title }}
-          issue-url: ${{ steps.issue.outputs.url }}
-          issue-author: ${{ steps.issue.outputs.author }}
-          issue-body: ${{ steps.issue.outputs.body }}
+          issue-file: ${{ steps.issue.outputs.file }}
           repository: ${{ github.repository }}
           dry-run: ${{ inputs.dry_run }}
 

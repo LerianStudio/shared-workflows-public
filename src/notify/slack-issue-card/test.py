@@ -321,8 +321,9 @@ class ConversationTest(unittest.TestCase):
         self.assertIn("Priority: high (issue form)", text)
         self.assertIn("Classification: security (issue form)", text)
         self.assertIn(
-            f"<@{BOT}> pr-validation: size guard ignores the label{LINK}\nOpened by <https://github.com/dev|dev>", text
+            f"<@{BOT}> pr-validation: size guard ignores the label{LINK}\nOpened by {card.DRY_RUN_AUTHOR}", text
         )
+        self.assertNotIn("github.com/dev", text)
         self.assertIn(f"<@{BOT}> high", text)
         self.assertIn(f"<@{BOT}> label security", text)
         self.assertEqual(outputs, {"message-ts": "", "card-key": "", "card-url": ""})
@@ -615,6 +616,59 @@ class ScriptTest(unittest.TestCase):
         self.assertIn("message-ts=\n", outputs)
         self.assertIn("card-key=\n", outputs)
 
+    def issue_file(self, tmp, **issue):
+        data = {
+            "title": "pr-validation: size guard ignores the label",
+            "html_url": ISSUE_URL,
+            "author": "secret-author",
+            "body": form_body(logs="password=hunter2-in-the-body"),
+        }
+        data.update(issue)
+        path = Path(tmp) / "issue.json"
+        path.write_text(json.dumps(data))
+        return str(path)
+
+    def test_the_issue_file_keeps_the_author_and_the_body_out_of_the_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.issue_file(tmp)
+            proc, _ = self.run_script(
+                DRY_RUN="true", SLACK_TOKEN="", ISSUE_FILE=path,
+                ISSUE_TITLE="", ISSUE_URL="", ISSUE_AUTHOR="", ISSUE_BODY="",
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        log = proc.stdout + proc.stderr
+        self.assertIn("pr-validation: size guard ignores the label", log)
+        self.assertIn("Priority: high (issue form)", log)
+        self.assertIn(card.DRY_RUN_AUTHOR, log)
+        self.assertNotIn("secret-author", log)
+        self.assertNotIn("hunter2", log)
+
+    def test_the_issue_file_wins_over_the_deprecated_variables(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.issue_file(tmp, title="from the file")
+            proc, _ = self.run_script(DRY_RUN="true", SLACK_TOKEN="", ISSUE_FILE=path, ISSUE_TITLE="from the env")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("from the file", proc.stdout)
+        self.assertNotIn("from the env", proc.stdout)
+
+    def test_the_gh_api_shape_reads_the_login_from_user(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.issue_file(tmp, author=None, user={"login": "dev"})
+            cfg = card.read_config(base_env(ISSUE_FILE=path, ISSUE_AUTHOR=""))
+        self.assertEqual(cfg["author"], "dev")
+
+    def test_a_bad_issue_file_fails_without_its_content(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "issue.json"
+            path.write_text("not json, password=hunter2")
+            proc, _ = self.run_script(DRY_RUN="true", ISSUE_FILE=str(path))
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("::error::issue-file could not be read as JSON.", proc.stdout)
+            self.assertNotIn("hunter2", proc.stdout + proc.stderr)
+            proc, _ = self.run_script(DRY_RUN="true", ISSUE_FILE=str(Path(tmp) / "missing.json"))
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("::error::issue-file could not be read as JSON.", proc.stdout)
+
     def test_invalid_priority_exits_1_with_error(self):
         proc, _ = self.run_script(DRY_RUN="true", PRIORITY="highest")
         self.assertEqual(proc.returncode, 1)
@@ -630,7 +684,7 @@ class CompositeTest(unittest.TestCase):
         self.assertTrue(runs, "no run block found")
         for block in runs:
             self.assertNotIn("${{", block)
-        for name in ("issue-title", "issue-author", "issue-url", "issue-body", "slack-token"):
+        for name in ("issue-file", "issue-title", "issue-author", "issue-url", "issue-body", "slack-token"):
             self.assertIn(f"${{{{ inputs.{name} }}}}", text)
 
     def test_issue_forms_offer_the_scripts_values(self):
@@ -970,6 +1024,17 @@ class RoutineGateTest(unittest.TestCase):
         self.assertIn("steps.issue.outputs.allowed == 'true'", card_step["if"])
         self.assertTrue(card_step["uses"].startswith("LerianStudio/shared-workflows-public/src/notify/slack-issue-card@"))
 
+    def test_the_card_gets_no_issue_text_as_an_input(self):
+        # The run log prints every input: the author and the body travel in the runner-local file.
+        card_step = next(s for s in self.job["steps"] if "slack-issue-card" in s.get("uses", ""))
+        given = card_step["with"]
+        self.assertEqual(given["issue-file"], "${{ steps.issue.outputs.file }}")
+        for name in ("issue-title", "issue-url", "issue-author", "issue-body"):
+            self.assertNotIn(name, given)
+        for step in self.job["steps"]:
+            self.assertNotIn("github.event.issue.user.login", str(step))
+            self.assertNotIn("github.event.issue.body", str(step))
+
     def test_no_expression_in_run(self):
         for name in ("issue_card", "issue_card_skipped"):
             for step in self.jobs[name]["steps"]:
@@ -986,9 +1051,11 @@ class RoutineGateTest(unittest.TestCase):
             (tmp / "script.sh").write_text(self.steps["issue"]["run"])
             (tmp / "output").write_text("")
             (tmp / "gh.log").write_text("")
+            (tmp / "runner").mkdir()
             env = {
                 "PATH": f"{tmp / 'bin'}:{os.environ.get('PATH', '')}",
                 "GITHUB_OUTPUT": str(tmp / "output"),
+                "RUNNER_TEMP": str(tmp / "runner"),
                 "GITHUB_REPOSITORY": "LerianStudio/example",
                 "GH_TOKEN": "ghs-test",
                 "EVENT_NAME": event_name,
@@ -1002,7 +1069,11 @@ class RoutineGateTest(unittest.TestCase):
                 ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(tmp / "script.sh")],
                 env=env, capture_output=True, text=True, check=False,
             )
-            return proc, read_outputs((tmp / "output").read_text()), (tmp / "gh.log").read_text()
+            outputs = read_outputs((tmp / "output").read_text())
+            if "file" in outputs:
+                self.assertTrue(outputs["file"].startswith(str(tmp / "runner") + "/"), outputs["file"])
+                outputs["file_content"] = json.loads(Path(outputs["file"]).read_text())
+            return proc, outputs, (tmp / "gh.log").read_text()
 
     def test_a_manual_run_posts_for_members_owners_and_collaborators(self):
         for association in ("MEMBER", "OWNER", "COLLABORATOR"):
@@ -1010,10 +1081,14 @@ class RoutineGateTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(out["allowed"], "true", association)
             self.assertEqual(out["number"], "7")
-            self.assertEqual(out["title"], issue_json()["title"])
-            self.assertEqual(out["body"], issue_json()["body"])
-            self.assertEqual(out["author"], "dev")
-            self.assertEqual(out["url"], "https://github.com/LerianStudio/example/issues/7")
+            self.assertEqual(set(out), {"allowed", "number", "file", "file_content"})
+            self.assertEqual(out["file_content"], {
+                "title": issue_json()["title"],
+                "html_url": "https://github.com/LerianStudio/example/issues/7",
+                "author": "dev",
+                "body": issue_json()["body"],
+            })
+            self.assertNotIn("dev", proc.stdout + proc.stderr)
             self.assertEqual(calls.strip(), "api repos/LerianStudio/example/issues/7")
 
     def test_a_manual_run_posts_nothing_for_anyone_else(self):
