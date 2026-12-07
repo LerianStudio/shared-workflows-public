@@ -129,6 +129,13 @@ class Classify(Verdicts):
         head = 'manager:\n  image:\n    tag: "3.5.0"\nworker:\n  image:\n    tag: "3.5.0"\n'
         self.assertRoutine(self.run_case(values=(base, head)))
 
+    # The empty tag inherits a beta or rc appVersion: promoting it to stable is routine on this path too.
+    def test_empty_tag_pinned_to_new_app_version_from_prerelease_is_routine(self):
+        base = 'manager:\n  image:\n    tag: ""\n'
+        head = 'manager:\n  image:\n    tag: "3.5.0"\n'
+        chart_base = CHART_BASE.replace('"3.4.0"', '"3.5.0-rc.2"')
+        self.assertRoutine(self.run_case(chart=(chart_base, CHART_HEAD), values=(base, head)))
+
     # Only values.yaml is in the diff, so the verdict comes from the empty-tag path, not from
     # Chart.yaml's appVersion check (the appVersions are still read for the '' resolution).
     def test_empty_tag_pinned_to_a_major_jump_is_manual(self):
