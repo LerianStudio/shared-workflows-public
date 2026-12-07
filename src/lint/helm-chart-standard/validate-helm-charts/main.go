@@ -413,8 +413,9 @@ func scanTemplateDefaults(root, chartDir, chartName string) []violation {
 	return violations
 }
 
-// configMapKindPattern matches a `kind: ConfigMap` line in a template file.
-var configMapKindPattern = regexp.MustCompile(`(?m)^\s*kind:\s*ConfigMap\s*$`)
+// configMapKindPattern matches a `kind: ConfigMap` line in a template file,
+// quoted or not, with or without a trailing comment or a CRLF line end.
+var configMapKindPattern = regexp.MustCompile(`(?m)^\s*kind:\s*["']?ConfigMap["']?\s*(#.*)?\r?$`)
 
 // configMapDataKeyPattern captures a data-block key/value in a ConfigMap
 // template, e.g.
@@ -458,11 +459,20 @@ func scanConfigMapTemplates(root, chartDir, chartName string) []violation {
 		if readErr != nil {
 			return nil
 		}
-		if !configMapKindPattern.MatchString(string(data)) {
-			return nil
+		// A file can hold a ConfigMap and a Secret side by side; only the
+		// ConfigMap documents carry plaintext data, so a credential key in the
+		// Secret next to it is not secret-in-configmap.
+		configMapData := map[string]string{}
+		for _, document := range templateDocuments(string(data)) {
+			if !configMapKindPattern.MatchString(document) {
+				continue
+			}
+			for key, value := range configMapDataKeys(document) {
+				configMapData[key] = value
+			}
 		}
 
-		for key, value := range configMapDataKeys(string(data)) {
+		for key, value := range configMapData {
 			if !isTemplateSecretKey(key) || activeWaivers.configMapKeys[chartName+":"+key] {
 				continue
 			}
@@ -481,6 +491,17 @@ func scanConfigMapTemplates(root, chartDir, chartName string) []violation {
 	})
 
 	return violations
+}
+
+// templateDocumentSeparator matches a YAML document separator line in a template
+// source, alone or followed by a comment, with an LF or a CRLF line end.
+var templateDocumentSeparator = regexp.MustCompile(`(?m)^---[ \t]*(#.*)?\r?$`)
+
+// templateDocuments splits a template source into its YAML documents at the
+// `---` separator lines. Template actions around a separator stay with the
+// document they sit in, which is enough to read each document's kind and keys.
+func templateDocuments(content string) []string {
+	return templateDocumentSeparator.Split(content, -1)
 }
 
 // configMapDataKeys extracts the data-block key/value pairs of a ConfigMap
