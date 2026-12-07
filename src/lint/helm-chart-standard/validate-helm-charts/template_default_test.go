@@ -18,7 +18,11 @@ func TestNumericTemplateDefaultIsACredentialOnAPasswordKey(t *testing.T) {
 		"  MOCK_TOKEN: {{ .Values.mockToken | default \"0\" | quote }}\n" +
 		"  db-pass: {{ .Values.a | default \"1234\" | quote }}\n" +
 		"  DB.PASS: {{ .Values.b | default \"1234\" | quote }}\n" +
-		"  dbPass: {{ .Values.c | default \"1234\" | quote }}\n"
+		"  dbPass: {{ .Values.c | default \"1234\" | quote }}\n" +
+		// Words that only end in "pass" are toggles, not passwords.
+		"  CACHE_BYPASS: {{ .Values.d | default \"0\" | quote }}\n" +
+		"  NAV_COMPASS: {{ .Values.e | default \"90\" | quote }}\n" +
+		"  navCompass: {{ .Values.f | default \"90\" | quote }}\n"
 	configMap := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: app\ndata:\n" +
 		"  RABBITMQ_PASS: {{ .Values.rabbitPass | default \"2024\" | quote }}\n" +
 		"  API_TOKEN: {{ .Values.ttl | default \"60\" | quote }}\n"

@@ -866,14 +866,28 @@ func isToggleDefault(value string) bool {
 // same literal in values.yaml is already flagged.
 func isNumericPasswordDefault(key, value string) bool {
 	value = strings.TrimSpace(value)
-	// The same normalisation isTemplateSecretKey applies before this runs, so
-	// db-pass, DB.PASS and dbPass count like DB_PASS.
-	normalized := strings.NewReplacer("_", "", "-", "", ".", "").Replace(strings.ToLower(key))
-	if value == "" || !(strings.Contains(normalized, "password") || strings.HasSuffix(normalized, "pass")) {
+	if value == "" || !isPasswordKeyAnySpelling(key) {
 		return false
 	}
 	_, err := strconv.ParseFloat(value, 64)
 	return err == nil
+}
+
+// isPasswordKeyAnySpelling reports whether a key names a password: it contains
+// "password", or ends in "pass" as a word of its own, after a separator
+// (DB_PASS, db-pass, DB.PASS), as a camelCase word (dbPass), or alone. A word
+// that merely ends in those letters (CACHE_BYPASS, NAV_COMPASS) is not one.
+func isPasswordKeyAnySpelling(key string) bool {
+	lower := strings.ToLower(key)
+	if strings.Contains(lower, "password") || lower == "pass" {
+		return true
+	}
+	for _, sep := range []string{"_", "-", "."} {
+		if strings.HasSuffix(lower, sep+"pass") {
+			return true
+		}
+	}
+	return len(key) > 4 && strings.HasSuffix(key, "Pass")
 }
 
 func isSecretValueKey(key string) bool {
