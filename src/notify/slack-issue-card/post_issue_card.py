@@ -24,7 +24,14 @@ missing or invalid priority falls back to medium; a missing or invalid
 classification skips step 4 (the card keeps needs-classification).
 
 Everything arrives through the environment, because the title, the body and
-the author are text someone else chose and must never reach a shell as code:
+the author are text someone else chose and must never reach a shell as code.
+The issue itself is best read from ISSUE_FILE, a runner-local JSON file: a
+step's inputs and env are printed in the run log, a file's content is not, so
+the author's login and the body stay out of the log. ISSUE_TITLE, ISSUE_URL,
+ISSUE_AUTHOR and ISSUE_BODY still work for callers that pass them (deprecated):
+
+  ISSUE_FILE        JSON file with title, html_url, author (or user.login) and
+                    body; when set it wins over the four variables below
 
   SLACK_TOKEN       bot token: chat:write, channels:history, groups:history
                     (users:read too when AGENT is a @name)
@@ -37,7 +44,8 @@ the author are text someone else chose and must never reach a shell as code:
                     (e.g. @noro): a user id (U…/W…) or a @name resolved with
                     users.list; empty tags nobody
   WAIT_SECONDS      how long each wait for the bot lasts
-  DRY_RUN           'true' prints the plan and calls nothing
+  DRY_RUN           'true' prints the plan and calls nothing; the root message
+                    shows a placeholder instead of the author
   GITHUB_OUTPUT     receives message-ts, card-key and card-url when set
 """
 import json
@@ -63,6 +71,8 @@ CLASSIFICATIONS = (
 DEFAULT_PRIORITY = "medium"
 # Shown in place of the task bot's user id on a dry run that was not given one.
 DRY_RUN_BOT = "TASKBOT"
+# Shown in place of the author's link on a dry run, so the run log never carries the author's login.
+DRY_RUN_AUTHOR = "<the issue author, linked to their GitHub page>"
 TITLE_MAX = 200
 TIMEOUT = 30
 POLL_SECONDS = 3
@@ -263,11 +273,44 @@ def resolve(explicit, body, label, allowed, name):
 # ----------------- Config -----------------
 
 
+def read_issue_file(path):
+    """The issue from the runner-local JSON file the routine writes: title, url, author and body. Nothing of its
+    content goes into an error, which reaches the run log."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            issue = json.load(fh)
+    except (OSError, ValueError):
+        raise CardError("issue-file could not be read as JSON.") from None
+    if not isinstance(issue, dict):
+        raise CardError("issue-file must hold a JSON object.")
+    user = issue.get("user") if isinstance(issue.get("user"), dict) else {}
+
+    def text(value):
+        return value if isinstance(value, str) else ""
+
+    return {
+        "title": text(issue.get("title")),
+        "url": text(issue.get("html_url") or issue.get("url")),
+        "author": text(issue.get("author") or user.get("login")),
+        "body": text(issue.get("body")),
+    }
+
+
 def read_config(env):
     def get(name):
         return (env.get(name) or "").strip()
 
-    body = env.get("ISSUE_BODY") or ""
+    issue_file = get("ISSUE_FILE")
+    if issue_file:
+        issue = read_issue_file(issue_file)
+    else:
+        issue = {
+            "title": get("ISSUE_TITLE"),
+            "url": get("ISSUE_URL"),
+            "author": get("ISSUE_AUTHOR"),
+            "body": env.get("ISSUE_BODY") or "",
+        }
+    body = issue["body"]
     priority, priority_from = resolve(get("PRIORITY"), body, "Priority", PRIORITIES, "priority")
     if not priority:
         priority, priority_from = DEFAULT_PRIORITY, f"default, {priority_from}"
@@ -278,9 +321,9 @@ def read_config(env):
         "token": get("SLACK_TOKEN"),
         "channel": get("CHANNEL"),
         "number": get("ISSUE_NUMBER").lstrip("#"),
-        "title": get("ISSUE_TITLE"),
-        "url": get("ISSUE_URL"),
-        "author": get("ISSUE_AUTHOR"),
+        "title": issue["title"].strip(),
+        "url": issue["url"].strip(),
+        "author": issue["author"].strip(),
         "repository": get("REPOSITORY"),
         "priority": priority,
         "priority_from": priority_from,
@@ -523,7 +566,8 @@ def run(env, out=print):
             f"({cfg['classification_from']})"
         )
         out(f"Message 1 (channel {cfg['channel'] or '<unset>'}):")
-        out(root)
+        # The author's login stays out of the run log.
+        out(root.rsplit("\nOpened by ", 1)[0] + f"\nOpened by {DRY_RUN_AUTHOR}")
         out("Message 2 (in the thread, after Severino asks for the priority):")
         out(priority_reply)
         if label_reply:

@@ -11,20 +11,27 @@ inputs:
   issue-number:
     description: 'Issue number'
     required: true
+  issue-file:
+    description: 'Path to a runner-local JSON file with the issue (title, html_url, author or user.login, body), e.g. the gh api response saved under $RUNNER_TEMP. Preferred: a file keeps the author and the body out of the run log, which prints every input. When set, it wins over issue-title, issue-url, issue-author and issue-body'
+    required: false
+    default: ''
   issue-title:
-    description: 'Issue title; cut at 200 characters in the message'
-    required: true
+    description: 'Deprecated, use issue-file (inputs are printed in the run log). Issue title; cut at 200 characters in the message'
+    required: false
+    default: ''
   issue-url:
-    description: 'Issue URL (https://)'
-    required: true
+    description: 'Deprecated, use issue-file. Issue URL (https://)'
+    required: false
+    default: ''
   issue-author:
-    description: 'Login of the issue author'
-    required: true
+    description: 'Deprecated, use issue-file: the run log prints it. Login of the issue author'
+    required: false
+    default: ''
   repository:
     description: 'Repository of the issue (owner/name)'
     required: true
   issue-body:
-    description: 'Issue body; its `### Priority` and `### Classification` form sections are read when the inputs below are empty'
+    description: 'Deprecated, use issue-file: the run log prints it. Issue body; its `### Priority` and `### Classification` form sections are read when the inputs below are empty'
     required: false
     default: ''
   priority:
@@ -48,7 +55,7 @@ inputs:
     required: false
     default: '60'
   dry-run:
-    description: 'Print the resolved priority, classification and messages (the agent tag included) instead of posting them'
+    description: 'Print the resolved priority, classification and messages (the agent tag included, the author replaced by a placeholder) instead of posting them'
     required: false
     default: 'false'
 
@@ -68,6 +75,8 @@ runs:
   steps:
     # Every value reaches the script through `env:`: the title, the body and the
     # author are text someone else chose, and the token sits in the same step.
+    # With issue-file only the file's path is in `env:`, so the run log, which
+    # prints a step's inputs and env, never carries the author or the body.
     # ----------------- Conversation -----------------
     - name: Open the task card with the task bot
       id: post
@@ -76,6 +85,7 @@ runs:
         SLACK_TOKEN: ${{ inputs.slack-token }}
         CHANNEL: ${{ inputs.channel }}
         ISSUE_NUMBER: ${{ inputs.issue-number }}
+        ISSUE_FILE: ${{ inputs.issue-file }}
         ISSUE_TITLE: ${{ inputs.issue-title }}
         ISSUE_URL: ${{ inputs.issue-url }}
         ISSUE_AUTHOR: ${{ inputs.issue-author }}
