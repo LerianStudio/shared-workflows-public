@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.25.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.25.0)
+
+🔄 Behavior changes:
+- The Slack release announcement now uses the run summary layout. It shows the tag type, previous tag and tag commit, with buttons to the release, the run and the compare view. No caller change is needed. (#103, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.24.0...v1.25.0)
+
+---
+
 ## [1.24.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.24.0)
 
 ✨ Features:
