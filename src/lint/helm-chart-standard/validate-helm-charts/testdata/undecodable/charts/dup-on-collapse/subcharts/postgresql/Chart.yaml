@@ -1,0 +1,5 @@
+apiVersion: v2
+name: postgresql
+description: Stub of a Bitnami-style datastore subchart that collapses its name into the release name.
+version: 0.1.0
+type: application

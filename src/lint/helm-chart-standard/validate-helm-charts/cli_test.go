@@ -294,6 +294,33 @@ func TestRenderGate(t *testing.T) {
 	}
 }
 
+// A render holding a document yaml.v3 cannot decode fails the gate, on the
+// normal render and on a collapse render alike; a chart that renders nothing
+// while helm logs a deprecation warning to stderr still passes.
+func TestRenderGateFailsAnUndecodableManifest(t *testing.T) {
+	requireHelm(t)
+	r := runValidator(t, "--root", fixture("undecodable"), "--render-gate", "--all")
+	if r.code != 1 {
+		t.Fatalf("exit %d, want 1\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	rows := renderRows(r.stdout)
+	for chart, want := range map[string]string{
+		"dup-label":        "fail (undecodable-manifest)",
+		"dup-on-collapse":  "fail (undecodable-manifest)",
+		"deprecated-empty": "ok (render-ok)",
+	} {
+		if !strings.HasPrefix(rows[chart], want) {
+			t.Errorf("%s row %q, want prefix %q", chart, rows[chart], want)
+		}
+	}
+	if !strings.Contains(rows["dup-label"], "in Deployment/dup-label") {
+		t.Errorf("dup-label must name the object: %q", rows["dup-label"])
+	}
+	if !strings.Contains(rows["dup-on-collapse"], `collapse render (release "postgresql")`) {
+		t.Errorf("dup-on-collapse must fail on the collapse render: %q", rows["dup-on-collapse"])
+	}
+}
+
 func TestRenderGateSelection(t *testing.T) {
 	requireHelm(t)
 

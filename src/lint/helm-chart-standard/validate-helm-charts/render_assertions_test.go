@@ -156,8 +156,18 @@ func TestDecodeManifestsReportsARejectedDocument(t *testing.T) {
 	if err == nil {
 		t.Fatal("a document with a duplicated mapping key must be reported")
 	}
-	if !strings.Contains(err.Error(), "document 2 (Deployment/api)") {
-		t.Errorf("the failure must name the object it could not decode, got %q", err)
+	if !strings.Contains(err.Error(), "document 2 cannot be decoded as an object: ") || !strings.HasSuffix(err.Error(), " in Deployment/api") {
+		t.Errorf("the failure must give the reason, then name the object, got %q", err)
+	}
+	// A name set through an alias names the resolved value, not the anchor.
+	const aliased = "---\nkind: Deployment\nx: &appName api\nmetadata:\n  name: *appName\n  labels:\n    app: a\n    app: b\n"
+	if _, err := decodeManifests(aliased); err == nil || !strings.HasSuffix(err.Error(), " in Deployment/api") {
+		t.Errorf("an aliased name must resolve, got %v", err)
+	}
+	// A long name is capped, so oneLine keeps the reason in the row.
+	long := "---\nkind: ConfigMap\nmetadata:\n  name: " + strings.Repeat("a", 200) + "\ndata:\n  k: a\n  k: b\n"
+	if _, err := decodeManifests(long); err == nil || !strings.Contains(oneLine(err.Error()), "already defined") {
+		t.Errorf("the reason must survive oneLine with a long name, got %q", oneLine(fmt.Sprint(err)))
 	}
 	// An empty document and one holding only comments are what a manifest
 	// stream is full of, and both decode without an error into a nil map, so
