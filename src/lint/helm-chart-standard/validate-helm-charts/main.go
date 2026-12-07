@@ -402,7 +402,7 @@ func scanTemplateDefaults(root, chartDir, chartName string) []violation {
 			if !isTemplateSecretKey(key) {
 				continue
 			}
-			if !isCredentialLikeDefault(def) {
+			if !isCredentialLikeDefault(def) && !isNumericPasswordDefault(key, def) {
 				continue
 			}
 			violations = append(violations, newViolation(chartName, "template-default-secret", rel(root, path)+":"+key, fmt.Sprintf("%s falls back to a non-empty default %q; use required or default to empty", key, def)))
@@ -481,9 +481,9 @@ func scanConfigMapTemplates(root, chartDir, chartName string) []violation {
 			// API_KEY_ENABLED | default "false", MOCK_TOKEN | default "false")
 			// is a toggle, not a credential. An empty default is not a toggle:
 			// `| default ""` only means the operator's credential lands here in
-			// plaintext. Keys without such a default (a reference or hardcoded
-			// literal) are flagged.
-			if def := configMapDefaultLiteralPattern.FindStringSubmatch(value); def != nil && isToggleDefault(def[1]) {
+			// plaintext, and neither is a number on a password key. Keys without
+			// such a default (a reference or hardcoded literal) are flagged.
+			if def := configMapDefaultLiteralPattern.FindStringSubmatch(value); def != nil && isToggleDefault(def[1]) && !isNumericPasswordDefault(key, def[1]) {
 				continue
 			}
 			violations = append(violations, newViolation(chartName, "secret-in-configmap", rel(root, path)+":"+key,
@@ -854,6 +854,20 @@ func isToggleDefault(value string) bool {
 	switch strings.ToLower(value) {
 	case "true", "false", "null", "nil":
 		return true
+	}
+	_, err := strconv.ParseFloat(value, 64)
+	return err == nil
+}
+
+// isNumericPasswordDefault reports whether a numeric `| default "X"` literal sits
+// on a password key. isCredentialLikeDefault reads a number as a toggle, which
+// holds for a token- or key-shaped flag (MOCK_TOKEN | default "0") but not for a
+// password: POSTGRES_PASSWORD | default "123456" publishes a credential, and the
+// same literal in values.yaml is already flagged.
+func isNumericPasswordDefault(key, value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" || !isPasswordKey(key) {
+		return false
 	}
 	_, err := strconv.ParseFloat(value, 64)
 	return err == nil
