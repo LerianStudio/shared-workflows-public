@@ -129,6 +129,14 @@ class Classify(Verdicts):
         head = 'manager:\n  image:\n    tag: "3.5.0"\nworker:\n  image:\n    tag: "3.5.0"\n'
         self.assertRoutine(self.run_case(values=(base, head)))
 
+    # The empty tag inherits a beta or rc appVersion: promoting it to stable is routine on this path too.
+    def test_empty_tag_pinned_to_new_app_version_from_prerelease_is_routine(self):
+        base = 'manager:\n  image:\n    tag: ""\n'
+        head = 'manager:\n  image:\n    tag: "3.5.0"\n'
+        chart_base = CHART_BASE.replace('"3.4.0"', '"3.5.0-rc.2"')
+        # Only values.yaml is in the diff, so the image-tag promotion carries the verdict by itself.
+        self.assertRoutine(self.run_case(files=[{"filename": VALUES, "status": "modified"}], chart=(chart_base, CHART_HEAD), values=(base, head)))
+
     # Only values.yaml is in the diff, so the verdict comes from the empty-tag path, not from
     # Chart.yaml's appVersion check (the appVersions are still read for the '' resolution).
     def test_empty_tag_pinned_to_a_major_jump_is_manual(self):
@@ -161,6 +169,43 @@ class Classify(Verdicts):
 
     def test_prerelease_is_manual(self):
         self.assertManual(self.run_case(values=(VALUES_BASE, VALUES_BASE.replace('"3.4.0"', '"3.5.0-beta.1"'))), "X.Y.Z")
+
+
+    # A beta or rc promoted to stable is routine; the way back, or between pre-releases, is not.
+    def bump_versions(self, old, new):
+        """The same bump with appVersion and image.tag moved from old to new."""
+        return self.run_case(
+            chart=(CHART_BASE.replace('"3.4.0"', f'"{old}"'), CHART_BASE.replace('"3.4.0"', f'"{new}"')),
+            values=(VALUES_BASE.replace('"3.4.0"', f'"{old}"'), VALUES_BASE.replace('"3.4.0"', f'"{new}"')),
+        )
+
+    def test_prerelease_to_stable_is_routine(self):
+        # helm#3426: 1.0.0-beta.86 -> 1.2.0.
+        for old, new in (("3.0.0-beta.86", "3.2.0"), ("3.5.0-rc.2", "3.5.0"), ("3.5.0-beta.1", "3.5.0"),
+                         ("4.0.0-rc.1", "4.0.0"), ("v3.5.0-rc.1", "v3.5.0")):
+            with self.subTest(old=old, new=new):
+                self.assertRoutine(self.bump_versions(old, new))
+
+    def test_stable_to_prerelease_is_manual(self):
+        for new in ("3.5.0-beta.1", "3.5.0-rc.1"):
+            with self.subTest(new=new):
+                self.assertManual(self.bump_versions("3.4.0", new), "does not go to a plain X.Y.Z")
+
+    def test_prerelease_to_prerelease_is_manual(self):
+        for old, new in (("3.5.0-beta.1", "3.5.0-beta.2"), ("3.5.0-beta.9", "3.5.0-rc.1")):
+            with self.subTest(old=old, new=new):
+                self.assertManual(self.bump_versions(old, new), "does not go to a plain X.Y.Z")
+
+    def test_prerelease_to_older_stable_is_manual(self):
+        self.assertManual(self.bump_versions("3.5.0-rc.1", "3.4.9"), "not an upgrade")
+
+    def test_prerelease_to_next_major_is_manual(self):
+        self.assertManual(self.bump_versions("3.9.0-rc.1", "4.0.0"), "major")
+
+    def test_other_prerelease_kinds_are_manual(self):
+        for old in ("3.5.0-alpha.1", "3.5.0-beta", "3.5.0-dev.4"):
+            with self.subTest(old=old):
+                self.assertManual(self.bump_versions(old, "3.5.0"), "beta/rc")
 
     def test_no_version_change_is_manual(self):
         self.assertManual(self.run_case(chart=(CHART_BASE, CHART_BASE), values=(VALUES_BASE, VALUES_BASE)), "no version")
