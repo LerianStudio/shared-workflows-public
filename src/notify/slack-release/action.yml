@@ -152,10 +152,18 @@ runs:
       run: |
         set -uo pipefail
         # Bounded: an endpoint that never answers must not hold the run open.
+        # curl prints the status it got even when the transfer fails after it
+        # (a 200 whose body is cut off): keep it, or a posted message would be
+        # reported as refused and a rerun would post it twice.
         code=$(curl -sS --connect-timeout 10 --max-time 30 -o "${RUNNER_TEMP}/slack-release-response" -w '%{http_code}' \
-          -X POST -H 'Content-Type: application/json' --data-binary "@${PAYLOAD}" "$SLACK_URL") || code=000
+          -X POST -H 'Content-Type: application/json' --data-binary "@${PAYLOAD}" "$SLACK_URL") || true
+        [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
         if [ "$code" = "200" ]; then
           echo "sent=true" >> "$GITHUB_OUTPUT"
+        elif [ "$code" = "000" ]; then
+          echo "sent=false" >> "$GITHUB_OUTPUT"
+          echo "::error::Slack did not answer the release announcement (HTTP 000); it was not confirmed as posted."
+          exit 1
         else
           echo "sent=false" >> "$GITHUB_OUTPUT"
           echo "::error::Slack refused the release announcement (HTTP ${code}): $(head -c 200 "${RUNNER_TEMP}/slack-release-response" 2>/dev/null)"

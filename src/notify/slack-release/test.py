@@ -106,6 +106,11 @@ class PreviousTag(unittest.TestCase):
         self.assertEqual(render.previous_tag(releases, "v2.3.1"), "v2.3.0")
         self.assertEqual(render.previous_tag(releases, "v1.8.1"), "v1.8.0")
 
+    def test_prerelease_named_stable_is_a_prerelease(self):
+        releases = [{"tag_name": t, "draft": False} for t in ("v1.9.0", "v2.0.0-rc.1", "v2.0.0-stable.1")]
+        self.assertEqual(render.previous_tag(releases, "v2.0.0"), "v1.9.0")
+        self.assertEqual(render.previous_tag(releases, "v2.0.0-stable.1"), "v2.0.0-rc.1")
+
     def test_prerelease_identifiers_compare_numerically(self):
         releases = [{"tag_name": t, "draft": False} for t in
                     ("v4.7.0-beta.9", "v4.7.0-beta.10", "v4.7.0-alpha.50", "v4.6.0", "v4.7.0-beta.98")]
@@ -293,11 +298,35 @@ class Steps(unittest.TestCase):
         self.assertEqual(outputs, {"sent": "false"})
         self.assertIn("::error::Slack refused the release announcement (HTTP 403): invalid_token", proc.stdout)
 
+    def test_send_accepted_body_cut_off(self):
+        # Slack answers 200, then the connection drops before the body: curl
+        # exits non-zero, but the message was posted.
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(200)
+                self.send_header("Content-Length", "100")
+                self.end_headers()
+                self.wfile.write(b"ok")
+                self.close_connection = True
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/hook"
+        proc, outputs = self.run_step("Send the announcement", SLACK_URL=url, PAYLOAD=self.payload())
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(outputs, {"sent": "true"})
+
     def test_send_unreachable_fails_the_step(self):
         proc, outputs = self.run_step("Send the announcement", SLACK_URL="http://127.0.0.1:9/hook", PAYLOAD=self.payload())
         self.assertEqual(proc.returncode, 1)
         self.assertEqual(outputs, {"sent": "false"})
-        self.assertIn("(HTTP 000)", proc.stdout)
+        self.assertIn("::error::Slack did not answer the release announcement (HTTP 000)", proc.stdout)
 
     def test_commit_lookup_failure_falls_back(self):
         sha = "a" * 40

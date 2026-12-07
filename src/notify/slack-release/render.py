@@ -75,14 +75,16 @@ def previous_tag(releases, tag):
     current = precedence(tag)
     if current is None:
         return ""
-    stable = tag_type(tag) == "stable"
+    # The precedence key's marker, not the display type: a pre-release
+    # identifier named "stable" is still a pre-release.
+    stable = current[3] == 1
     best, best_key = "", None
     for release in releases:
         if not isinstance(release, dict) or release.get("draft") or not release.get("tag_name"):
             continue
         name = release["tag_name"]
         key = precedence(name)
-        if key is None or key >= current or (stable and tag_type(name) != "stable"):
+        if key is None or key >= current or (stable and key[3] != 1):
             continue
         if best_key is None or key > best_key:
             best, best_key = name, key
