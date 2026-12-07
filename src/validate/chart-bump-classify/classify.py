@@ -22,8 +22,11 @@ branch is a `chart` bump, judged by this one:
     - Chart.yaml differs only in appVersion and description;
     - values.yaml differs only in leaves whose path ends in image.tag, none added or removed
       (an empty tag stands for the chart's appVersion);
-    - every changed version is a plain X.Y.Z, strictly higher and on the same major.
-      A downgrade or a major bump goes to a human.
+    - every changed version goes to a plain X.Y.Z on the same major, strictly higher than the old
+      one. The old one is a plain X.Y.Z or a beta or rc of one (X.Y.Z-beta.N, X.Y.Z-rc.N), which
+      is lower than X.Y.Z itself, so 1.2.0-rc.1 -> 1.2.0 is an upgrade. Promoting a pre-release
+      to stable is routine; a move to a pre-release (stable -> beta/rc, or between pre-releases),
+      a downgrade or a major bump goes to a human.
 
 The docs rule (a bot pull request that only adds or edits Markdown under a chart's docs
 directory, such as a generated upgrade guide):
@@ -72,6 +75,8 @@ except ImportError:  # pragma: no cover - depends on the runner image
 
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 SEMVER = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+# The pre-releases a bump may promote to stable: X.Y.Z-beta.N or X.Y.Z-rc.N.
+PRERELEASE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)-(beta|rc)\.(\d+)$")
 ENV_VARS_ROW = re.compile(r"^\|\s*[^|]+\|\s*[^|]+\|\s*([^|]*?)\s*\|\s*$")
 
 DEFAULT_BASE_BRANCH = "main"
@@ -390,12 +395,17 @@ def leaves(node, path=()):
 
 
 def check_version(where, old, new):
-    old_m, new_m = SEMVER.match(str(old)), SEMVER.match(str(new))
-    if not old_m or not new_m:
-        raise NotRoutine(f"{where}: {old!r} -> {new!r} is not a plain X.Y.Z version")
-    old_v = tuple(int(p) for p in old_m.groups())
+    new_m = SEMVER.match(str(new))
+    if not new_m:
+        raise NotRoutine(f"{where}: {old!r} -> {new!r} does not go to a plain X.Y.Z version")
+    old_m = SEMVER.match(str(old))
+    pre_m = None if old_m else PRERELEASE.match(str(old))
+    if not old_m and not pre_m:
+        raise NotRoutine(f"{where}: {old!r} -> {new!r} does not come from a plain X.Y.Z or a beta/rc of one")
     new_v = tuple(int(p) for p in new_m.groups())
-    if new_v <= old_v:
+    old_v = tuple(int(p) for p in (old_m or pre_m).groups()[:3])
+    # A pre-release sorts below its own X.Y.Z, so the stable X.Y.Z it promotes to is an upgrade.
+    if new_v < old_v or (new_v == old_v and not pre_m):
         raise NotRoutine(f"{where}: {old} -> {new} is not an upgrade")
     if new_v[0] != old_v[0]:
         raise NotRoutine(f"{where}: {old} -> {new} changes the major version")
