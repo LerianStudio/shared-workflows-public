@@ -160,10 +160,13 @@ runs:
         SERVER_URL: ${{ github.server_url }}
       run: |
         set -uo pipefail
-        # rtCamp read the webhook through strings.TrimSpace: a secret saved with a
-        # trailing newline still delivered, so strip surrounding whitespace too.
-        url="${SLACK_URL#"${SLACK_URL%%[![:space:]]*}"}"
-        url="${url%"${url##*[![:space:]]}"}"
+        # rtCamp read the webhook through Go's strings.TrimSpace: a secret saved with
+        # a trailing newline or a non-breaking space still delivered. Strip the same
+        # Unicode white space (jq, reading it from the environment, not argv, since
+        # bash's [:space:] misses U+00A0 and friends).
+        url=$(jq -rn \
+          '"[\\s\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+" as $ws
+           | $ENV.SLACK_URL | sub("^" + $ws; "") | sub($ws + "$"; "")') || url="$SLACK_URL"
         payload="${RUNNER_TEMP:-/tmp}/slack-notify-payload.json"
         # The payload rtCamp v2.3.3 built with MSG_MINIMAL=true: one field titled with
         # the repository and holding the message, the actor as author, the footer.

@@ -263,9 +263,38 @@ class SendTests(unittest.TestCase):
             self.assertEqual(outputs.get("sent"), "true", kind)
 
     def test_webhook_stays_off_the_command_line(self):
+        # A curl stand-in records its argv; the webhook must not be in it.
         for kind, script in self.SCRIPTS.items():
-            self.assertIn("--config -", script, kind)
-            self.assertNotRegex(script, r'curl[^\n]*"\$(SLACK_URL|url)"', kind)
+            with tempfile.TemporaryDirectory() as tmp:
+                bin_dir = Path(tmp) / "bin"
+                bin_dir.mkdir()
+                fake = bin_dir / "curl"
+                fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$CURL_ARGV"\ncat > "$CURL_STDIN"\nprintf 200\n')
+                fake.chmod(0o755)
+                output = Path(tmp) / "github_output"
+                output.touch()
+                secret = "https://hooks.example/services/T000/B000/SECRET"
+                env = {"PATH": f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                       "GITHUB_OUTPUT": str(output), "RUNNER_TEMP": tmp, "SLACK_URL": secret,
+                       "CURL_ARGV": str(Path(tmp) / "argv"), "CURL_STDIN": str(Path(tmp) / "stdin")}
+                env.update(SEND_ENV)
+                proc = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", script],
+                                      env=env, cwd=tmp, capture_output=True, text=True, check=False)
+                self.assertEqual(proc.returncode, 0, kind + proc.stdout + proc.stderr)
+                self.assertNotIn("SECRET", (Path(tmp) / "argv").read_text(), kind)
+                self.assertIn(f'url = "{secret}"', (Path(tmp) / "stdin").read_text(), kind)
+
+    def test_webhook_never_passed_as_an_argument(self):
+        # Neither jq nor curl gets the secret on its command line.
+        for kind, script in self.SCRIPTS.items():
+            self.assertNotRegex(script, r'--arg\s+\w+\s+"\$SLACK_URL"', kind)
+            self.assertIn("$ENV.SLACK_URL", script, kind)
+
+    def test_webhook_unicode_whitespace_is_trimmed(self):
+        for kind in self.SCRIPTS:
+            stub, proc, outputs = self.post(kind, url_suffix="\u00a0\u3000")
+            self.assertEqual(proc.returncode, 0, kind + proc.stdout + proc.stderr)
+            self.assertEqual(outputs.get("sent"), "true", kind)
 
     def test_request_is_bounded(self):
         for kind, script in self.SCRIPTS.items():
