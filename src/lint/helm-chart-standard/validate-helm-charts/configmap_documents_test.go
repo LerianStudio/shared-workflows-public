@@ -34,3 +34,35 @@ func TestScanConfigMapTemplatesReadsOnlyConfigMapDocuments(t *testing.T) {
 		t.Errorf("flagged %v, want only the ConfigMap's LEAKED_TOKEN", flagged)
 	}
 }
+
+// A ConfigMap is a ConfigMap whatever the spelling of its kind line, and a CRLF
+// file splits at its separators like an LF one.
+func TestScanConfigMapTemplatesKindSpellingsAndLineEnds(t *testing.T) {
+	withWaivers(t, config{})
+	secret := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: app\ndata:\n  DB_PASSWORD: {{ .Values.db | b64enc }}\n"
+	configMap := func(kind string) string {
+		return "apiVersion: v1\n" + kind + "\nmetadata:\n  name: app\ndata:\n  API_TOKEN: {{ .Values.token | quote }}\n"
+	}
+	cases := map[string]string{
+		"quoted kind":      configMap(`kind: "ConfigMap"`) + "---\n" + secret,
+		"single-quoted":    configMap(`kind: 'ConfigMap'`) + "---\n" + secret,
+		"trailing comment": configMap("kind: ConfigMap # app settings") + "---\n" + secret,
+		"CRLF":             strings.ReplaceAll(configMap("kind: ConfigMap")+"---\n"+secret, "\n", "\r\n"),
+	}
+	for name, content := range cases {
+		chartDir := filepath.Join(t.TempDir(), "chart")
+		if err := os.MkdirAll(filepath.Join(chartDir, "templates"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(chartDir, "templates", "config.yaml"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var flagged []string
+		for _, v := range scanConfigMapTemplates(chartDir, chartDir, "chart") {
+			flagged = append(flagged, v.Path[strings.LastIndex(v.Path, ":")+1:])
+		}
+		if len(flagged) != 1 || flagged[0] != "API_TOKEN" {
+			t.Errorf("%s: flagged %v, want only the ConfigMap's API_TOKEN", name, flagged)
+		}
+	}
+}

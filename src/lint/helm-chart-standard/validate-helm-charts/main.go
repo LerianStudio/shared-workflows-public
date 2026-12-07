@@ -412,8 +412,9 @@ func scanTemplateDefaults(root, chartDir, chartName string) []violation {
 	return violations
 }
 
-// configMapKindPattern matches a `kind: ConfigMap` line in a template file.
-var configMapKindPattern = regexp.MustCompile(`(?m)^\s*kind:\s*ConfigMap\s*$`)
+// configMapKindPattern matches a `kind: ConfigMap` line in a template file,
+// quoted or not, with or without a trailing comment or a CRLF line end.
+var configMapKindPattern = regexp.MustCompile(`(?m)^\s*kind:\s*["']?ConfigMap["']?\s*(#.*)?\r?$`)
 
 // configMapDataKeyPattern captures a data-block key/value in a ConfigMap
 // template, e.g.
@@ -492,8 +493,8 @@ func scanConfigMapTemplates(root, chartDir, chartName string) []violation {
 }
 
 // templateDocumentSeparator matches a YAML document separator line in a template
-// source, alone or followed by a comment.
-var templateDocumentSeparator = regexp.MustCompile(`(?m)^---[ \t]*(#.*)?$`)
+// source, alone or followed by a comment, with an LF or a CRLF line end.
+var templateDocumentSeparator = regexp.MustCompile(`(?m)^---[ \t]*(#.*)?\r?$`)
 
 // templateDocuments splits a template source into its YAML documents at the
 // `---` separator lines. Template actions around a separator stay with the
