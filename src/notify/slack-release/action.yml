@@ -81,7 +81,7 @@ runs:
         out="${RUNNER_TEMP}/slack-release-releases.json"
         # Bounded: a stalled page must not hold the run open.
         if timeout 60 gh api --paginate "repos/${REPO}/releases?per_page=100" \
-             --jq '.[] | {tag_name, draft, created_at}' | jq -s '.' > "$out"; then
+             --jq '.[] | {tag_name, draft}' | jq -s '.' > "$out"; then
           echo "file=$out" >> "$GITHUB_OUTPUT"
         else
           echo "::warning::Could not list the releases; the announcement goes without the previous tag."
@@ -118,7 +118,9 @@ runs:
         WORKFLOW_NAME: ${{ inputs.workflow-name || github.workflow }}
         REPO: ${{ github.repository }}
         ACTOR: ${{ github.actor }}
-        BRANCH: ${{ github.ref_type == 'branch' && github.ref_name || github.event.repository.default_branch }}
+        # A tag-triggered run (release: published) has no branch to name; the
+        # default branch would mislabel a beta or a maintenance release.
+        BRANCH: ${{ github.ref_type == 'branch' && github.ref_name || '' }}
         SHA: ${{ steps.commit.outputs.sha }}
         SERVER_URL: ${{ github.server_url }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -138,7 +140,8 @@ runs:
         jq . "$PAYLOAD"
 
     # ----------------- Send -----------------
-    # Not a verdict: a refused message is a warning, never a failed step.
+    # A refused message fails the step, as rtCamp/action-slack-notify did: a
+    # revoked or wrong webhook must not pass as an announced release.
     - name: Send the announcement
       id: send
       if: inputs.dry-run != 'true' && steps.render.outputs.payload != ''
@@ -155,5 +158,6 @@ runs:
           echo "sent=true" >> "$GITHUB_OUTPUT"
         else
           echo "sent=false" >> "$GITHUB_OUTPUT"
-          echo "::warning::Slack refused the release announcement (HTTP ${code}): $(head -c 200 "${RUNNER_TEMP}/slack-release-response" 2>/dev/null)"
+          echo "::error::Slack refused the release announcement (HTTP ${code}): $(head -c 200 "${RUNNER_TEMP}/slack-release-response" 2>/dev/null)"
+          exit 1
         fi

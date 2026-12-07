@@ -3,6 +3,7 @@
 
 Usage: python3 src/notify/slack-release/test.py
 """
+import http.server
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 HERE = Path(__file__).parent
@@ -79,15 +81,38 @@ class PreviousTag(unittest.TestCase):
         self.assertEqual(render.previous_tag(RELEASES, "v1.3.0-rc.2"), "v1.3.0-beta.1")
 
     def test_drafts_ignored(self):
-        releases = RELEASES + [{"tag_name": "v1.5.0", "draft": False, "created_at": "2026-12-07T10:00:00Z"}]
+        # A stable draft between v1.3.0 and v1.5.0 would win without the filter.
+        releases = RELEASES + [{"tag_name": "v1.4.0", "draft": True}]
         self.assertEqual(render.previous_tag(releases, "v1.5.0"), "v1.3.0")
 
     def test_first_release_has_none(self):
         self.assertEqual(render.previous_tag(RELEASES, "v1.2.0"), "")
 
-    def test_unknown_tag_has_none(self):
-        self.assertEqual(render.previous_tag(RELEASES, "v9.9.9"), "")
+    def test_tag_need_not_be_listed(self):
+        self.assertEqual(render.previous_tag(RELEASES, "v9.9.9"), "v1.3.0")
         self.assertEqual(render.previous_tag([], "v1.3.0"), "")
+
+    def test_not_semver_has_none(self):
+        self.assertEqual(render.previous_tag(RELEASES, "release-2026"), "")
+
+    def test_maintenance_line_stays_on_its_line(self):
+        # Release dates interleave: v1.8.1 ships after v2.3.0. Order is semver.
+        releases = [
+            {"tag_name": "v2.3.1", "draft": False},
+            {"tag_name": "v1.8.1", "draft": False},
+            {"tag_name": "v2.3.0", "draft": False},
+            {"tag_name": "v1.8.0", "draft": False},
+        ]
+        self.assertEqual(render.previous_tag(releases, "v2.3.1"), "v2.3.0")
+        self.assertEqual(render.previous_tag(releases, "v1.8.1"), "v1.8.0")
+
+    def test_prerelease_identifiers_compare_numerically(self):
+        releases = [{"tag_name": t, "draft": False} for t in
+                    ("v4.7.0-beta.9", "v4.7.0-beta.10", "v4.7.0-alpha.50", "v4.6.0", "v4.7.0-beta.98")]
+        self.assertEqual(render.previous_tag(releases, "v4.7.0-beta.11"), "v4.7.0-beta.10")
+        self.assertEqual(render.previous_tag(releases, "v4.7.0-beta.1"), "v4.7.0-alpha.50")
+        self.assertEqual(render.previous_tag(releases, "v4.7.0-alpha.1"), "v4.6.0")
+        self.assertEqual(render.previous_tag(releases, "v4.7.0"), "v4.6.0")
 
 
 class Message(unittest.TestCase):
@@ -193,6 +218,109 @@ class Script(unittest.TestCase):
             self.assertEqual(output, "previous-tag=\n")
 
 
+def step_script(name):
+    """The `run:` block of the action step called `name`."""
+    text = (HERE / "action.yml").read_text()
+    block = text.split(f"- name: {name}\n", 1)[1]
+    body = block.split("run: |\n", 1)[1]
+    lines = []
+    for raw in body.split("\n"):
+        if raw.strip() and not raw.startswith("        "):
+            break
+        lines.append(raw[8:])
+    return "\n".join(lines)
+
+
+class Steps(unittest.TestCase):
+    """Runs the action's own shell steps: a failure path must end as documented."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.bin = self.dir / "bin"
+        self.bin.mkdir()
+        # `gh` always fails; `timeout` may be missing where the tests run.
+        (self.bin / "gh").write_text("#!/bin/sh\necho boom >&2\nexit 1\n")
+        (self.bin / "timeout").write_text('#!/bin/sh\nshift\nexec "$@"\n')
+        for tool in ("gh", "timeout"):
+            (self.bin / tool).chmod(0o755)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_step(self, name, **env):
+        out = self.dir / "output"
+        out.write_text("")
+        proc = subprocess.run(
+            ["bash", "-c", step_script(name)],
+            env=dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}",
+                     RUNNER_TEMP=str(self.dir), GITHUB_OUTPUT=str(out), **env),
+            capture_output=True, text=True,
+        )
+        outputs = dict(l.split("=", 1) for l in out.read_text().splitlines() if "=" in l)
+        return proc, outputs
+
+    def serve(self, status):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(b"ok" if status == 200 else b"invalid_token")
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}/hook"
+
+    def payload(self):
+        path = self.dir / "payload.json"
+        path.write_text('{"attachments": []}')
+        return str(path)
+
+    def test_send_accepted(self):
+        proc, outputs = self.run_step("Send the announcement", SLACK_URL=self.serve(200), PAYLOAD=self.payload())
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(outputs, {"sent": "true"})
+
+    def test_send_refused_fails_the_step(self):
+        proc, outputs = self.run_step("Send the announcement", SLACK_URL=self.serve(403), PAYLOAD=self.payload())
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(outputs, {"sent": "false"})
+        self.assertIn("::error::Slack refused the release announcement (HTTP 403): invalid_token", proc.stdout)
+
+    def test_send_unreachable_fails_the_step(self):
+        proc, outputs = self.run_step("Send the announcement", SLACK_URL="http://127.0.0.1:9/hook", PAYLOAD=self.payload())
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(outputs, {"sent": "false"})
+        self.assertIn("(HTTP 000)", proc.stdout)
+
+    def test_commit_lookup_failure_falls_back(self):
+        sha = "a" * 40
+        proc, outputs = self.run_step("Resolve the tag commit", REPO="o/r", RELEASE_TAG="v1.0.0", FALLBACK_SHA=sha)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(outputs, {"sha": sha})
+
+    def test_releases_listing_failure_warns(self):
+        proc, outputs = self.run_step("List the repository's releases", REPO="o/r")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(outputs, {})
+        self.assertIn("::warning::Could not list the releases", proc.stdout)
+
+    def test_render_without_listing(self):
+        proc, outputs = self.run_step(
+            "Render the announcement", GITHUB_ACTION_PATH=str(HERE), RELEASES_FILE="",
+            **{k: v for k, v in base_env().items()})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(outputs["previous-tag"], "")
+        doc = json.loads(Path(outputs["payload"]).read_text())
+        self.assertEqual(lines(doc)[1], "🏷️ *Type:* stable")
+
+
 class Composite(unittest.TestCase):
     """The action never interpolates an expression into a shell."""
 
@@ -202,7 +330,7 @@ class Composite(unittest.TestCase):
             self.assertNotIn("${{", block)
 
     def test_no_third_party_sender(self):
-        self.assertNotIn("rtCamp", (HERE / "action.yml").read_text())
+        self.assertNotIn("uses:", (HERE / "action.yml").read_text())
 
 
 if __name__ == "__main__":

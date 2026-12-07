@@ -50,21 +50,43 @@ def tag_type(tag):
     return (match.group(4) or "stable").lower()
 
 
+def precedence(tag):
+    """Semver precedence key, or None for a tag that is not semver. A
+    pre-release sorts below its version; its identifiers compare numerically
+    when numeric, lexically otherwise, numeric below alphanumeric."""
+    match = SEMVER.match(tag)
+    if not match:
+        return None
+    core = tuple(int(match.group(i)) for i in (1, 2, 3))
+    pre = tag.split("+", 1)[0].partition("-")[2]
+    if not pre:
+        return core + (1, ())
+    ids = tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in pre.split("."))
+    return core + (0, ids)
+
+
 def previous_tag(releases, tag):
-    """The published release created right before `tag`. A stable release
-    follows the previous stable one, so Compare spans the whole version and
-    not just the last release candidate; a pre-release follows whichever
-    release came before it."""
-    published = [r for r in releases if isinstance(r, dict) and not r.get("draft") and r.get("tag_name")]
-    current = next((r for r in published if r["tag_name"] == tag), None)
-    if current is None or not current.get("created_at"):
+    """The published release that precedes `tag` in semver order, not in
+    time: a maintenance line releasing after the mainline (or the reverse)
+    must not become the other's Previous. A stable release follows the
+    previous stable one, so Compare spans the whole version and not just the
+    last release candidate; a pre-release follows whichever release precedes
+    it."""
+    current = precedence(tag)
+    if current is None:
         return ""
-    earlier = [r for r in published if r.get("created_at") and r["created_at"] < current["created_at"]]
-    if tag_type(tag) == "stable":
-        earlier = [r for r in earlier if tag_type(r["tag_name"]) == "stable"]
-    if not earlier:
-        return ""
-    return max(earlier, key=lambda r: r["created_at"])["tag_name"]
+    stable = tag_type(tag) == "stable"
+    best, best_key = "", None
+    for release in releases:
+        if not isinstance(release, dict) or release.get("draft") or not release.get("tag_name"):
+            continue
+        name = release["tag_name"]
+        key = precedence(name)
+        if key is None or key >= current or (stable and tag_type(name) != "stable"):
+            continue
+        if best_key is None or key > best_key:
+            best, best_key = name, key
+    return best
 
 
 def render(releases, environ=None):

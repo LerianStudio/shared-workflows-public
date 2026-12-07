@@ -19,11 +19,12 @@ Announces a published release on Slack. The message has the look of [`slack-run-
 - The **colour bar** is `color` (green by default); only a legacy attachment draws it.
 - The **actor**'s avatar and bold name lead as the author header, linked to their GitHub profile. Slack always draws a footer under an attachment with an author, so the **footer** names the workflow (`Workflow: <name>`).
 - **Type** is the tag's class, as `release-notification.yml` filters on it: `v1.2.3` → `stable`, `v1.2.3-beta.4` → `beta`, any other pre-release identifier becomes its type, a tag that is not semver is `unknown`.
-- **Previous** is `previous-tag`, or else the published release created right before this one, read from the repository's releases. A stable tag follows the previous **stable** one, so Compare spans the whole version and not just the last release candidate; a pre-release follows whichever release came before it. Drafts are ignored. With none found, the Previous part and the Compare button are left out.
+- **Previous** is `previous-tag`, or else the published release that precedes this one in **semver order**, read from the repository's releases. Release dates are not used, so a maintenance line (`v1.8.1`) releasing after the mainline (`v2.3.0`) never becomes the other's Previous. A stable tag follows the previous **stable** one, so Compare spans the whole version and not just the last release candidate; a pre-release follows whichever release precedes it (`v4.7.0-beta.11` → `v4.7.0-beta.10`). Drafts and tags that are not semver are ignored. With none found, the Previous part and the Compare button are left out.
+- **Branch** is the branch the run is on (`release.yml`'s announcement runs on the released branch). A run triggered by a tag, such as `release: published`, has no branch, and the label is left out rather than guessing the default branch.
 - **Commit** is the commit the tag points to; when it cannot be read, the run's commit.
 - **Buttons** — View release, View run, and Compare (`<previous>...<tag>`) when there is a previous tag; link buttons, which need no interactivity on the Slack app.
 
-Every value reaches the renderer through the environment and is escaped, so a product name or a branch cannot inject a mention or a link. The action never fails its step on Slack's account: a refused message is a `::warning`, a missing webhook skips silently. Listing the releases or reading the tag commit can fail too; the message then goes without the parts they feed.
+Every value reaches the renderer through the environment and is escaped, so a product name or a branch cannot inject a mention or a link. A message Slack refuses (or a webhook that does not answer) fails the step with `::error` and `sent=false`, as `rtCamp/action-slack-notify` did, so a revoked webhook does not pass as an announced release. A missing webhook skips silently. Listing the releases or reading the tag commit can fail without failing the step; the message then goes without the parts they feed.
 
 `channel` and `icon-emoji` go into the payload as overrides. Only a legacy incoming webhook honours them; a webhook created by a Slack app always posts to its own channel with its own icon, as it did under `rtCamp/action-slack-notify`.
 
@@ -134,4 +135,4 @@ permissions:
 
 ## Tests
 
-`python3 src/notify/slack-release/test.py` covers the tag classification, the previous-tag choice (stable after stable, pre-release after any, drafts ignored, first release), the layout, the buttons, escaping of the product name and branch, a missing or unreadable releases listing, and that no `run:` block interpolates an expression.
+`python3 src/notify/slack-release/test.py` covers the tag classification, the previous-tag choice (semver order, maintenance lines, stable after stable, pre-release identifiers, drafts, first release), the layout, the buttons, escaping of the product name and branch, and that no `run:` block interpolates an expression. It also runs the action's own shell steps: the send step against a local HTTP stub answering 200, 403 and nothing, and the releases and commit steps with a failing `gh`, asserting exit status and outputs.
