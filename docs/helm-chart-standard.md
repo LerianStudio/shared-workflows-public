@@ -446,6 +446,7 @@ A migration baseline, when a repository keeps one, must stay empty: pass it as `
 
 Every chart must also render. The render gate runs `helm dependency build` + `helm template` per chart and asserts:
 
+- **Decodable manifests**: every rendered document must decode as one object. Helm accepts a mapping with a duplicated key and keeps the last value; the assertions below would skip that document, so the render fails instead.
 - **Dangling secret references**: every `secretKeyRef`, `envFrom.secretRef`, and `volume.secret.secretName` in the rendered output must point at a Secret rendered in the same release.
 - **Release-name collapse**: for each bundled Bitnami dependency, the chart is re-rendered with the release name set to that dependency's name (or alias). This reproduces the collapse where `common.names.dependency.fullname` shortens `<release>-<subchart>` to `<subchart>`; any helper that hardcoded `<release>-<subchart>` instead surfaces here as a dangling reference. This is why infra Secret names must be derived through the helper (see "Single-Source Infra Secrets").
 - **ServiceAccount namespace**: a workload and the ServiceAccount it names must render into the same namespace.

@@ -1,0 +1,6 @@
+dependencies:
+- name: postgresql
+  repository: file://./subcharts/postgresql
+  version: 0.1.0
+digest: sha256:4247705fc83a5fb673490898fc27798d0b79247ee2ebcab8df9a24119a83ca07
+generated: "2026-12-07T12:50:13.569145-03:00"

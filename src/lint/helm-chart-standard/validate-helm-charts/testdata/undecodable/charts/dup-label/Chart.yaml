@@ -1,0 +1,5 @@
+apiVersion: v2
+name: dup-label
+description: Test fixture whose render holds a mapping with a duplicated key.
+version: 0.1.0
+type: application
