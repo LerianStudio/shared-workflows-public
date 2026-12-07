@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.24.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.24.0)
+
+✨ Features:
+- `chart-bump-classify`, used by `chart-bump-automerge.yml` and `chart-bump-merge.yml`, now treats a chart moving from `X.Y.Z-beta.N` or `X.Y.Z-rc.N` to a plain stable `X.Y.Z` as a routine bump, as long as it stays on the same major and is not lower. Stable to beta/rc, pre-release to pre-release, other pre-release kinds, downgrades and major bumps still wait for a human, and every other rule is unchanged. (#102, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.23.8...v1.24.0)
+
+---
+
 ## [1.23.8](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.23.8)
 
 🛠️ Fixes:
