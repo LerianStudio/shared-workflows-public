@@ -1,5 +1,5 @@
 name: Severino Ticket
-description: Asks Severino on Slack to open a review ticket for a chart bump pull request, once per pull request, and labels it off auto-merge.
+description: Asks Severino on Slack to open a review ticket for a chart bump pull request, once per pull request, labels it off auto-merge and, optionally, classifies the card and tags a review agent in its thread.
 
 inputs:
   github-token:
@@ -33,6 +33,18 @@ inputs:
     description: 'Veto label added before the ticket is posted; keeps the pull request off auto-merge'
     required: false
     default: 'needs-human-review'
+  classification:
+    description: 'Severino label (operational-excellence, security, reliability, performance-efficiency, cost-optimization, sustainability) replied as `@Severino label <it>` in the thread once Severino confirms the card. Empty sends no label. Needs channels:history (groups:history for a private channel) on slack-bot-token'
+    required: false
+    default: ''
+  agent:
+    description: 'Slack user id (U…/W…) of the agent tagged last in the thread to review the pull request and hand it to the domain agent, e.g. Noro. Empty tags nobody. Needs the same history scope'
+    required: false
+    default: ''
+  wait-seconds:
+    description: 'How long to wait for each Severino answer in the thread before giving up with a warning'
+    required: false
+    default: '60'
   dry-run:
     description: 'Print the message that would be sent; send nothing, add no label'
     required: false
@@ -42,6 +54,9 @@ outputs:
   sent:
     description: 'Whether Slack accepted the ticket message (true/false)'
     value: ${{ steps.ticket.outputs.sent || 'false' }}
+  card-key:
+    description: 'Display key of the card Severino confirmed: MAP-n on a Lerian Map channel, a Jira key on a Jira one; empty without classification or agent, or when no confirmation came'
+    value: ${{ steps.ticket.outputs.card-key }}
 
 runs:
   using: composite
@@ -62,5 +77,8 @@ runs:
         SLACK_CHANNEL: ${{ inputs.slack-channel }}
         TICKET_LABEL: ${{ inputs.ticket-label }}
         REVIEW_LABEL: ${{ inputs.review-label }}
+        CLASSIFICATION: ${{ inputs.classification }}
+        AGENT: ${{ inputs.agent }}
+        WAIT_SECONDS: ${{ inputs.wait-seconds }}
         DRY_RUN: ${{ inputs.dry-run }}
       run: bash "$GITHUB_ACTION_PATH/ticket.sh"
