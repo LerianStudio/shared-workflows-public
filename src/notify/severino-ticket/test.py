@@ -372,6 +372,14 @@ class SeverinoTicket(unittest.TestCase):
         self.assertEqual(r.outputs, {"sent": "true", "card-key": "MAP-42"})
         self.assertTrue(r.posts[1]["text"].endswith("(MAP-42)"))
 
+    def test_confirmation_match_is_case_sensitive(self):
+        # The right shape with a lowercase key is not Severino's confirmation.
+        near = {**CONFIRMED, "text": f":white_check_mark: <https://map.example/tarefas/42|map-42> | PR: <{PR_URL}>"}
+        r = run(AGENT="U0NORO", replies={"ok": True, "messages": [ROOT, near]})
+        self.assertEqual(r.code, 0, r.stdout + r.stderr)
+        self.assertEqual(len(r.posts), 1)
+        self.assertIn("the card confirmation", r.stdout)
+
     def test_zero_padded_wait_is_base_10(self):
         r = run(AGENT="U0NORO", WAIT_SECONDS="08", replies={"ok": True, "messages": [ROOT]})
         self.assertEqual(r.code, 0, r.stdout + r.stderr)

@@ -200,19 +200,23 @@ await() {
         return 1
       fi
     else
-      msg=$(jq -c --arg bot "$BOT_MENTION" --arg after "$after" \
-        '[.messages[] | select(.user == $bot and ((.ts | tonumber) > ($after | tonumber)))] | first // empty' <<<"$resp")
-      if [ -n "$msg" ]; then
+      # Every newer Severino reply in this read, oldest first, up to the first one that is the
+      # awaited answer or a refusal: a reply that is neither is skipped, never the read itself.
+      msg=$(jq -c --arg bot "$BOT_MENTION" --arg after "$after" --arg re "$pattern" --arg fl "$flags" '
+        [.messages[] | select(.user == $bot and ((.ts | tonumber) > ($after | tonumber)))]
+        | sort_by(.ts | tonumber)
+        | (map(select((.text | test($re; $fl)) or (.text | test("^\\s*(:warning:|❌)|:error-win:")))) | first)
+          // ({skipped: (last // empty | .ts)})' <<<"$resp")
+      if [ -n "$msg" ] && jq -e 'has("text")' <<<"$msg" >/dev/null; then
         if jq -e --arg re "$pattern" --arg fl "$flags" '.text | test($re; $fl)' <<<"$msg" >/dev/null; then
           jq -r '.text' <<<"$msg"
           return 0
         fi
-        if jq -e '.text | test("^\\s*(:warning:|❌)|:error-win:")' <<<"$msg" >/dev/null; then
-          echo "::warning::Severino refused while this step waited for ${step}; its answer is in thread ${ROOT_TS}." >&3
-          return 1
-        fi
-        # Another Severino message (not the one awaited): wait past it.
-        after=$(jq -r '.ts' <<<"$msg")
+        echo "::warning::Severino refused while this step waited for ${step}; its answer is in thread ${ROOT_TS}." >&3
+        return 1
+      elif [ -n "$msg" ]; then
+        # Only other Severino messages (not the one awaited): wait past them.
+        after=$(jq -r '.skipped' <<<"$msg")
       fi
     fi
     if [ "$(date +%s)" -ge "$deadline" ]; then
@@ -231,11 +235,8 @@ CONFIRMATION='^:white_check_mark: <[^|>]+\|[A-Z][A-Z0-9]*-[0-9]+> \| PR: '
 if ! confirmation=$(await "$ROOT_TS" "$CONFIRMATION" "the card confirmation" ""); then
   exit 0
 fi
-CARD_KEY=$(grep -oE '\|[A-Z][A-Z0-9]*-[0-9]+>' <<<"$confirmation" | head -n1 | tr -d '|>' || true)
-if [ -z "$CARD_KEY" ]; then
-  echo "::warning::Severino's confirmation carried no card key; the label and the agent tag were not posted. Thread ${ROOT_TS}; finish it by hand."
-  exit 0
-fi
+# The confirmation pattern above already requires the key, so this always finds it.
+CARD_KEY=$(grep -oE '\|[A-Z][A-Z0-9]*-[0-9]+>' <<<"$confirmation" | head -n1 | tr -d '|>')
 echo "Severino opened ${CARD_KEY}"
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
   echo "card-key=${CARD_KEY}" >> "$GITHUB_OUTPUT"
