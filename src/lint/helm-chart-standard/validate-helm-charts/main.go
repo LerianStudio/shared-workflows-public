@@ -581,11 +581,16 @@ func scanDualSecret(root, chartDir, chartName string, deps []chartDependency) []
 		return nil
 	}
 
-	declared := map[string]bool{}
+	// declared maps each bundled Bitnami subchart to the values keys its
+	// conditions are written against: its name and, when aliased, its alias.
+	declared := map[string][]string{}
 	for _, dep := range deps {
 		name := strings.ToLower(strings.TrimSpace(dep.Name))
 		if bitnamiInfraSubcharts[name] {
-			declared[name] = true
+			declared[name] = append(declared[name], name)
+			if alias := strings.ToLower(strings.TrimSpace(dep.Alias)); alias != "" {
+				declared[name] = append(declared[name], alias)
+			}
 		}
 	}
 	if len(declared) == 0 {
@@ -612,10 +617,17 @@ func scanDualSecret(root, chartDir, chartName string, deps []chartDependency) []
 			return nil
 		}
 
-		for _, match := range dualSecretRequiredPattern.FindAllStringSubmatch(string(data), -1) {
-			key := match[1]
+		content := string(data)
+		for _, loc := range dualSecretRequiredPattern.FindAllStringSubmatchIndex(content, -1) {
+			key := content[loc[2]:loc[3]]
 			sub := infraKeySubchart(key)
-			if sub == "" || !declared[sub] {
+			if sub == "" || declared[sub] == nil {
+				continue
+			}
+			// The standard prescribes a required gate on the external or
+			// disabled path, where no subchart sources the password; only a
+			// gate the bundled path also reaches keeps a second copy.
+			if onExternalPath(enclosingConditions(content[:loc[0]]), declared[sub]) {
 				continue
 			}
 			violations = append(violations, newViolation(chartName, "dual-secret-infra-password", rel(root, path)+":"+key,
@@ -625,6 +637,84 @@ func scanDualSecret(root, chartDir, chartName string, deps []chartDependency) []
 	})
 
 	return violations
+}
+
+// templateActionPattern matches one template action, {{ ... }} with optional
+// trim markers; group 1 is its body.
+var templateActionPattern = regexp.MustCompile(`\{\{-?\s*(.*?)\s*-?\}\}`)
+
+// templateCondition is one open if/with/range block of a template: the
+// condition it was opened (or last re-opened by `else if`) with, and whether the
+// text being read sits in its else branch.
+type templateCondition struct {
+	condition string
+	inElse    bool
+}
+
+// enclosingConditions replays the block actions of a template source up to a
+// point and returns the blocks still open there, outermost first. A define
+// block opens a frame with no condition, so its own end balances it.
+func enclosingConditions(prefix string) []templateCondition {
+	var stack []templateCondition
+	for _, m := range templateActionPattern.FindAllStringSubmatch(prefix, -1) {
+		body := strings.TrimSpace(m[1])
+		if strings.HasPrefix(body, "/*") {
+			continue
+		}
+		word, rest, _ := strings.Cut(body, " ")
+		switch word {
+		case "if", "with", "range":
+			stack = append(stack, templateCondition{condition: rest})
+		case "define", "block":
+			stack = append(stack, templateCondition{})
+		case "else":
+			if len(stack) == 0 {
+				continue
+			}
+			top := &stack[len(stack)-1]
+			if next, ok := strings.CutPrefix(strings.TrimSpace(rest), "if "); ok {
+				// else if: the new condition holds, the earlier ones did not.
+				top.condition, top.inElse = next, false
+			} else {
+				top.inElse = true
+			}
+		case "end":
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+		}
+	}
+	return stack
+}
+
+// onExternalPath reports whether any enclosing condition places the text on the
+// path where the bundled subchart does not source the password: a condition that
+// reads an external database, a negated `<subchart>.enabled`, or the else branch
+// of a plain `<subchart>.enabled`. Conditions are read as text, so one written
+// against a variable the subchart's values were bound to is not recognised and
+// the line stays flagged.
+func onExternalPath(conditions []templateCondition, subchartKeys []string) bool {
+	for _, c := range conditions {
+		lower := strings.ToLower(c.condition)
+		readsEnabled := false
+		for _, key := range subchartKeys {
+			// .Values.<key>.enabled, (index .Values "<key>").enabled, or
+			// index .Values "<key>" "enabled".
+			if strings.Contains(lower, "."+key+".enabled") || strings.Contains(lower, `"`+key+`").enabled`) || strings.Contains(lower, `"`+key+`" "enabled"`) {
+				readsEnabled = true
+			}
+		}
+		negated := strings.Contains(lower, "not ") || strings.Contains(lower, `"false"`)
+		switch {
+		case !c.inElse && strings.Contains(lower, "external"):
+			return true
+		case !c.inElse && readsEnabled && negated:
+			return true
+		case c.inElse && readsEnabled && !negated:
+			return true
+		}
+	}
+	return false
 }
 
 func walkValues(root, chartName, valuesPath string, node *yaml.Node, path []string, inConfigmap bool, violations *[]violation) {
