@@ -47,7 +47,10 @@ func TestScanConfigMapTemplatesKindSpellingsAndLineEnds(t *testing.T) {
 		"quoted kind":      configMap(`kind: "ConfigMap"`) + "---\n" + secret,
 		"single-quoted":    configMap(`kind: 'ConfigMap'`) + "---\n" + secret,
 		"trailing comment": configMap("kind: ConfigMap # app settings") + "---\n" + secret,
-		"CRLF":             strings.ReplaceAll(configMap("kind: ConfigMap")+"---\n"+secret, "\n", "\r\n"),
+		// The Secret leads here, so the ConfigMap is found after a separator
+		// too, and a failed CRLF split would flag both keys.
+		"CRLF, ConfigMap second": strings.ReplaceAll(secret+"---\n"+configMap("kind: ConfigMap"), "\n", "\r\n"),
+		"ConfigMap second":       secret + "---\n" + configMap("kind: ConfigMap"),
 	}
 	for name, content := range cases {
 		chartDir := filepath.Join(t.TempDir(), "chart")
