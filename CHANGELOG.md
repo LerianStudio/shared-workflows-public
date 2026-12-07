@@ -1,5 +1,15 @@
 # Shared-workflows-public Changelog
 
+## [1.26.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.26.0)
+
+✨ Features:
+- The `severino-ticket` composite action can now follow up on the ticket it sends, using the new opt-in inputs `classification` and `agent` (a Slack user id). It waits up to `wait-seconds` for the card to be confirmed and returns its key in the new `card-key` output. It then applies the requested label and tags the review agent last. (#101, @bedatty)
+- `chart-bump-automerge.yml` and `chart-bump-merge.yml` pass the new options through as `ticket_classification` and `ticket_agent`, both empty by default, so nothing changes until a caller sets them. A refused post, an unreadable thread, a refusal or a timeout during the follow-up is logged as a warning with the thread ts and does not fail the step. (#101, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.25.0...v1.26.0)
+
+---
+
 ## [1.25.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.25.0)
 
 🔄 Behavior changes:
