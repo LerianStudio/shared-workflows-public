@@ -1,5 +1,15 @@
 # Shared-workflows-public Changelog
 
+## [1.23.6](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.23.6)
+
+🛠️ Fixes:
+- The render gate now also reports an Ingress that reaches the health port through `spec.defaultBackend`, or through a Service port that is the health port. (#96, @bedatty)
+- `secret-in-configmap` now flags a credential-shaped ConfigMap key whose template default is empty. If a flagged key is not a credential, add a `configmap_key_waivers` entry for it. (#98, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.23.5...v1.23.6)
+
+---
+
 ## [1.23.5](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.23.5)
 
 ⚠️ Breaking changes / action required:
