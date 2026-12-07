@@ -82,9 +82,8 @@ spec:
       port:
         %s
 `
-	// An Ingress backend that names a Service port by number reaches whatever
-	// that port is: here port 80 is the ClusterIP health port, which passes on
-	// its own, and the Ingress puts it on the edge.
+	// http and health on one Service, http listed first (the good-service
+	// layout), and the reverse order with a remapped health port listed second.
 	const httpAndHealth = `---
 apiVersion: v1
 kind: Service
@@ -98,6 +97,47 @@ spec:
     - name: health
       port: 8099
       targetPort: 8099
+`
+	// An Ingress backend that names a Service port by number reaches whatever
+	// that port is: here port 80 is the ClusterIP health port, which passes on
+	// its own, and the Ingress puts it on the edge.
+	const healthSecond = `---
+apiVersion: v1
+kind: Service
+metadata:
+  name: app
+spec:
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+    - name: health
+      port: 81
+      targetPort: 8099
+`
+	// spec.defaultBackend and spec.rules together: each is checked, so a health
+	// backend on either side is reported whatever the other one holds.
+	const both = `---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: app
+spec:
+  defaultBackend:
+    service:
+      name: app
+      port:
+        %s
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: app
+                port:
+                  %s
 `
 	remapped := service("ClusterIP", "health", "80", "8099") + ingress("/", "number: 80")
 	cases = append(cases,
@@ -117,6 +157,10 @@ spec:
 		// backend on http must pass, so the port selector is what decides.
 		healthCase{"defaultBackend to http beside a health port", httpAndHealth + fmt.Sprintf(defaultBackend, "name: http"), false, ""},
 		healthCase{"rule by number to http beside a health port", httpAndHealth + ingress("/", "number: 80"), false, ""},
+		healthCase{"rule by number to a health port listed second", healthSecond + ingress("/", "number: 81"), true, "Ingress/app backend app:81 (Service port health:81 targets 8099)"},
+		healthCase{"defaultBackend clean, rule to health", healthSecond + fmt.Sprintf(both, "number: 80", "number: 81"), true, "Ingress/app backend app:81"},
+		healthCase{"rule clean, defaultBackend to health", healthSecond + fmt.Sprintf(both, "number: 81", "number: 80"), true, "Ingress/app defaultBackend app:81"},
+		healthCase{"defaultBackend and rule both clean", healthSecond + fmt.Sprintf(both, "number: 80", "name: http"), false, ""},
 		healthCase{"Ingress to another Service's port 80", service("ClusterIP", "health", "80", "8099") + strings.Replace(ingress("/", "number: 80"), "name: app\n                port", "name: web\n                port", 1), false, ""},
 	)
 	for _, c := range cases {
