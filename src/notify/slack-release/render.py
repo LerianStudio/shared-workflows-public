@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Render the Slack message announcing one release.
+
+Usage: python3 render.py [<releases.json>]  (payload JSON on stdout)
+
+<releases.json> is the repository's `releases` listing (every page merged into
+one array), used to find the release this one follows. Absent, unreadable or
+without an earlier release, the message drops the Previous line and the
+Compare button. Everything else arrives through the environment, because it is
+text someone else chose (a product name, a tag) and must never reach a shell as
+code:
+
+  PRODUCT_NAME    name shown in the message ("Midaz")
+  RELEASE_TAG     the tag announced ("v1.2.3")
+  PREVIOUS_TAG    the tag compared against; empty derives it from <releases.json>
+  COLOR           sidebar colour ("#36a64f")
+  CHANNEL         channel override, honoured by legacy webhooks only
+  ICON_EMOJI      icon override, honoured by legacy webhooks only
+  WORKFLOW_NAME   name in the footer ("Release")
+  REPO, ACTOR, BRANCH, SHA, RUN_URL, SERVER_URL
+"""
+import json
+import os
+import re
+import sys
+from urllib.parse import quote
+
+LINE_LIMIT = 1000
+
+RELEASE_MARK = "🚀"
+
+SEMVER = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+)(?:\.[0-9A-Za-z-]+)*)?(?:\+.*)?$")
+
+
+def escape(text):
+    """Slack mrkdwn control characters; everything else is literal."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def clip(text, limit):
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def tag_type(tag):
+    """v1.2.3 → stable, v1.2.3-beta.4 → beta, anything else → unknown.
+    The same classification release-notification.yml filters on."""
+    match = SEMVER.match(tag)
+    if not match:
+        return "unknown"
+    return (match.group(4) or "stable").lower()
+
+
+def previous_tag(releases, tag):
+    """The published release created right before `tag`. A stable release
+    follows the previous stable one, so Compare spans the whole version and
+    not just the last release candidate; a pre-release follows whichever
+    release came before it."""
+    published = [r for r in releases if isinstance(r, dict) and not r.get("draft") and r.get("tag_name")]
+    current = next((r for r in published if r["tag_name"] == tag), None)
+    if current is None or not current.get("created_at"):
+        return ""
+    earlier = [r for r in published if r.get("created_at") and r["created_at"] < current["created_at"]]
+    if tag_type(tag) == "stable":
+        earlier = [r for r in earlier if tag_type(r["tag_name"]) == "stable"]
+    if not earlier:
+        return ""
+    return max(earlier, key=lambda r: r["created_at"])["tag_name"]
+
+
+def render(releases, environ=None):
+    e = environ if environ is not None else os.environ
+    get = lambda k, d="": e.get(k, d)  # noqa: E731
+
+    repo = get("REPO")
+    repo_name = repo.rsplit("/", 1)[-1]
+    server = get("SERVER_URL", "https://github.com")
+    tag = get("RELEASE_TAG")
+    product = clip(get("PRODUCT_NAME") or repo_name, 100)
+    workflow = clip(get("WORKFLOW_NAME") or "Release", 100)
+    kind = tag_type(tag)
+    previous = get("PREVIOUS_TAG") or previous_tag(releases, tag)
+
+    # The layout of slack-run-summary's message, which the channel already
+    # reads: a fixed mark leads, the summary lines follow, links are buttons.
+    lines = [f"{RELEASE_MARK} *{escape(product)}* released *{escape(clip(tag, 100))}* in *{escape(repo_name)}*"]
+    meta = f"🏷️ *Type:* {escape(kind)}"
+    if previous:
+        meta += f" | *Previous:* `{escape(clip(previous, 100))}`"
+    lines.append(meta)
+    where = "📌 "
+    if get("BRANCH"):
+        where += f"*Branch:* `{escape(clip(get('BRANCH'), 200))}` | "
+    where += f"*Commit:* `{get('SHA')[:7]}`"
+    lines.append(where)
+    text = "\n".join(clip(line, LINE_LIMIT) for line in lines)
+
+    # Notifications and screen readers show the fallback; Slack parses it too.
+    fallback = escape(clip(f"{RELEASE_MARK} {product} released {tag} in {repo_name}", 300))
+
+    # Link buttons; a url button needs no interactivity on the Slack app.
+    # Tags go into URLs percent-safe: semver tags hold no reserved characters,
+    # and an odd one only breaks its own link.
+    actions = []
+    if repo and tag:
+        actions.append({"type": "button", "text": "📦 View release",
+                        "url": f"{server}/{repo}/releases/tag/{quote(tag, safe='')}"})
+    if get("RUN_URL"):
+        actions.append({"type": "button", "text": "🔍 View run", "url": get("RUN_URL")})
+    if repo and tag and previous:
+        actions.append({"type": "button", "text": "🔀 Compare",
+                        "url": f"{server}/{repo}/compare/{quote(previous, safe='')}...{quote(tag, safe='')}"})
+
+    # Only a legacy attachment draws the colour bar. The actor leads as its
+    # author header; Slack always draws a footer under an attachment with an
+    # author, repeating the author when there is none, so the footer names the
+    # workflow, as slack-run-summary's does.
+    attachment = {"color": get("COLOR") or "#36a64f", "fallback": fallback, "text": text, "mrkdwn_in": ["text"]}
+    actor = get("ACTOR")
+    if actor:
+        attachment["author_name"] = escape(actor)
+        attachment["author_link"] = f"{server}/{actor}"
+        attachment["author_icon"] = f"{server}/{actor}.png?size=32"
+    attachment["footer"] = f"Workflow: {escape(workflow)}"
+    if actions:
+        attachment["actions"] = actions
+    payload = {}
+    # Overrides a webhook made by a Slack app ignores; legacy webhooks honour
+    # them, as they did under rtCamp/action-slack-notify.
+    if get("CHANNEL"):
+        payload["channel"] = get("CHANNEL")
+    if get("ICON_EMOJI"):
+        payload["icon_emoji"] = get("ICON_EMOJI")
+    payload["attachments"] = [attachment]
+    return payload, previous
+
+
+def load_releases(path):
+    if not path:
+        return []
+    try:
+        with open(path, encoding="utf-8") as handle:
+            doc = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    return doc if isinstance(doc, list) else []
+
+
+def main():
+    payload, previous = render(load_releases(sys.argv[1] if len(sys.argv) > 1 else ""))
+    json.dump(payload, sys.stdout, ensure_ascii=False)
+    sys.stdout.write("\n")
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+            out.write(f"previous-tag={previous}\n")
+
+
+if __name__ == "__main__":
+    main()
