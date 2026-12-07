@@ -1,5 +1,17 @@
 # Shared-workflows-public Changelog
 
+## [1.23.4](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.23.4)
+
+⚠️ Breaking changes / action required:
+- Direct callers of `slack-issue-card` should switch to passing the issue as `issue-file`. The `issue-title`, `issue-url`, `issue-author` and `issue-body` inputs still work but are deprecated. (#94, @bedatty)
+
+🔒 Security:
+- The issue-card routine no longer writes the issue author's login or the issue body into the Actions log. (#94, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.23.3...v1.23.4)
+
+---
+
 ## [1.23.3](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.23.3)
 
 🧰 Maintenance:
