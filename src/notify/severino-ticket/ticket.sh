@@ -181,11 +181,11 @@ reply() {
   jq -r '.ts // ""' <<<"$resp"
 }
 
-# await <after-ts> <regex> <step>: waits for a Severino message in the thread, newer than
-# after-ts, whose text matches regex (case-insensitive); prints that text. A Severino answer
+# await <after-ts> <regex> <step> [flags]: waits for a Severino message in the thread, newer than
+# after-ts, whose text matches regex (jq flags, default "i": case-insensitive); prints that text. A Severino answer
 # that starts with :warning: or ❌, or carries :error-win:, is a refusal and ends the wait.
 await() {
-  local after=$1 pattern=$2 step=$3 deadline resp msg
+  local after=$1 pattern=$2 step=$3 flags=${4-i} deadline resp msg
   deadline=$(( $(date +%s) + WAIT_SECONDS ))
   while :; do
     resp=$(curl -s --connect-timeout 10 --max-time 30 -G \
@@ -203,7 +203,7 @@ await() {
       msg=$(jq -c --arg bot "$BOT_MENTION" --arg after "$after" \
         '[.messages[] | select(.user == $bot and ((.ts | tonumber) > ($after | tonumber)))] | first // empty' <<<"$resp")
       if [ -n "$msg" ]; then
-        if jq -e --arg re "$pattern" '.text | test($re; "i")' <<<"$msg" >/dev/null; then
+        if jq -e --arg re "$pattern" --arg fl "$flags" '.text | test($re; $fl)' <<<"$msg" >/dev/null; then
           jq -r '.text' <<<"$msg"
           return 0
         fi
@@ -225,10 +225,17 @@ await() {
 
 # Severino creates the card from the root message and answers ":white_check_mark: <url|KEY-n> | PR: …".
 # The key is the task backend's display key: MAP-n on a Lerian Map channel, a Jira key on a Jira one.
-if ! confirmation=$(await "$ROOT_TS" '\|[A-Z][A-Z0-9]*-[0-9]+>' "the card confirmation"); then
+# Only that exact shape, matched case-sensitively, is the confirmation: another Severino answer in
+# the thread (a list, a convert to task) can carry other key-shaped links.
+CONFIRMATION='^:white_check_mark: <[^|>]+\|[A-Z][A-Z0-9]*-[0-9]+> \| PR: '
+if ! confirmation=$(await "$ROOT_TS" "$CONFIRMATION" "the card confirmation" ""); then
   exit 0
 fi
-CARD_KEY=$(grep -oE '\|[A-Z][A-Z0-9]*-[0-9]+>' <<<"$confirmation" | head -n1 | tr -d '|>')
+CARD_KEY=$(grep -oE '\|[A-Z][A-Z0-9]*-[0-9]+>' <<<"$confirmation" | head -n1 | tr -d '|>' || true)
+if [ -z "$CARD_KEY" ]; then
+  echo "::warning::Severino's confirmation carried no card key; the label and the agent tag were not posted. Thread ${ROOT_TS}; finish it by hand."
+  exit 0
+fi
 echo "Severino opened ${CARD_KEY}"
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
   echo "card-key=${CARD_KEY}" >> "$GITHUB_OUTPUT"

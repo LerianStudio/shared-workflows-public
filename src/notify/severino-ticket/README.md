@@ -50,8 +50,8 @@ With `classification` or `agent` set, the step keeps talking in the ticket's thr
   └─ @Noro faça a revisão deste PR de chart `lender` de `LerianStudio/helm-internal` e passe ao agente do domínio: <url> (MAP-1234)   ← only with agent
 ```
 
-1. Polls the thread (`conversations.replies`, every 3 s, up to `wait-seconds`) until Severino confirms the card and reads its display key from the confirmation link (`card-key` output): `MAP-n` on a Lerian Map channel, a Jira key on a Jira one.
-2. With `classification`, replies `<@BOT> label <classification>` and waits for `classificada como <classification>`. Severino's helm review handler always creates the card as `operational-excellence` (`HELM_REVIEW_LABEL` in severino-bot), so for that label the reply only makes the classification explicit in the thread, as for issue cards; for any other label the reply is what changes it, and a failed follow-up leaves `operational-excellence`. Only Severino's primary labels are accepted (`operational-excellence`, `security`, `reliability`, `performance-efficiency`, `cost-optimization`, `sustainability`); anything else fails the step before anything is posted.
+1. Polls the thread (`conversations.replies`, every 3 s, up to `wait-seconds`) until Severino confirms the card (only its `:white_check_mark: <url|KEY-n> | PR: …` answer counts, case-sensitively) and reads its display key from the confirmation link (`card-key` output): `MAP-n` on a Lerian Map channel, a Jira key on a Jira one.
+2. With `classification`, replies `<@BOT> label <classification>` and waits for `classificada como <classification>`. Severino's helm review handler always creates the card as `operational-excellence` (`HELM_REVIEW_LABEL` in severino-bot), so for that label the reply only makes the classification explicit in the thread, as for issue cards; for any other label the reply is what changes it. Severino applies the label before it answers, so after a warning in this step the card may already carry the requested label: whoever finishes the thread by hand checks the card's current label. Only Severino's primary labels are accepted (`operational-excellence`, `security`, `reliability`, `performance-efficiency`, `cost-optimization`, `sustainability`); anything else fails the step before anything is posted.
 3. With `agent` (a Slack user id, `U…`/`W…`), tags it last. No answer is awaited. The agent is normally Noro, which picks the domain agent by repository (Osvaldo for the helm repositories) and hands the card over; the agent must admit mentions from the bot of `slack-bot-token` (Helmilton).
 
 The ticket and both labels are already in place by then, so nothing in the follow-up fails the step: a refused post, an unreadable thread (the token lacks `channels:history`, or `groups:history` in a private channel), a Severino refusal (`:warning:`, `❌`, `:error-win:`) or a wait past `wait-seconds` each end the follow-up with a warning that names the step and the thread's ts, so a person can finish there. Severino's text is never copied to the log. A rate-limited read only waits longer. A dry run prints the follow-up messages too, with `MAP-?` for the card key.
@@ -85,7 +85,7 @@ The repository is the running one (`github.repository`).
 | Output | Description |
 |--------|-------------|
 | `sent` | Whether Slack accepted the ticket message (`true`/`false`) |
-| `card-key` | Card Severino confirmed (`MAP-n`); empty without `classification` or `agent`, or when no confirmation came |
+| `card-key` | Display key of the card Severino confirmed (`MAP-n` on a Lerian Map channel, a Jira key on a Jira one); empty without `classification` or `agent`, or when no confirmation came |
 
 ## Usage as composite step
 

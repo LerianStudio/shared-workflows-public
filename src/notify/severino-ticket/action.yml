@@ -55,7 +55,7 @@ outputs:
     description: 'Whether Slack accepted the ticket message (true/false)'
     value: ${{ steps.ticket.outputs.sent || 'false' }}
   card-key:
-    description: 'Key of the card Severino confirmed (MAP-n); empty without classification or agent, or when no confirmation came'
+    description: 'Display key of the card Severino confirmed: MAP-n on a Lerian Map channel, a Jira key on a Jira one; empty without classification or agent, or when no confirmation came'
     value: ${{ steps.ticket.outputs.card-key }}
 
 runs:

@@ -364,6 +364,14 @@ class SeverinoTicket(unittest.TestCase):
         self.assertEqual(r.outputs, {"sent": "true", "card-key": "DEVOPS-7"})
         self.assertTrue(r.posts[1]["text"].endswith("(DEVOPS-7)"))
 
+    def test_only_the_helm_confirmation_is_the_card(self):
+        # A Severino list answer with other key-shaped links lands first: it is not the card.
+        listing = {"user": "U0SEVERINO", "ts": "1.25", "text": "Tarefas: <https://map.example/tarefas/7|MAP-7> e <https://map.example/x|map-9>"}
+        r = run(AGENT="U0NORO", replies={"ok": True, "messages": [ROOT, listing, CONFIRMED]})
+        self.assertEqual(r.code, 0, r.stdout + r.stderr)
+        self.assertEqual(r.outputs, {"sent": "true", "card-key": "MAP-42"})
+        self.assertTrue(r.posts[1]["text"].endswith("(MAP-42)"))
+
     def test_zero_padded_wait_is_base_10(self):
         r = run(AGENT="U0NORO", WAIT_SECONDS="08", replies={"ok": True, "messages": [ROOT]})
         self.assertEqual(r.code, 0, r.stdout + r.stderr)
