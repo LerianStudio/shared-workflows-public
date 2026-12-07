@@ -1,5 +1,17 @@
 # Shared-workflows-public Changelog
 
+## [1.27.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.27.0)
+
+✨ Features:
+- Callers whose run waits on an approval after the release can set `announcement_awaiting_approval: true` to add an "Approve action" button to the Slack release announcement. (#104, @bedatty)
+
+🔄 Behavior changes:
+- The Slack release announcement now has a "New Release Published" title with its fields below it, and it no longer repeats the repository when it names the product. (#104, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.26.0...v1.27.0)
+
+---
+
 ## [1.26.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.26.0)
 
 ✨ Features:
