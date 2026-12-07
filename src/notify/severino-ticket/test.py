@@ -45,6 +45,7 @@ dir="$(dirname "$0")"
 printf '%s\\x1f' "$@" >> "$dir/curl.calls"; printf '\\x1e' >> "$dir/curl.calls"
 case "$*" in
   *conversations.replies*) echo replies >> "$dir/order"; cat "$dir/replies.json" ;;
+  *thread_ts*) echo reply >> "$dir/order"; cat "$dir/thread_post.json" ;;
   *) echo slack >> "$dir/order"; cat "$dir/slack.json" ;;
 esac
 """
@@ -94,12 +95,14 @@ class Run:
         return [json.loads(c[c.index("--data") + 1]) for c in self.curl if "https://slack.com/api/chat.postMessage" in c]
 
 
-def run(pr=None, slack=None, replies=None, **env_extra):
+def run(pr=None, slack=None, replies=None, thread_post=None, **env_extra):
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         (tmp / "pr.json").write_text(json.dumps(OPEN_PR if pr is None else pr))
         (tmp / "slack.json").write_text(json.dumps(SLACK_OK if slack is None else slack))
         (tmp / "replies.json").write_text(json.dumps(THREAD if replies is None else replies))
+        # Thread replies answer with a ts between the confirmation (1.3) and the classification ack (1.5).
+        (tmp / "thread_post.json").write_text(json.dumps({"ok": True, "ts": "1.4"} if thread_post is None else thread_post))
         for name, body in (("gh", GH_STUB), ("curl", CURL_STUB)):
             (tmp / name).write_text(body)
             (tmp / name).chmod(0o755)
@@ -281,6 +284,7 @@ class SeverinoTicket(unittest.TestCase):
         self.assertEqual(r.outputs, {"sent": "true", "card-key": "MAP-42"})
         # The thread is read only after the ticket and its dedupe label went out.
         self.assertEqual(r.order[:3], ["label labels[]=needs-human-review", "slack", "label labels[]=severino-ticket-sent"])
+        self.assertEqual(r.order.count("reply"), 2)
         self.assertNotIn("::warning::", r.stdout)
 
     def test_agent_only_skips_the_label(self):
@@ -324,6 +328,47 @@ class SeverinoTicket(unittest.TestCase):
                 self.assertEqual(r.code, 1)
                 self.assertEqual(r.curl, [])
                 self.assertEqual(r.label_calls, [])
+
+    def test_refused_label_post_names_the_step_and_skips_the_agent(self):
+        r = run(CLASSIFICATION="operational-excellence", AGENT="U0NORO",
+                thread_post={"ok": False, "error": "not_in_channel"})
+        self.assertEqual(r.code, 0, r.stdout + r.stderr)
+        self.assertEqual(r.order.count("reply"), 1)
+        self.assertIn("::warning::The thread reply for the classification was refused", r.stdout)
+        self.assertIn("not_in_channel", r.stdout)
+
+    def test_refused_agent_post_names_the_step(self):
+        r = run(AGENT="U0NORO", thread_post={"ok": False, "error": "not_in_channel"})
+        self.assertEqual(r.code, 0, r.stdout + r.stderr)
+        self.assertIn("::warning::The thread reply for the agent tag was refused", r.stdout)
+
+    def test_classification_wait_times_out_without_the_ack(self):
+        r = run(CLASSIFICATION="operational-excellence", AGENT="U0NORO",
+                replies={"ok": True, "messages": [ROOT, CONFIRMED]})
+        self.assertEqual(r.code, 0, r.stdout + r.stderr)
+        self.assertEqual([p["text"] for p in r.posts[1:]], ["<@U0SEVERINO> label operational-excellence"])
+        self.assertIn("while this step waited for the classification", r.stdout)
+        self.assertEqual(r.outputs, {"sent": "true", "card-key": "MAP-42"})
+
+    def test_classification_wait_starts_at_the_label_post(self):
+        # An ack older than the label reply belongs to something else: it is not taken as the answer.
+        r = run(CLASSIFICATION="operational-excellence", AGENT="U0NORO", thread_post={"ok": True, "ts": "1.6"})
+        self.assertEqual(r.code, 0, r.stdout + r.stderr)
+        self.assertEqual([p["text"] for p in r.posts[1:]], ["<@U0SEVERINO> label operational-excellence"])
+        self.assertIn("while this step waited for the classification", r.stdout)
+
+    def test_jira_display_key_is_a_confirmation(self):
+        jira = {**CONFIRMED, "text": f":white_check_mark: <https://jira.example/browse/DEVOPS-7|DEVOPS-7> | PR: <{PR_URL}>"}
+        r = run(AGENT="U0NORO", replies={"ok": True, "messages": [ROOT, jira]})
+        self.assertEqual(r.code, 0, r.stdout + r.stderr)
+        self.assertEqual(r.outputs, {"sent": "true", "card-key": "DEVOPS-7"})
+        self.assertTrue(r.posts[1]["text"].endswith("(DEVOPS-7)"))
+
+    def test_zero_padded_wait_is_base_10(self):
+        r = run(AGENT="U0NORO", WAIT_SECONDS="08", replies={"ok": True, "messages": [ROOT]})
+        self.assertEqual(r.code, 0, r.stdout + r.stderr)
+        self.assertIn("did not answer within 8s", r.stdout)
+        self.assertNotIn("value too great", r.stderr)
 
     def test_dry_run_prints_the_follow_up(self):
         r = run(DRY_RUN="true", CLASSIFICATION="operational-excellence", AGENT="U0NORO")

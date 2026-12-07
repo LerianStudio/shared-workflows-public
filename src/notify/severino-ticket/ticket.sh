@@ -20,7 +20,7 @@
 # The follow-up (label and agent) runs only after the ticket was sent; any failure in it is a
 # warning, never a failed step: the ticket and the veto already hold, and a person can finish in
 # the thread. It reads the thread with conversations.replies, so the token also needs
-# channels:history (groups:history for a private channel). Writes card-key=MAP-n when confirmed.
+# channels:history (groups:history for a private channel). Writes card-key (MAP-n, or a Jira key) when confirmed.
 set -euo pipefail
 
 emit() {
@@ -47,8 +47,9 @@ if [ -n "$AGENT" ] && ! [[ "$AGENT" =~ ^[UW][A-Z0-9]{2,}$ ]]; then
 fi
 WAIT_SECONDS=${WAIT_SECONDS:-60}
 POLL_SECONDS=${POLL_SECONDS:-3}
-[[ "$WAIT_SECONDS" =~ ^[0-9]+$ ]] || WAIT_SECONDS=60
-[[ "$POLL_SECONDS" =~ ^[0-9]+$ ]] || POLL_SECONDS=3
+# Read as base 10: a zero-padded value (08) is not octal.
+if [[ "$WAIT_SECONDS" =~ ^[0-9]+$ ]]; then WAIT_SECONDS=$((10#$WAIT_SECONDS)); else WAIT_SECONDS=60; fi
+if [[ "$POLL_SECONDS" =~ ^[0-9]+$ ]]; then POLL_SECONDS=$((10#$POLL_SECONDS)); else POLL_SECONDS=3; fi
 
 pr=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json state,url,headRefName,labels)
 if ! jq -e '.state == "OPEN"' <<<"$pr" >/dev/null; then
@@ -163,7 +164,7 @@ slack_failed() {
   echo "::warning::$1 (Slack error: $(jq -r '.error // "unknown"' <<<"$2" 2>/dev/null)). Thread ${ROOT_TS}; finish it by hand." >&3
 }
 
-# reply <text>: posts in the thread; prints the reply's ts.
+# reply <text> <step>: posts in the thread; prints the reply's ts.
 reply() {
   local body resp
   body=$(jq -n --arg channel "$SLACK_CHANNEL" --arg ts "$ROOT_TS" --arg text "$1" \
@@ -174,7 +175,7 @@ reply() {
     --data "$body" \
     "https://slack.com/api/chat.postMessage")
   if ! jq -e '.ok == true' <<<"$resp" >/dev/null 2>&1; then
-    slack_failed "A thread reply was refused" "$resp"
+    slack_failed "The thread reply for $2 was refused" "$resp"
     return 1
   fi
   jq -r '.ts // ""' <<<"$resp"
@@ -222,18 +223,19 @@ await() {
   done
 }
 
-# Severino creates the card from the root message and answers ":white_check_mark: <url|MAP-n> | PR: …".
-if ! confirmation=$(await "$ROOT_TS" 'MAP-[0-9]+' "the card confirmation"); then
+# Severino creates the card from the root message and answers ":white_check_mark: <url|KEY-n> | PR: …".
+# The key is the task backend's display key: MAP-n on a Lerian Map channel, a Jira key on a Jira one.
+if ! confirmation=$(await "$ROOT_TS" '\|[A-Z][A-Z0-9]*-[0-9]+>' "the card confirmation"); then
   exit 0
 fi
-CARD_KEY=$(grep -oE 'MAP-[0-9]+' <<<"$confirmation" | head -n1)
+CARD_KEY=$(grep -oE '\|[A-Z][A-Z0-9]*-[0-9]+>' <<<"$confirmation" | head -n1 | tr -d '|>')
 echo "Severino opened ${CARD_KEY}"
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
   echo "card-key=${CARD_KEY}" >> "$GITHUB_OUTPUT"
 fi
 
 if [ -n "$CLASSIFICATION" ]; then
-  if ! label_ts=$(reply "<@${BOT_MENTION}> label ${CLASSIFICATION}"); then
+  if ! label_ts=$(reply "<@${BOT_MENTION}> label ${CLASSIFICATION}" "the classification"); then
     exit 0
   fi
   if ! await "$label_ts" "classificada como \`?${CLASSIFICATION}" "the classification" >/dev/null; then
@@ -243,7 +245,7 @@ if [ -n "$CLASSIFICATION" ]; then
 fi
 
 if [ -n "$AGENT" ]; then
-  if reply "$(agent_text "$CARD_KEY")" >/dev/null; then
+  if reply "$(agent_text "$CARD_KEY")" "the agent tag" >/dev/null; then
     echo "Agent tagged in the thread of ${CARD_KEY}"
   fi
 fi
