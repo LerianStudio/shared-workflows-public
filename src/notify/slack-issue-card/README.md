@@ -73,17 +73,18 @@ The bot must be a member of the channel, and so must Severino. Adding a scope ta
 | `slack-token` | Bot token with the scopes above, member of the channel. Not Severino's own token | Yes | — |
 | `channel` | Slack channel: its name (`#channel`) or its id. A name is resolved to the id before the first post (`conversations.list`, public and private channels, archived ones excluded), which needs `channels:read` and `groups:read`; a private channel is found only when the bot was invited to it. An id is used as is | Yes | — |
 | `issue-number` | Issue number | Yes | — |
-| `issue-title` | Issue title, cut at 200 characters | Yes | — |
-| `issue-url` | Issue URL (`https://`) | Yes | — |
-| `issue-author` | Login of the issue author | Yes | — |
+| `issue-file` | Path to a runner-local JSON file with the issue: `title`, `html_url`, `author` (or `user.login`) and `body`, e.g. the issue object of the event or of `gh api`, saved under `$RUNNER_TEMP`. The run log prints every input and the step's env, never a file's content, so this keeps the author's login and the body (with anything pasted into it) out of the log. When set, it wins over the four inputs below | No (one of it or the four below) | `''` |
+| `issue-title` | Deprecated, use `issue-file`. Issue title, cut at 200 characters | No | `''` |
+| `issue-url` | Deprecated, use `issue-file`. Issue URL (`https://`) | No | `''` |
+| `issue-author` | Deprecated, use `issue-file`: the log prints it. Login of the issue author | No | `''` |
 | `repository` | Repository of the issue (`owner/name`) | Yes | — |
-| `issue-body` | Issue body, read for the `### Priority` and `### Classification` form sections | No | `''` |
+| `issue-body` | Deprecated, use `issue-file`: the log prints it. Issue body, read for the `### Priority` and `### Classification` form sections | No | `''` |
 | `priority` | `low`, `medium`, `high` or `urgent`. Empty reads the form, then falls back to `medium` | No | `''` |
 | `classification` | One of Severino's labels. Empty reads the form; none leaves `needs-classification` | No | `''` |
 | `agent` | The agent tagged in the thread after Severino's last answer to triage and hand over the issue, e.g. the DevOps orchestrator `@noro`: its name (`@name`, resolved with `users.list`, which needs `users:read`) or its user id (`U…`/`W…`, used as is). Empty tags nobody | No | `''` |
 | `task-bot-user-id` | Slack user id of Severino, e.g. the organization secret `SLACK_BOT_SEVERINO`. Needed to post; a dry run without it shows `<@TASKBOT>` | No | `''` |
 | `wait-seconds` | How long each wait for Severino lasts before failing | No | `60` |
-| `dry-run` | Print the plan instead of posting | No | `false` |
+| `dry-run` | Print the plan instead of posting; the root message shows a placeholder instead of the author | No | `false` |
 
 ## Outputs
 
@@ -116,6 +117,14 @@ jobs:
     permissions:
       contents: read
     steps:
+      # The issue goes to the composite as a file, so the run log, which prints
+      # every input, carries neither the author nor the body.
+      - name: Save the issue
+        id: issue
+        run: |
+          jq '.issue' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/issue.json"
+          echo "file=$RUNNER_TEMP/issue.json" >> "$GITHUB_OUTPUT"
+
       - name: Open the task card
         uses: LerianStudio/shared-workflows-public/src/notify/slack-issue-card@tier-1
         with:
@@ -123,10 +132,7 @@ jobs:
           task-bot-user-id: ${{ secrets.SLACK_BOT_SEVERINO }}
           channel: ${{ vars.HOB_BOT_ISSUE_CARD_CHANNEL }}
           issue-number: ${{ github.event.issue.number }}
-          issue-title: ${{ github.event.issue.title }}
-          issue-url: ${{ github.event.issue.html_url }}
-          issue-author: ${{ github.event.issue.user.login }}
-          issue-body: ${{ github.event.issue.body }}
+          issue-file: ${{ steps.issue.outputs.file }}
           repository: ${{ github.repository }}
           agent: ${{ vars.HOB_BOT_ISSUE_CARD_AGENT }}   # "@noro", or a user id; empty tags nobody
 ```
