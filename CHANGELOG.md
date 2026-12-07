@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.23.3](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.23.3)
+
+🧰 Maintenance:
+- Updated dependencies: `actions/create-github-app-token` from `3.3.0` to `3.4.0` and `actions/setup-node` from `7.1.0` to `7.2.0`. (#91, @dependabot; #90, @dependabot)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.23.2...v1.23.3)
+
+---
+
 ## [1.23.2](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.23.2)
 
 🛠️ Fixes:
