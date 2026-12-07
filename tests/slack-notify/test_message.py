@@ -151,5 +151,130 @@ class MessageTests(unittest.TestCase):
         self.assertIn(custom, outputs["message"])
 
 
+
+WORKFLOW = ACTION.parents[3] / ".github" / "workflows" / "slack-notify.yml"
+WORKFLOW_STEPS = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["notify"]["steps"]
+
+
+class Stub:
+    """A local webhook answering `status`, keeping the last body posted."""
+
+    def __init__(self, status, cut_body=False):
+        import http.server
+        import threading
+        stub = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                stub.body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(status)
+                if cut_body:
+                    self.send_header("Content-Length", "100")
+                self.end_headers()
+                self.wfile.write(b"ok" if status == 200 else b"invalid_token")
+                self.close_connection = True
+
+            def log_message(self, *args):
+                pass
+
+        self.body = None
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_port}/hook"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+SEND_ENV = {
+    "COLOR": "danger",
+    "TITLE": "LerianStudio/example",
+    "MESSAGE": "❌ *CI* failed in *example*\n👤 *Author:* octocat\n\n<https://x/runs/1|🔗 View Workflow Run>\n",
+    "WORKFLOW": "CI",
+    "ACTOR": "octocat",
+    "SERVER_URL": "https://github.com",
+}
+
+
+def run_send(script, url):
+    with tempfile.TemporaryDirectory() as tmp:
+        output = Path(tmp) / "github_output"
+        output.touch()
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_OUTPUT": str(output),
+               "RUNNER_TEMP": tmp, "SLACK_URL": url}
+        env.update(SEND_ENV)
+        proc = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", script],
+                              env=env, cwd=tmp, capture_output=True, text=True, check=False)
+        return proc, parse_output(output.read_text(encoding="utf-8"))
+
+
+class SendTests(unittest.TestCase):
+    """The send step of the composite and of the reusable workflow: rtCamp's
+    MSG_MINIMAL payload, posted with curl, failing on a refusal."""
+
+    SCRIPTS = {
+        "composite": step("send")["run"],
+        "workflow": next(s for s in WORKFLOW_STEPS if s.get("id") == "send")["run"],
+    }
+
+    def test_no_third_party_action(self):
+        self.assertNotIn("uses:", "".join(str(s.get("uses", "")) for s in STEPS))
+        self.assertFalse([s for s in WORKFLOW_STEPS if "uses" in s and "action-slack-notify" in s["uses"]])
+
+    def test_payload_matches_rtcamp_minimal(self):
+        message = SEND_ENV["MESSAGE"].strip()
+        for kind, script in self.SCRIPTS.items():
+            stub = Stub(200)
+            try:
+                proc, outputs = run_send(script, stub.url)
+            finally:
+                stub.close()
+            self.assertEqual(proc.returncode, 0, kind + proc.stderr)
+            self.assertEqual(outputs.get("sent"), "true", kind)
+            import json
+            self.assertEqual(json.loads(stub.body), {"attachments": [{
+                "fallback": message,
+                "color": "danger",
+                "author_name": "octocat",
+                "author_link": "https://github.com/octocat",
+                "author_icon": "https://github.com/octocat.png?size=32",
+                "footer": "Workflow: CI",
+                "fields": [{"title": "LerianStudio/example", "value": message, "short": False}],
+            }]}, kind)
+
+    def test_refused_fails_the_step(self):
+        for kind, script in self.SCRIPTS.items():
+            stub = Stub(403)
+            try:
+                proc, outputs = run_send(script, stub.url)
+            finally:
+                stub.close()
+            self.assertEqual(proc.returncode, 1, kind)
+            self.assertEqual(outputs.get("sent"), "false", kind)
+            self.assertIn("Slack refused the notification (HTTP 403): invalid_token", proc.stdout, kind)
+
+    def test_no_answer_fails_the_step(self):
+        for kind, script in self.SCRIPTS.items():
+            proc, outputs = run_send(script, "http://127.0.0.1:9/hook")
+            self.assertEqual(proc.returncode, 1, kind)
+            self.assertEqual(outputs.get("sent"), "false", kind)
+            self.assertIn("(HTTP 000)", proc.stdout, kind)
+
+    def test_accepted_with_cut_body_counts_as_sent(self):
+        for kind, script in self.SCRIPTS.items():
+            stub = Stub(200, cut_body=True)
+            try:
+                proc, outputs = run_send(script, stub.url)
+            finally:
+                stub.close()
+            self.assertEqual(proc.returncode, 0, kind + proc.stdout + proc.stderr)
+            self.assertEqual(outputs.get("sent"), "true", kind)
+
+    def test_workflow_fails_like_the_composite(self):
+        send = next(s for s in WORKFLOW_STEPS if s.get("id") == "send")
+        self.assertFalse(send.get("continue-on-error"))
+        self.assertEqual(send["run"], step("send")["run"])
+
 if __name__ == "__main__":
     unittest.main()
