@@ -91,6 +91,14 @@ spec:
 		healthCase{"defaultBackend named health", fmt.Sprintf(defaultBackend, "name: health"), true, "Ingress/app defaultBackend app:health"},
 		healthCase{"defaultBackend number 8099", fmt.Sprintf(defaultBackend, "number: 8099"), true, "Ingress/app defaultBackend app:8099"},
 		healthCase{"Ingress to a Service port named health", remapped, true, "Ingress/app backend app:80 (Service port health:80 targets 8099)"},
+		// Each resolution path through the Service, so dropping the lookup in
+		// checkBackend fails a case: defaultBackend by number, a named selector,
+		// a port that is only named health, and one that only targets health.
+		healthCase{"defaultBackend to a Service port named health", service("ClusterIP", "health", "80", "8080") + fmt.Sprintf(defaultBackend, "number: 80"), true, "Ingress/app defaultBackend app:80 (Service port health:80 targets 8080)"},
+		healthCase{"rule by name to a port targeting health", service("ClusterIP", "web", "80", "health") + ingress("/", "name: web"), true, "Ingress/app backend app:web (Service port web:80 targets health)"},
+		healthCase{"rule by number to a port only named health", service("ClusterIP", "health", "80", "8080") + ingress("/", "number: 80"), true, "Ingress/app backend app:80 (Service port health:80 targets 8080)"},
+		healthCase{"rule by name to a port targeting 8099", service("ClusterIP", "web", "80", "8099") + ingress("/", "name: web"), true, "Ingress/app backend app:web (Service port web:80 targets 8099)"},
+		healthCase{"defaultBackend to the http Service port", service("ClusterIP", "http", "80", "8080") + fmt.Sprintf(defaultBackend, "number: 80"), false, ""},
 		healthCase{"Ingress to another Service's port 80", service("ClusterIP", "health", "80", "8099") + strings.Replace(ingress("/", "number: 80"), "name: app\n                port", "name: web\n                port", 1), false, ""},
 	)
 	for _, c := range cases {
