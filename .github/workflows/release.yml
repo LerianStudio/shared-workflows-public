@@ -1111,7 +1111,9 @@ jobs:
       product_name: ${{ inputs.announcement_product_name != '' && inputs.announcement_product_name || github.event.repository.name }}
       slack_channel: ${{ inputs.announcement_slack_channel != '' && inputs.announcement_slack_channel || vars.RELEASE_SLACK_CHANNEL }}
       release_tag: ${{ needs.publish_release_status.outputs.release_git_tag }}
-      awaiting_approval: ${{ inputs.announcement_awaiting_approval }}
+      # Only when this run succeeds: a failed changelog or latest flag fails the
+      # caller's release job, and a train gated on it never opens.
+      awaiting_approval: ${{ inputs.announcement_awaiting_approval && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
       dry_run: ${{ inputs.dry_run }}
     secrets:
       APP_ID: ${{ secrets.LERIAN_STUDIO_MIDAZ_PUSH_BOT_APP_ID }}

@@ -9,7 +9,7 @@ inputs:
     description: Slack channel name. Honoured by legacy webhooks only; a webhook made by a Slack app posts to its own channel.
     required: true
   product-name:
-    description: Product name displayed in the notification title
+    description: Product name shown in the Product field (the title is fixed)
     required: true
   release-tag:
     description: Release tag (e.g. v1.2.3)

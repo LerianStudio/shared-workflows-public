@@ -37,7 +37,7 @@ Every value reaches the renderer through the environment and is escaped, so a pr
 |---|---|:---:|---|
 | `webhook-url` | Slack webhook URL. Empty skips silently | Yes | — |
 | `channel` | Slack channel name (legacy webhooks only) | Yes | — |
-| `product-name` | Product name displayed in the notification title | Yes | — |
+| `product-name` | Product name shown in the Product field (the title is fixed) | Yes | — |
 | `release-tag` | Release tag (e.g. `v1.2.3`) | Yes | — |
 | `previous-tag` | Tag compared against. Empty derives it from the releases | No | `''` |
 | `github-token` | Token that can read the repository's releases and tags | No | `${{ github.token }}` |

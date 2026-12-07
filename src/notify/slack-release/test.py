@@ -137,7 +137,7 @@ class Message(unittest.TestCase):
         self.assertEqual(att["footer"], "Workflow: Release")
         self.assertEqual(att["title"], "🚀 New Release Published")
         self.assertEqual(att["title_link"], REPO_URL + "/releases/tag/v1.3.0")
-        self.assertEqual(att["fallback"], "🚀 New Release Published: Example v1.3.0")
+        self.assertEqual(att["fallback"], "🚀 New Release Published: Example v1.3.0 (example-service)")
         self.assertEqual(att["mrkdwn_in"], ["text"])
         self.assertEqual(buttons(payload), {
             "📦 View release": REPO_URL + "/releases/tag/v1.3.0",
@@ -201,6 +201,18 @@ class Message(unittest.TestCase):
         for product in ("example-service", "Example Service", "EXAMPLE_SERVICE"):
             payload, _ = render.render([], base_env(PRODUCT_NAME=product))
             self.assertEqual(lines(payload)[0], f"📦 *Product:* {product} | *Version:* `v1.3.0`", product)
+
+    def test_long_product_named_as_repo(self):
+        repo = "a" * 120
+        payload, _ = render.render([], base_env(REPO=f"LerianStudio/{repo}", PRODUCT_NAME=repo.upper()))
+        self.assertNotIn("Repository", attachment(payload)["text"])
+
+    def test_backtick_does_not_close_code_spans(self):
+        payload, _ = render.render([], base_env(RELEASE_TAG="v1`x`", PREVIOUS_TAG="v0`y", BRANCH="feat/`z`"))
+        text = attachment(payload)["text"]
+        self.assertIn("*Version:* `v1'x'`", text)
+        self.assertIn("*Previous:* `v0'y`", text)
+        self.assertIn("*Branch:* `feat/'z'`", text)
 
     def test_approve_button_only_when_asked(self):
         payload, _ = render.render(RELEASES, base_env())
