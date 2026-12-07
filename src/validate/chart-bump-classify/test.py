@@ -134,7 +134,8 @@ class Classify(Verdicts):
         base = 'manager:\n  image:\n    tag: ""\n'
         head = 'manager:\n  image:\n    tag: "3.5.0"\n'
         chart_base = CHART_BASE.replace('"3.4.0"', '"3.5.0-rc.2"')
-        self.assertRoutine(self.run_case(chart=(chart_base, CHART_HEAD), values=(base, head)))
+        # Only values.yaml is in the diff, so the image-tag promotion carries the verdict by itself.
+        self.assertRoutine(self.run_case(files=[{"filename": VALUES, "status": "modified"}], chart=(chart_base, CHART_HEAD), values=(base, head)))
 
     # Only values.yaml is in the diff, so the verdict comes from the empty-tag path, not from
     # Chart.yaml's appVersion check (the appVersions are still read for the '' resolution).
