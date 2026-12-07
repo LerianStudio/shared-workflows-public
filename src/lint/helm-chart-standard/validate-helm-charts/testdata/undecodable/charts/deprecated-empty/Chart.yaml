@@ -1,0 +1,6 @@
+apiVersion: v2
+name: deprecated-empty
+description: Test fixture that renders no documents while helm warns that it is deprecated.
+version: 0.1.0
+type: application
+deprecated: true

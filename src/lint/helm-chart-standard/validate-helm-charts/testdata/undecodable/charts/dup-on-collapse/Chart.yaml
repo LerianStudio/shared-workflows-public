@@ -1,0 +1,9 @@
+apiVersion: v2
+name: dup-on-collapse
+description: Test fixture that renders a duplicated key only under the collapse release name.
+version: 0.1.0
+type: application
+dependencies:
+  - name: postgresql
+    version: 0.1.0
+    repository: file://./subcharts/postgresql
