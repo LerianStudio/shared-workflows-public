@@ -132,7 +132,10 @@ else
   flunk "warns that the new secret var needs secrets.yaml"
 fi
 got=$(env_keys midaz-ledger)
-if [[ ${got} == "COMMENTED_ONLY_VAR,LEGACY_ONLY_VAR,STREAMING_TENANT_KAFKA,WEBHOOK_SIGNING_TOKEN" ]]; then pass "ledger reports only its new vars"; else flunk "ledger reports only its new vars (got ${got})"; fi
+if [[ ${got} == "COMMENTED_ONLY_VAR,LEGACY_ONLY_VAR,STREAMING_TENANT_KAFKA" ]]; then pass "ledger reports only the vars it added"; else flunk "ledger reports only the vars it added (got ${got})"; fi
+# The secret var had nowhere to go (secrets.yaml, no marker): reported apart, not as added.
+got=$(jq -c '.[] | select(.name == "midaz-ledger") | .skipped_env_vars' "${WORK}/components.json")
+if [[ ${got} == '{"WEBHOOK_SIGNING_TOKEN":"secret"}' ]]; then pass "ledger reports WEBHOOK_SIGNING_TOKEN as not wired"; else flunk "ledger reports WEBHOOK_SIGNING_TOKEN as not wired (got ${got})"; fi
 got=$(env_keys midaz-tracer)
 if [[ ${got} == "OTEL_TRUST_INBOUND_TRACE_CONTEXT,RATE_LIMIT_ENABLED,STREAMING_TENANT_KAFKA" ]]; then pass "tracer reports only its new vars"; else flunk "tracer reports only its new vars (got ${got})"; fi
 got=$(output has_new_env_vars)
