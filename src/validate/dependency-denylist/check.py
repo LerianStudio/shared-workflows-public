@@ -1,0 +1,585 @@
+#!/usr/bin/env python3
+"""Dependency denylist check for a pull request.
+
+Fails a pull request that adds a denied dependency, or changes the version of
+one, in any manifest or lock file it touches. A dependency the base already
+pins is left alone: freezing a supplier must not break every repository that
+uses it today. Removing one is always allowed.
+
+The denylist is a comma-separated list of package globs, e.g.
+`hashicorp/*,github.com/hashicorp/*`. A glob matches the name as the file
+writes it, and also the name without a registry prefix (`github.com/`,
+`docker.io/`, `registry.terraform.io/`, a leading `@`), so `hashicorp/*`
+covers a Terraform provider, a Docker image, a Helm chart, a GitHub Action and
+a Go module of the same owner. Matching is case-insensitive; `*` crosses `/`.
+
+Reads only the GitHub API: the files the pull request changes, and the content
+of each manifest at the merge base and at the head. No checkout.
+"""
+
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from fnmatch import fnmatchcase
+
+# ------------------------------------------------------------------ denylist --
+
+
+def parse_denylist(value):
+    """Split the comma-separated denylist into lowercase globs (newlines tolerated)."""
+    return [item.strip().lower() for item in re.split(r"[,\n]+", value or "") if item.strip()]
+
+
+PREFIXES = (
+    "registry.terraform.io/",
+    "registry.opentofu.org/",
+    "index.docker.io/",
+    "docker.io/",
+    "github.com/",
+)
+
+
+def candidates(name):
+    """Every spelling of a dependency name a glob is matched against."""
+    names = {name.lower()}
+    changed = True
+    while changed:
+        changed = False
+        for item in list(names):
+            for prefix in PREFIXES:
+                if item.startswith(prefix) and item[len(prefix):] not in names:
+                    names.add(item[len(prefix):])
+                    changed = True
+            if item.startswith("library/") and item[len("library/"):] not in names:
+                names.add(item[len("library/"):])
+                changed = True
+            if item.startswith("@") and item[1:] not in names:
+                names.add(item[1:])
+                changed = True
+    return names
+
+
+def denied_by(name, patterns):
+    """The first glob the name matches, or None."""
+    spellings = candidates(name)
+    for pattern in patterns:
+        if any(fnmatchcase(spelling, pattern) for spelling in spellings):
+            return pattern
+    return None
+
+
+# ------------------------------------------------------------------- parsers --
+# Each parser takes a file's text and returns {(ecosystem, name): {versions}}.
+# A dependency written without a version gets the version "".
+
+
+def add(deps, ecosystem, name, version):
+    name = (name or "").strip().strip("\"'")
+    if not name:
+        return
+    deps.setdefault((ecosystem, name), set()).add((version or "").strip().strip("\"'"))
+
+
+def parse_go_mod(text):
+    deps = {}
+    in_require = False
+    for raw in text.splitlines():
+        line = raw.split("//", 1)[0].strip()
+        if not line:
+            continue
+        if in_require:
+            if line.startswith(")"):
+                in_require = False
+                continue
+            parts = line.split()
+            if len(parts) >= 2:
+                add(deps, "go", parts[0], parts[1])
+            continue
+        if re.match(r"^require\s*\($", line):
+            in_require = True
+            continue
+        match = re.match(r"^require\s+(\S+)\s+(\S+)", line)
+        if match:
+            add(deps, "go", match.group(1), match.group(2))
+            continue
+        # A replace points the build at another module: that one is what ships.
+        match = re.search(r"=>\s*(\S+)\s+(v\S+)\s*$", line)
+        if match:
+            add(deps, "go", match.group(1), match.group(2))
+    return deps
+
+
+NPM_SECTIONS = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "resolutions")
+
+
+def parse_package_json(text):
+    deps = {}
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        return deps
+    for section in NPM_SECTIONS:
+        entries = data.get(section)
+        if isinstance(entries, dict):
+            for name, spec in entries.items():
+                if isinstance(spec, str):
+                    add(deps, "npm", name, spec)
+    return deps
+
+
+def parse_package_lock(text):
+    deps = {}
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        return deps
+    packages = data.get("packages")
+    if isinstance(packages, dict):
+        for key, entry in packages.items():
+            if not key or "node_modules/" not in key or not isinstance(entry, dict):
+                continue
+            add(deps, "npm", key.rsplit("node_modules/", 1)[1], str(entry.get("version", "")))
+
+    def walk(tree):
+        for name, entry in (tree or {}).items():
+            if isinstance(entry, dict):
+                add(deps, "npm", name, str(entry.get("version", "")))
+                walk(entry.get("dependencies"))
+
+    if not isinstance(packages, dict):
+        walk(data.get("dependencies"))
+    return deps
+
+
+def npm_spec_name(spec):
+    """`@scope/name@^1` -> `@scope/name`; `name@npm:other@1` -> `name`."""
+    spec = spec.strip().strip("\"'")
+    at = spec.find("@", 1)
+    return spec[:at] if at > 0 else spec
+
+
+def parse_yarn_lock(text):
+    deps = {}
+    names = []
+    for raw in text.splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        if not raw[0].isspace() and raw.rstrip().endswith(":"):
+            names = sorted({npm_spec_name(spec) for spec in raw.rstrip()[:-1].split(",") if spec.strip()})
+            continue
+        match = re.match(r'^\s+version:?\s+"?([^"\s]+)"?', raw)
+        if match and names:
+            for name in names:
+                add(deps, "npm", name, match.group(1))
+            names = []
+    return deps
+
+
+def parse_pnpm_lock(text):
+    deps = {}
+    section = None
+    for raw in text.splitlines():
+        if raw and not raw[0].isspace():
+            section = raw.rstrip(":").strip()
+            continue
+        if section not in ("packages", "snapshots"):
+            continue
+        match = re.match(r"^  ['\"]?/?(@?[^@'\"\s/][^@'\"\s]*)[@/](\d[^('\"\s:]*)", raw)
+        if match:
+            add(deps, "npm", match.group(1), match.group(2))
+    return deps
+
+
+def parse_requirements(text):
+    deps = {}
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line or line.startswith("-"):
+            continue
+        match = re.match(r"^([A-Za-z0-9_.\-]+)(\[[^\]]*\])?\s*(?:(===|==|~=|>=|<=|!=|>|<)\s*([^\s;,]+))?", line)
+        if match:
+            add(deps, "python", match.group(1).lower(), (match.group(3) or "") + (match.group(4) or ""))
+    return deps
+
+
+def parse_terraform_lock(text):
+    deps = {}
+    for match in re.finditer(r'provider\s+"([^"]+)"\s*\{(.*?)\n\}', text, re.S):
+        version = re.search(r'\bversion\s*=\s*"([^"]*)"', match.group(2))
+        add(deps, "terraform", match.group(1), version.group(1) if version else "")
+    return deps
+
+
+def hcl_blocks(text):
+    """Direct text of every `{...}` block, nested blocks left out; strings skipped."""
+    blocks, stack, i, quote = [], [], 0, False
+    while i < len(text):
+        char = text[i]
+        if quote:
+            if char == "\\":
+                i += 2
+                continue
+            if char == '"':
+                quote = False
+            if stack:
+                stack[-1].append(char)
+        elif char == "#" or text.startswith("//", i):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+            continue
+        elif char == '"':
+            quote = True
+            if stack:
+                stack[-1].append(char)
+        elif char == "{":
+            stack.append([])
+        elif char == "}":
+            if stack:
+                blocks.append("".join(stack.pop()))
+        elif stack:
+            stack[-1].append(char)
+        i += 1
+    return blocks
+
+
+def terraform_source(source):
+    """Module or provider source -> (name, ref from the URL or "")."""
+    source = re.sub(r"^git::", "", source)
+    source = re.sub(r"^[a-z]+://", "", source)
+    ref = ""
+    if "?" in source:
+        source, query = source.split("?", 1)
+        ref = urllib.parse.parse_qs(query).get("ref", [""])[0]
+    source = source.split("//", 1)[0]
+    source = re.sub(r"\.git$", "", source)
+    if source.startswith("git@"):
+        source = source[len("git@"):].replace(":", "/", 1)
+    return source, ref
+
+
+def parse_terraform(text):
+    deps = {}
+    for block in hcl_blocks(text):
+        source = re.search(r'\bsource\s*=\s*"([^"]+)"', block)
+        if not source or source.group(1).startswith((".", "/")):
+            continue
+        name, ref = terraform_source(source.group(1))
+        version = re.search(r'\bversion\s*=\s*"([^"]*)"', block)
+        add(deps, "terraform", name, version.group(1) if version else ref)
+    return deps
+
+
+def image_ref(ref):
+    """`registry/name:tag@sha256:x` -> (name, "tag@sha256:x")."""
+    ref = ref.strip().strip("\"'")
+    digest = ""
+    if "@" in ref:
+        ref, digest = ref.split("@", 1)
+    tag = ""
+    if ":" in ref.rsplit("/", 1)[-1]:
+        ref, tag = ref.rsplit(":", 1)
+    version = tag + ("@" + digest if digest else "")
+    return ref, version
+
+
+def parse_dockerfile(text):
+    deps = {}
+    stages = set()
+    for raw in text.splitlines():
+        match = re.match(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", raw, re.I)
+        if not match:
+            continue
+        ref = match.group(1)
+        if ref.lower() != "scratch" and ref.lower() not in stages and "$" not in ref:
+            name, version = image_ref(ref)
+            add(deps, "docker", name, version)
+        if match.group(2):
+            stages.add(match.group(2).lower())
+    return deps
+
+
+def yaml_groups(text):
+    """Sibling `key: value` scalars of each YAML mapping, by indentation; no YAML library."""
+    groups, stack = [], []
+    for raw in text.splitlines():
+        line = re.sub(r"\s+#.*$", "", raw)
+        match = re.match(r"^(\s*)(-\s+)?([A-Za-z0-9_.\-\"']+)\s*:(?:\s+(.*))?$", line)
+        if not match:
+            continue
+        indent = len(match.group(1)) + len(match.group(2) or "")
+        while stack and (stack[-1][0] > indent or (match.group(2) and stack[-1][0] == indent)):
+            groups.append(stack.pop()[1])
+        if not stack or stack[-1][0] < indent:
+            stack.append((indent, {}))
+        stack[-1][1][match.group(3).strip("\"'")] = (match.group(4) or "").strip().strip("\"'")
+    groups.extend(group for _, group in stack)
+    return groups
+
+
+def parse_yaml(text, filename):
+    deps = {}
+    base = os.path.basename(filename)
+    actions = "/.github/workflows/" in "/" + filename or base in ("action.yml", "action.yaml")
+    for group in yaml_groups(text):
+        image = group.get("image", "")
+        if image and not image.startswith(("{", "$")) and "${{" not in image:
+            name, version = image_ref(image)
+            add(deps, "docker", name, version)
+        repository = group.get("repository", "")
+        if repository and "://" not in repository and ("tag" in group or "digest" in group):
+            add(deps, "docker", repository, group.get("tag", "") + (
+                "@" + group["digest"] if group.get("digest") else ""))
+        if group.get("chart") and "${{" not in group["chart"]:
+            add(deps, "helm", group["chart"], group.get("version", ""))
+        if base == "Chart.yaml" and group.get("name") and "version" in group and "repository" in group:
+            add(deps, "helm", group["name"], group["version"])
+        uses = group.get("uses", "")
+        if actions and uses and not uses.startswith("./") and "${{" not in uses:
+            if uses.startswith("docker://"):
+                name, version = image_ref(uses[len("docker://"):])
+                add(deps, "docker", name, version)
+            elif "@" in uses:
+                name, version = uses.rsplit("@", 1)
+                add(deps, "actions", name, version)
+    return deps
+
+
+def parser_for(filename):
+    """The parser of a manifest or lock file, or None for any other file."""
+    base = os.path.basename(filename)
+    lower = base.lower()
+    if base == "go.mod":
+        return parse_go_mod
+    if base == "package.json":
+        return parse_package_json
+    if base in ("package-lock.json", "npm-shrinkwrap.json"):
+        return parse_package_lock
+    if base == "yarn.lock":
+        return parse_yarn_lock
+    if base == "pnpm-lock.yaml":
+        return parse_pnpm_lock
+    if re.match(r"^requirements.*\.txt$", lower):
+        return parse_requirements
+    if base == ".terraform.lock.hcl":
+        return parse_terraform_lock
+    if lower.endswith(".tf"):
+        return parse_terraform
+    if lower in ("dockerfile", "containerfile") or lower.startswith("dockerfile.") or lower.endswith(".dockerfile"):
+        return parse_dockerfile
+    if lower.endswith((".yml", ".yaml")):
+        return lambda text: parse_yaml(text, filename)
+    return None
+
+
+def parse(filename, text):
+    """Dependencies of one file; an unreadable file has none, with a warning."""
+    parser = parser_for(filename)
+    if parser is None or text is None:
+        return {}
+    try:
+        return parser(text)
+    except (ValueError, TypeError) as err:
+        print(f"::warning file={filename}::Could not parse {filename} ({err}); not checked.")
+        return {}
+
+
+# ---------------------------------------------------------------------- core --
+
+
+def evaluate(changes, patterns):
+    """Findings for the changed files.
+
+    changes   [(filename, base_text or None, head_text or None)]
+    patterns  lowercase globs from the denylist
+
+    A finding is a denied dependency the head has at a version the base did not:
+    added, or moved to another version. Removing one is never a finding.
+    """
+    findings = []
+    for filename, base_text, head_text in changes:
+        before = parse(filename, base_text)
+        after = parse(filename, head_text)
+        for (ecosystem, name), versions in sorted(after.items()):
+            pattern = denied_by(name, patterns)
+            if pattern is None:
+                continue
+            old = before.get((ecosystem, name), set())
+            new = versions - old
+            if new:
+                findings.append({
+                    "file": filename, "ecosystem": ecosystem, "name": name, "pattern": pattern,
+                    "before": sorted(old), "after": sorted(new),
+                })
+    return findings
+
+
+def render(findings, dry_run=False):
+    """Markdown for the PR validation comment: what is denied and the way through."""
+    if not findings:
+        return ""
+
+    def versions(values):
+        return ", ".join(f"`{v}`" if v else "_none_" for v in values) or "—"
+
+    lines = []
+    if dry_run:
+        lines += ["> **DRY RUN** — findings are reported but the check does not fail", ""]
+    lines += [
+        "| Dependency | File | Before | After | Denied by |",
+        "|------------|------|--------|-------|-----------|",
+    ]
+    for f in findings:
+        name = f["name"].replace("|", "\\|")
+        lines.append(
+            f"| `{name}` ({f['ecosystem']}) | `{f['file']}` | {versions(f['before'])} "
+            f"| {versions(f['after'])} | `{f['pattern']}` |"
+        )
+    lines += [
+        "",
+        ("**How to fix:** keep the version the base branch pins, or drop the dependency. These packages are "
+         "frozen by the `DEPENDENCY_DENYLIST` variable. If the update is intended, a maintainer removes the "
+         "entry from that variable (organization or repository) and re-runs the workflow."),
+    ]
+    return "\n".join(lines)
+
+
+# ----------------------------------------------------------------------- API --
+
+
+class GitHub:
+    def __init__(self, token, repo, api_url):
+        self.token = token
+        self.repo = repo
+        self.api_url = api_url.rstrip("/")
+
+    def request(self, path, params=None, raw=False):
+        query = f"?{urllib.parse.urlencode(params)}" if params else ""
+        request = urllib.request.Request(
+            f"{self.api_url}/repos/{self.repo}/{path}{query}",
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Accept": "application/vnd.github.raw" if raw else "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
+        # Three attempts: a dropped connection or a 5xx is the API, not a verdict.
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(request, timeout=60) as response:
+                    body = response.read()
+                    return body.decode("utf-8", "replace") if raw else json.loads(body)
+            except urllib.error.HTTPError as err:
+                if err.code == 404:
+                    return None
+                if err.code < 500 or attempt == 2:
+                    raise
+            except (urllib.error.URLError, ConnectionError, TimeoutError):
+                if attempt == 2:
+                    raise
+            time.sleep(2 ** attempt)
+        return None
+
+    def pull(self, number):
+        return self.request(f"pulls/{number}") or {}
+
+    def files(self, number, declared):
+        """Every file of the pull request, or None when the API cannot list them all."""
+        files, page = [], 1
+        while True:
+            batch = self.request(f"pulls/{number}/files", {"per_page": 100, "page": page}) or []
+            files += batch
+            if len(batch) < 100:
+                break
+            page += 1
+        # The endpoint stops at 3,000 files: a verdict on part of them is no verdict.
+        if declared is None or len(files) < declared:
+            return None
+        return files
+
+    def merge_base(self, base_sha, head_sha):
+        compare = self.request(f"compare/{base_sha}...{head_sha}", {"per_page": 1}) or {}
+        return (compare.get("merge_base_commit") or {}).get("sha") or base_sha
+
+    def content(self, path, ref):
+        return self.request(f"contents/{urllib.parse.quote(path)}", {"ref": ref}, raw=True)
+
+
+def collect_changes(gh, files, base, head):
+    """(filename, base text, head text) for every changed file a parser reads."""
+    changes = []
+    for entry in files:
+        filename = entry["filename"]
+        if parser_for(filename) is None:
+            continue
+        status = entry.get("status")
+        previous = entry.get("previous_filename") or filename
+        base_text = None if status == "added" else gh.content(previous, base)
+        head_text = None if status == "removed" else gh.content(filename, head)
+        changes.append((filename, base_text, head_text))
+    return changes
+
+
+def write_output(name, value):
+    path = os.environ.get("GITHUB_OUTPUT")
+    if not path:
+        return
+    delimiter = f"EOF_{os.urandom(8).hex()}"
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(f"{name}<<{delimiter}\n{value}\n{delimiter}\n")
+
+
+def main():
+    env = os.environ
+    patterns = parse_denylist(env.get("DENYLIST", ""))
+    dry_run = env.get("DRY_RUN", "false") == "true"
+
+    if not patterns:
+        print("Dependency denylist is empty: nothing to check.")
+        write_output("has-findings", "false")
+        write_output("findings-markdown", "")
+        return 0
+    print("Denied: " + ", ".join(patterns))
+
+    gh = GitHub(env["GH_TOKEN"], env["REPO"], env.get("GITHUB_API_URL", "https://api.github.com"))
+    pull = gh.pull(env["PR_NUMBER"])
+    base_sha = (pull.get("base") or {}).get("sha")
+    head_sha = (pull.get("head") or {}).get("sha")
+    if not base_sha or not head_sha:
+        print("::error::Could not read the pull request's base and head commits.")
+        return 1
+    files = gh.files(env["PR_NUMBER"], pull.get("changed_files"))
+    if files is None:
+        message = ("The pull request has more files than the GitHub API lists (3,000), so its "
+                   "dependencies could not all be checked. Split the pull request.")
+        print("::error::" + message)
+        write_output("has-findings", "true")
+        write_output("findings-markdown", message)
+        return 0 if dry_run else 1
+
+    changes = collect_changes(gh, files, gh.merge_base(base_sha, head_sha), head_sha)
+    print("Checked files: " + (", ".join(name for name, _, _ in changes) or "none"))
+    findings = evaluate(changes, patterns)
+    markdown = render(findings, dry_run)
+    write_output("has-findings", "true" if findings else "false")
+    write_output("findings-markdown", markdown)
+
+    if not findings:
+        print("✅ No denied dependency added or changed.")
+        return 0
+    print(markdown)
+    summary = env.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write("## Dependency Denylist\n\n" + markdown + "\n")
+    if dry_run:
+        print(f"::notice::DRY RUN — {len(findings)} denied dependency change(s) reported, not failing.")
+        return 0
+    print(f"::error::{len(findings)} denied dependency change(s). See the PR validation comment.")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

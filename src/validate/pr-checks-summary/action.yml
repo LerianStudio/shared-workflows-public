@@ -30,6 +30,12 @@ inputs:
     description: Result of commit signature validation
     required: false
     default: skipped
+  dependency-denylist-result:
+    description: >-
+      Result of the dependency denylist check (src/validate/dependency-denylist).
+      `skipped`, the default, omits the row.
+    required: false
+    default: skipped
   breaking-change-result:
     description: Result of breaking change guard
     required: false
@@ -83,6 +89,7 @@ runs:
         LABEL_RESULT: ${{ inputs.label-result }}
         METADATA_RESULT: ${{ inputs.metadata-result }}
         COMMIT_SIGNATURES_RESULT: ${{ inputs.commit-signatures-result }}
+        DEPENDENCY_DENYLIST_RESULT: ${{ inputs.dependency-denylist-result }}
         BREAKING_CHANGE_RESULT: ${{ inputs.breaking-change-result }}
         BLOCKING_CHECKS_RESULT: ${{ inputs.blocking-checks-result }}
         DRY_RUN: ${{ inputs.dry-run }}
@@ -112,6 +119,9 @@ runs:
           echo "| PR Description | $(icon "$DESCRIPTION_RESULT") ${DESCRIPTION_RESULT} |"
           if [ "$COMMIT_SIGNATURES_RESULT" != "skipped" ]; then
             echo "| Commit Signatures | $(icon "$COMMIT_SIGNATURES_RESULT") ${COMMIT_SIGNATURES_RESULT} |"
+          fi
+          if [ "$DEPENDENCY_DENYLIST_RESULT" != "skipped" ]; then
+            echo "| Dependency Denylist | $(icon "$DEPENDENCY_DENYLIST_RESULT") ${DEPENDENCY_DENYLIST_RESULT} |"
           fi
           if [ "$BREAKING_CHANGE_RESULT" != "skipped" ]; then
             echo "| Breaking Change Guard | $(icon "$BREAKING_CHANGE_RESULT") ${BREAKING_CHANGE_RESULT} |"

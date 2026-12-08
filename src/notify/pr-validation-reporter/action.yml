@@ -40,6 +40,19 @@ inputs:
       commits are clickable where the verdict is read instead of only inside the job summary.
     required: false
     default: ""
+  dependency-denylist-result:
+    description: >-
+      Result of the dependency denylist check (src/validate/dependency-denylist).
+      `skipped`, the default, omits the row, so a caller that does not run it gets the
+      comment it had. When supplied, `failure` is a blocking failure.
+    required: false
+    default: skipped
+  dependency-denylist-detail:
+    description: >-
+      The check's `findings-markdown` output: each denied dependency the pull request adds
+      or changes. Shown under the table when the check failed.
+    required: false
+    default: ""
   breaking-change-result:
     description: Result of breaking change guard (success/failure/cancelled/skipped)
     required: false
@@ -95,6 +108,8 @@ runs:
         METADATA_RESULT: ${{ inputs.metadata-result }}
         COMMIT_SIGNATURES_RESULT: ${{ inputs.commit-signatures-result }}
         COMMIT_SIGNATURES_DETAIL: ${{ inputs.commit-signatures-detail }}
+        DEPENDENCY_DENYLIST_RESULT: ${{ inputs.dependency-denylist-result }}
+        DEPENDENCY_DENYLIST_DETAIL: ${{ inputs.dependency-denylist-detail }}
         BREAKING_CHANGE_RESULT: ${{ inputs.breaking-change-result }}
         BLOCKING_CHECKS_RESULT: ${{ inputs.blocking-checks-result }}
       with:
@@ -106,6 +121,9 @@ runs:
             { label: 'PR Description', result: process.env.DESCRIPTION_RESULT,   blocking: true  },
             ...(process.env.COMMIT_SIGNATURES_RESULT !== 'skipped'
               ? [{ label: 'Commit Signatures', result: process.env.COMMIT_SIGNATURES_RESULT, blocking: true }]
+              : []),
+            ...((process.env.DEPENDENCY_DENYLIST_RESULT || 'skipped') !== 'skipped'
+              ? [{ label: 'Dependency Denylist', result: process.env.DEPENDENCY_DENYLIST_RESULT, blocking: true }]
               : []),
             { label: 'PR Size',        result: process.env.SIZE_RESULT,          blocking: false },
             { label: 'Auto Labels',    result: process.env.LABEL_RESULT,         blocking: false },
@@ -161,6 +179,16 @@ runs:
           if (signatureDetail && process.env.COMMIT_SIGNATURES_RESULT === 'failure') {
             body += `<details open>\n<summary><strong>Commit Signatures</strong></summary>\n\n`;
             body += `${signatureDetail}\n\n`;
+            body += `</details>\n\n`;
+          }
+
+          // Which denied dependencies the pull request adds or moves, and the way through.
+          if (process.env.DEPENDENCY_DENYLIST_RESULT === 'failure') {
+            const denylistDetail = (process.env.DEPENDENCY_DENYLIST_DETAIL || '').trim();
+            body += `<details open>\n<summary><strong>Dependency Denylist</strong></summary>\n\n`;
+            body += denylistDetail
+              ? `${denylistDetail}\n\n`
+              : `The dependency denylist check could not run (for example, the API failed), so it fails closed. See the workflow run below for the error.\n\n`;
             body += `</details>\n\n`;
           }
 

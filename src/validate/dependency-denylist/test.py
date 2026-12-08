@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Tests for check.py: the denylist, the parsers and the verdict, without the API."""
+
+import importlib.util
+import os
+import unittest
+
+spec = importlib.util.spec_from_file_location(
+    "check", os.path.join(os.path.dirname(os.path.abspath(__file__)), "check.py")
+)
+check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check)
+
+HASHICORP = check.parse_denylist("hashicorp/*, github.com/hashicorp/*")
+
+
+def names(deps):
+    return {(eco, name): sorted(versions) for (eco, name), versions in deps.items()}
+
+
+class DenylistTest(unittest.TestCase):
+    def test_comma_separated_trimmed_lowercase(self):
+        self.assertEqual(check.parse_denylist(" HashiCorp/* ,lodash,, "), ["hashicorp/*", "lodash"])
+        self.assertEqual(check.parse_denylist(""), [])
+
+    def test_prefixes_are_optional(self):
+        patterns = check.parse_denylist("hashicorp/*")
+        for name in ("hashicorp/aws", "registry.terraform.io/hashicorp/aws", "github.com/hashicorp/vault/api",
+                     "docker.io/hashicorp/vault", "HashiCorp/Vault"):
+            with self.subTest(name=name):
+                self.assertEqual(check.denied_by(name, patterns), "hashicorp/*")
+
+    def test_scoped_npm_and_plain_names(self):
+        patterns = check.parse_denylist("@evil/*,left-pad")
+        self.assertEqual(check.denied_by("@evil/pkg", patterns), "@evil/*")
+        self.assertEqual(check.denied_by("left-pad", patterns), "left-pad")
+        self.assertIsNone(check.denied_by("left-pad-2", patterns))
+
+    def test_no_partial_owner_match(self):
+        self.assertIsNone(check.denied_by("hashicorpx/aws", HASHICORP))
+        self.assertIsNone(check.denied_by("integrations/github", HASHICORP))
+
+
+class ParserTest(unittest.TestCase):
+    def test_go_mod(self):
+        text = """module example.com/x
+
+go 1.24
+
+require github.com/hashicorp/vault/api v1.16.0
+
+require (
+\tgithub.com/hashicorp/go-retryablehttp v0.7.7 // indirect
+\tgithub.com/stretchr/testify v1.10.0
+)
+
+replace github.com/a/b => github.com/hashicorp/fork v1.0.0
+"""
+        deps = names(check.parse_go_mod(text))
+        self.assertEqual(deps[("go", "github.com/hashicorp/vault/api")], ["v1.16.0"])
+        self.assertEqual(deps[("go", "github.com/hashicorp/go-retryablehttp")], ["v0.7.7"])
+        self.assertEqual(deps[("go", "github.com/hashicorp/fork")], ["v1.0.0"])
+        self.assertIn(("go", "github.com/stretchr/testify"), deps)
+
+    def test_terraform_required_providers_and_modules(self):
+        text = '''
+terraform {
+  required_version = ">= 1.6.0"
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.0"
+    }
+    proxmox = { source = "bpg/proxmox", version = "0.66.1" }
+  }
+}
+
+module "vpc" {
+  source  = "terraform-aws-modules/vpc/aws"
+  version = "5.8.1"
+}
+
+module "local" {
+  source = "./modules/x"
+}
+
+module "git" {
+  # a comment with { braces }
+  source = "git::https://github.com/hashicorp/terraform-aws-consul.git//modules/x?ref=v0.11.0"
+}
+'''
+        deps = names(check.parse_terraform(text))
+        self.assertEqual(deps[("terraform", "hashicorp/aws")], ["~> 5.0"])
+        self.assertEqual(deps[("terraform", "bpg/proxmox")], ["0.66.1"])
+        self.assertEqual(deps[("terraform", "terraform-aws-modules/vpc/aws")], ["5.8.1"])
+        self.assertEqual(deps[("terraform", "github.com/hashicorp/terraform-aws-consul")], ["v0.11.0"])
+        self.assertNotIn(("terraform", "./modules/x"), deps)
+
+    def test_terraform_lock(self):
+        text = '''
+provider "registry.terraform.io/hashicorp/aws" {
+  version     = "5.80.0"
+  constraints = "~> 5.0"
+  hashes = [
+    "h1:abc=",
+  ]
+}
+'''
+        deps = names(check.parse_terraform_lock(text))
+        self.assertEqual(deps[("terraform", "registry.terraform.io/hashicorp/aws")], ["5.80.0"])
+
+    def test_dockerfile(self):
+        text = """FROM --platform=$BUILDPLATFORM golang:1.24 AS build
+FROM hashicorp/vault:1.18@sha256:abc AS vault
+FROM build AS final
+FROM scratch
+FROM ${BASE}
+"""
+        deps = names(check.parse_dockerfile(text))
+        self.assertEqual(deps[("docker", "hashicorp/vault")], ["1.18@sha256:abc"])
+        self.assertEqual(deps[("docker", "golang")], ["1.24"])
+        self.assertNotIn(("docker", "build"), deps)
+        self.assertNotIn(("docker", "scratch"), deps)
+
+    def test_workflow_compose_values_and_helmfile(self):
+        workflow = """jobs:
+  plan:
+    services:
+      vault:
+        image: hashicorp/vault:1.15
+    steps:
+      - uses: actions/checkout@abc # v4
+      - uses: hashicorp/setup-terraform@dfe3c3f # v4.0.1
+      - uses: ./local
+      - uses: docker://hashicorp/packer:1.11
+"""
+        deps = names(check.parse_yaml(workflow, ".github/workflows/plan.yml"))
+        self.assertEqual(deps[("actions", "hashicorp/setup-terraform")], ["dfe3c3f"])
+        self.assertEqual(deps[("docker", "hashicorp/vault")], ["1.15"])
+        self.assertEqual(deps[("docker", "hashicorp/packer")], ["1.11"])
+        self.assertNotIn(("actions", "./local"), deps)
+
+        values = """vault:
+  image:
+    repository: hashicorp/vault
+    tag: "1.17.6"
+    pullPolicy: IfNotPresent
+"""
+        self.assertEqual(names(check.parse_yaml(values, "values.yaml"))[("docker", "hashicorp/vault")], ["1.17.6"])
+
+        helmfile = """releases:
+  - name: consul
+    chart: hashicorp/consul
+    version: 1.6.1
+"""
+        self.assertEqual(names(check.parse_yaml(helmfile, "helmfile.yaml"))[("helm", "hashicorp/consul")], ["1.6.1"])
+
+    def test_uses_outside_workflows_is_not_an_action(self):
+        deps = names(check.parse_yaml("x:\n  uses: hashicorp/a@v1\n", "values.yaml"))
+        self.assertNotIn(("actions", "hashicorp/a"), deps)
+
+    def test_npm_files(self):
+        package = '{"dependencies": {"@hashicorp/ui": "^1.0.0"}, "devDependencies": {"jest": "29"}}'
+        self.assertEqual(names(check.parse_package_json(package))[("npm", "@hashicorp/ui")], ["^1.0.0"])
+        lock = '{"packages": {"": {}, "node_modules/@hashicorp/ui": {"version": "1.0.3"}}}'
+        self.assertEqual(names(check.parse_package_lock(lock))[("npm", "@hashicorp/ui")], ["1.0.3"])
+        yarn = '"@hashicorp/ui@^1.0.0", "@hashicorp/ui@^1.0.1":\n  version "1.0.3"\n'
+        self.assertEqual(names(check.parse_yarn_lock(yarn))[("npm", "@hashicorp/ui")], ["1.0.3"])
+        pnpm = "lockfileVersion: '9.0'\n\npackages:\n\n  '@hashicorp/ui@1.0.3':\n    resolution: {}\n"
+        self.assertEqual(names(check.parse_pnpm_lock(pnpm))[("npm", "@hashicorp/ui")], ["1.0.3"])
+
+    def test_requirements(self):
+        deps = names(check.parse_requirements("hvac==2.3.0  # vault client\n-r other.txt\nrequests\n"))
+        self.assertEqual(deps[("python", "hvac")], ["==2.3.0"])
+        self.assertEqual(deps[("python", "requests")], [""])
+
+    def test_parser_selection(self):
+        self.assertIsNotNone(check.parser_for("svc/go.mod"))
+        self.assertIsNotNone(check.parser_for("infra/main.tf"))
+        self.assertIsNotNone(check.parser_for("Dockerfile.dev"))
+        self.assertIsNotNone(check.parser_for("charts/x/values.yaml"))
+        self.assertIsNone(check.parser_for("README.md"))
+        self.assertIsNone(check.parser_for("main.go"))
+
+    def test_unparsable_file_is_skipped(self):
+        self.assertEqual(check.parse("package.json", "{not json"), {})
+
+
+class EvaluateTest(unittest.TestCase):
+    TF_OLD = 'terraform {\n  required_providers {\n    aws = { source = "hashicorp/aws", version = "~> 5.0" }\n  }\n}\n'
+    TF_NEW = TF_OLD.replace("~> 5.0", "~> 6.0")
+
+    def test_existing_pin_left_alone(self):
+        # A change elsewhere in the file keeps the frozen version: not a finding.
+        head = self.TF_OLD + 'resource "x" "y" {}\n'
+        self.assertEqual(check.evaluate([("main.tf", self.TF_OLD, head)], HASHICORP), [])
+
+    def test_version_bump_is_denied(self):
+        findings = check.evaluate([("main.tf", self.TF_OLD, self.TF_NEW)], HASHICORP)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["name"], "hashicorp/aws")
+        self.assertEqual(findings[0]["before"], ["~> 5.0"])
+        self.assertEqual(findings[0]["after"], ["~> 6.0"])
+
+    def test_new_dependency_is_denied(self):
+        findings = check.evaluate([("go.mod", None, "require github.com/hashicorp/vault/api v1.16.0\n")], HASHICORP)
+        self.assertEqual([f["name"] for f in findings], ["github.com/hashicorp/vault/api"])
+        self.assertEqual(findings[0]["before"], [])
+
+    def test_removal_is_allowed(self):
+        self.assertEqual(check.evaluate([("main.tf", self.TF_OLD, None)], HASHICORP), [])
+
+    def test_other_packages_pass(self):
+        old = "require github.com/stretchr/testify v1.9.0\n"
+        new = "require github.com/stretchr/testify v1.10.0\n"
+        self.assertEqual(check.evaluate([("go.mod", old, new)], HASHICORP), [])
+
+    def test_lock_bump_is_denied(self):
+        old = 'provider "registry.terraform.io/hashicorp/aws" {\n  version = "5.80.0"\n}\n'
+        new = old.replace("5.80.0", "5.81.0")
+        findings = check.evaluate([(".terraform.lock.hcl", old, new)], HASHICORP)
+        self.assertEqual(findings[0]["after"], ["5.81.0"])
+
+    def test_render(self):
+        findings = check.evaluate([("main.tf", self.TF_OLD, self.TF_NEW)], HASHICORP)
+        md = check.render(findings)
+        self.assertIn("| `hashicorp/aws` (terraform) | `main.tf` | `~> 5.0` | `~> 6.0` | `hashicorp/*` |", md)
+        self.assertIn("DEPENDENCY_DENYLIST", md)
+        self.assertNotIn("DRY RUN", md)
+        self.assertIn("DRY RUN", check.render(findings, dry_run=True))
+        self.assertEqual(check.render([]), "")
+
+    def test_pipe_in_name_does_not_break_the_table(self):
+        md = check.render([{"file": "f", "ecosystem": "npm", "name": "a|b", "pattern": "a*",
+                            "before": [], "after": ["1"]}])
+        self.assertIn("`a\\|b`", md)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)
