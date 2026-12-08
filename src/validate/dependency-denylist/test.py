@@ -207,6 +207,19 @@ server:
         same = names(check.parse_requirements("hvac >=2.0,<3.0\n"))
         self.assertEqual(same[("python", "hvac")], deps[("python", "hvac")])
 
+    def test_requirements_ignore_hashes_continuations_and_parentheses(self):
+        # Hash pinning, a continuation and parentheses change no version.
+        plain = names(check.parse_requirements("hvac==2.3.0\n"))[("python", "hvac")]
+        for text in ("hvac==2.3.0 \\\n    --hash=sha256:abc \\\n    --hash=sha256:def\n",
+                     "hvac==2.3.0 --hash=sha256:abc\n",
+                     "hvac (==2.3.0)\n"):
+            with self.subTest(text=text):
+                self.assertEqual(names(check.parse_requirements(text))[("python", "hvac")], plain)
+        self.assertEqual(names(check.parse_requirements("hvac (>=2.0, <3.0)\n"))[("python", "hvac")],
+                         names(check.parse_requirements("hvac (<3.0,>=2.0)\n"))[("python", "hvac")])
+        direct = names(check.parse_requirements("consul @ git+https://x/consul-py@v1.2 --hash=sha256:abc \\\n"))
+        self.assertEqual(direct[("python", "consul")], ["git+https://x/consul-py@v1.2"])
+
     def test_parser_selection(self):
         self.assertIsNotNone(check.parser_for("svc/go.mod"))
         self.assertIsNotNone(check.parser_for("infra/main.tf"))

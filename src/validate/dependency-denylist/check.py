@@ -202,14 +202,15 @@ def parse_requirements(text):
         match = re.match(r"^([A-Za-z0-9_.\-]+)(\[[^\]]*\])?\s*(.*)$", line)
         if not match:
             continue
-        # The whole specifier set (clauses sorted, spaces dropped) or a direct
-        # reference's URL, so widening `>=2,<3` or moving a git ref is a change.
-        # An environment marker after `;` is not part of the version.
+        # Every specifier clause, sorted, or a direct reference's URL, so widening
+        # `>=2,<3` or moving a git ref is a change. Pip options (`--hash=`), a
+        # continuation `\`, parentheses and the marker after `;` are not the version.
         spec = match.group(3).split(";", 1)[0].strip()
         if spec.startswith("@"):
-            version = spec[1:].strip()
+            version = (spec[1:].split() or [""])[0]
         else:
-            version = ",".join(sorted(c for c in re.sub(r"\s+", "", spec).split(",") if c))
+            clauses = re.findall(r"(===|==|~=|>=|<=|!=|>|<)\s*([^\s,;()\\]+)", spec.split(" --", 1)[0])
+            version = ",".join(sorted(op + value for op, value in clauses))
         add(deps, "python", match.group(1).lower(), version)
     return deps
 
