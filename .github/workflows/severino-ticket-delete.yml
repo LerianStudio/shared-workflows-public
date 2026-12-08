@@ -1,0 +1,77 @@
+name: Severino Ticket Delete
+
+# Deletes the Severino card of a chart review ticket when its pull request is closed without a
+# merge: Hob-bot replies `@Severino delete` in the ticket's thread. The tickets are the ones
+# severino-ticket posts for chart-bump-automerge.yml, chart-bump-merge.yml and
+# helm-update-chart.yml; a pull request without the ticket label is skipped, so the caller can
+# run this on every closed pull request.
+#
+# workflow_call only. The caller triggers it on `pull_request_target: closed` (or `pull_request`)
+# and passes the number; this file never reads the event payload (runs-on reads the
+# repository's visibility, to keep public repositories on public runners). Nothing from the pull
+# request is checked out or executed. See docs/severino-ticket-delete.md.
+
+on:
+  workflow_call:
+    inputs:
+      pr_number:
+        description: Closed pull request whose ticket is deleted
+        required: true
+        type: number
+      slack_channel:
+        description: "Slack channel the tickets were posted to: an ID, or a #name Hob-bot can see"
+        required: true
+        type: string
+      ticket_label:
+        description: Label severino-ticket adds once a ticket was sent; a pull request without it is skipped
+        required: false
+        type: string
+        default: 'severino-ticket-sent'
+      dry_run:
+        description: Find the tickets and print what would be deleted; post nothing
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      HOB_BOT_SLACK_TOKEN:
+        description: "Hob-bot's Slack bot token (chat:write, channels:history; channels:read for a #name channel)"
+        required: true
+      SLACK_BOT_SEVERINO:
+        description: Slack user ID of Severino
+        required: true
+    outputs:
+      deleted:
+        description: How many cards Severino confirmed deleted
+        value: ${{ jobs.delete.outputs.deleted }}
+
+# Least privilege: read by default, escalate per job.
+permissions:
+  contents: read
+
+jobs:
+  delete:
+    name: Delete Severino card
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    # Same group as the ticket senders in chart-bump-automerge.yml and chart-bump-merge.yml: a
+    # ticket still being sent finishes first, so its thread is found and deleted.
+    concurrency:
+      group: chart-bump-ticket-${{ github.repository }}-${{ inputs.pr_number }}
+      cancel-in-progress: false
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      deleted: ${{ steps.delete.outputs.deleted }}
+    steps:
+      - name: Delete Severino card
+        id: delete
+        uses: LerianStudio/shared-workflows-public/src/notify/severino-ticket-delete@v1
+        with:
+          github-token: ${{ github.token }}
+          pr-number: ${{ inputs.pr_number }}
+          slack-bot-token: ${{ secrets.HOB_BOT_SLACK_TOKEN }}
+          bot-mention: ${{ secrets.SLACK_BOT_SEVERINO }}
+          slack-channel: ${{ inputs.slack_channel }}
+          ticket-label: ${{ inputs.ticket_label }}
+          dry-run: ${{ inputs.dry_run }}
