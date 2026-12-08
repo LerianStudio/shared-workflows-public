@@ -1277,16 +1277,19 @@ jobs:
       # The Severino mention becomes the PR review ticket. It goes through the severino-ticket
       # composite, as in chart-bump-automerge.yml: one ticket per PR, the review label, and, with
       # ticket_classification / ticket_agent, the label reply and the agent tag in its thread.
-      # Callers withhold the mention for mainline updates (chart-bump-automerge.yml tickets those),
-      # so in practice only a legacy patch reaches here with it.
+      # Only a run that resolved to a maintenance line sends it. A mainline PR is left to
+      # chart-bump-automerge.yml, which tickets only a bump that is not routine: the composite's
+      # needs-human-review label would keep a routine mainline bump off auto-merge, and a legacy
+      # payload can resolve to main (is_legacy=false) when the caller still passes the mention.
       - name: Resolve Severino ticket
         id: severino
         if: ${{ inputs.slack_notification && steps.commit.outputs.has_changes == 'true' }}
         env:
           BOT_MENTION: ${{ inputs.slack_bot_mention || secrets.SLACK_BOT_SEVERINO }}
+          IS_LEGACY: ${{ steps.base.outputs.is_legacy }}
           PR_URL: ${{ steps.push-pr.outputs.pr_url }}
         run: |
-          if [ -z "$BOT_MENTION" ]; then
+          if [ -z "$BOT_MENTION" ] || [ "$IS_LEGACY" != "true" ]; then
             echo "send=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -1305,7 +1308,7 @@ jobs:
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           pr-number: ${{ steps.severino.outputs.pr_number }}
-          reason: ${{ steps.base.outputs.is_legacy == 'true' && format('legacy patch for the {0} maintenance line', steps.base.outputs.resolved_base) || '' }}
+          reason: ${{ format('legacy patch for the {0} maintenance line', steps.base.outputs.resolved_base) }}
           chart: ${{ steps.payload.outputs.chart }}
           slack-bot-token: ${{ secrets.SLACK_BOT_TOKEN_HELM }}
           bot-mention: ${{ inputs.slack_bot_mention || secrets.SLACK_BOT_SEVERINO }}
