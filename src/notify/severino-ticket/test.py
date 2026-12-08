@@ -24,7 +24,8 @@ OPEN_PR = {
     "headRefName": "update/midaz/v3.5.0-20261130120000",
     "labels": [{"name": "chart-bump"}],
 }
-SLACK_OK = {"ok": True, "ts": "1.2"}
+# chat.postMessage answers with the channel ID, whatever form SLACK_CHANNEL took.
+SLACK_OK = {"ok": True, "channel": "C0DEVOPS", "ts": "1.2"}
 
 GH_STUB = """#!/usr/bin/env bash
 dir="$(dirname "$0")"
@@ -313,6 +314,30 @@ class SeverinoTicket(unittest.TestCase):
         self.assertEqual([p["text"] for p in r.posts[1:]], ["<@U0SEVERINO> label operational-excellence"])
         self.assertIn("::warning::Severino refused", r.stdout)
         self.assertNotIn("Label inválida", r.stdout)
+
+    def test_thread_uses_the_channel_id_slack_returned(self):
+        r = run(CLASSIFICATION="operational-excellence", AGENT="U0NORO", SLACK_CHANNEL="#devops-team")
+        self.assertEqual(r.code, 0, r.stdout + r.stderr)
+        self.assertEqual(r.posts[0]["channel"], "#devops-team")
+        for post in r.posts[1:]:
+            self.assertEqual(post["channel"], "C0DEVOPS")
+        reads = [c for c in r.curl if "https://slack.com/api/conversations.replies" in c]
+        self.assertTrue(reads)
+        for c in reads:
+            self.assertIn("channel=C0DEVOPS", c)
+        self.assertNotIn("::warning::", r.stdout)
+
+    def test_no_channel_in_the_post_answer_skips_the_follow_up(self):
+        r = run(AGENT="U0NORO", slack={"ok": True, "ts": "1.2"})
+        self.assertEqual(r.code, 0, r.stdout + r.stderr)
+        self.assertEqual(len(r.posts), 1)
+        self.assertIn("no message ts or channel", r.stdout)
+
+    def test_other_read_errors_do_not_blame_the_scope(self):
+        r = run(AGENT="U0NORO", replies={"ok": False, "error": "channel_not_found"})
+        self.assertEqual(r.code, 0, r.stdout + r.stderr)
+        self.assertIn("channel_not_found", r.stdout)
+        self.assertNotIn("channels:history", r.stdout)
 
     def test_missing_history_scope_is_a_warning(self):
         r = run(AGENT="U0NORO", replies={"ok": False, "error": "missing_scope"})

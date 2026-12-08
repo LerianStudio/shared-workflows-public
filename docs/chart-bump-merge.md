@@ -138,7 +138,7 @@ A private repository whose `base_branch` ruleset requires status checks needs, b
 | `ticket_label` | string | no | `severino-ticket-sent` | Marks a pull request whose ticket was sent; the sweep skips it |
 | `ticket_classification` | string | no | `''` | Severino label sent in the ticket thread once the card is confirmed (`@Severino label <it>`); see [severino-ticket](../src/notify/severino-ticket/README.md#follow-up-label-and-review-agent) |
 | `ticket_agent` | string | no | `''` | Slack user id of the agent tagged last in the ticket thread to review the pull request (Noro) |
-| `slack_channel` | string | yes | — | Slack channel ID the Severino mention goes to |
+| `slack_channel` | string | yes | — | Slack channel the Severino mention goes to: an ID, or a `#name` for a public channel |
 | `dry_run` | boolean | no | `false` | Every read runs and the run logs what it would do: no merge, no comment, no pull request closed, and the tickets print their message without sending it or adding a label |
 
 ## Secrets
