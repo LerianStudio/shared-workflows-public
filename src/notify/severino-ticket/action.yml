@@ -23,7 +23,7 @@ inputs:
     description: 'Slack user ID of Severino'
     required: true
   slack-channel:
-    description: 'Slack channel the mention goes to: an ID or a #name'
+    description: 'Slack channel the mention goes to: an ID, or a #name for a public channel'
     required: true
   ticket-label:
     description: 'Dedupe label, added once Slack accepted the ticket: a pull request carrying it gets no second ticket'
