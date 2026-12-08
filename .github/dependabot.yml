@@ -107,7 +107,6 @@ updates:
       # Notification actions (Slack, Discord)
       notifications:
         patterns:
-          - "rtCamp/action-slack-notify"
           - "SethCohen/github-releases-to-discord"
         update-types:
           - "major"
