@@ -103,8 +103,9 @@ if ! [[ "$CHANNEL_ID" =~ ^[CG][A-Z0-9]{2,}$ ]]; then
   fi
 fi
 
-# Every root of this pull request's tickets, oldest first.
-MARK="helm chart PR review | <${PR_URL}>"
+# Every root of this pull request's tickets, oldest first. Slack stores the link as <url>, or
+# as <url|label> when a person (or a client that formats links) posted the ticket.
+MARK="helm chart PR review | <${PR_URL}"
 roots='[]'
 cursor=""
 for _ in $(seq "$MAX_PAGES"); do
@@ -112,7 +113,7 @@ for _ in $(seq "$MAX_PAGES"); do
     --data-urlencode "oldest=${OLDEST}" --data-urlencode "limit=200" ${cursor:+--data-urlencode "cursor=${cursor}"})
   read_or_die "the channel history" "$resp" "channels:history (groups:history for a private channel)"
   roots=$(jq -c --argjson acc "$roots" --arg mark "$MARK" \
-    '$acc + [.messages[] | select((.text // "") | contains($mark)) | {ts, reactions: [(.reactions // [])[].name]}]' <<<"$resp")
+    '$acc + [.messages[] | select((.text // "") | contains($mark + ">") or contains($mark + "|")) | {ts, reactions: [(.reactions // [])[].name]}]' <<<"$resp")
   cursor=$(jq -r '.response_metadata.next_cursor // ""' <<<"$resp")
   [ -z "$cursor" ] && break
 done

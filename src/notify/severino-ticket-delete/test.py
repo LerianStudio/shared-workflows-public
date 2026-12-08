@@ -155,6 +155,18 @@ class SeverinoTicketDelete(unittest.TestCase):
         self.assertEqual(r.posts, [])
         self.assertIn("No Severino ticket", r.stdout)
 
+    def test_labelled_link_matches(self):
+        root = {**ROOT, "text": f"<@U0SEVERINO> helm chart PR review | <{PR_URL}|github.com/o/r/pull/7> | Chart: midaz"}
+        r = run(history={"ok": True, "messages": [root]})
+        self.assertEqual([p["thread_ts"] for p in r.posts], ["10.1"])
+
+    def test_longer_pr_number_does_not_match(self):
+        for link in (f"<{PR_URL}0>", f"<{PR_URL}0|x>"):
+            with self.subTest(link=link):
+                root = {**ROOT, "text": f"<@U0SEVERINO> helm chart PR review | {link} | Chart: midaz"}
+                r = run(history={"ok": True, "messages": [root]})
+                self.assertEqual(r.posts, [])
+
     def test_every_open_ticket_of_the_pr_is_deleted(self):
         second = {**ROOT, "ts": "11.1"}
         r = run(history={"ok": True, "messages": [second, ROOT]})
