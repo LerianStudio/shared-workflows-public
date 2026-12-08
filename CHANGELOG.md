@@ -1,5 +1,18 @@
 # Shared-workflows-public Changelog
 
+## [1.29.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.29.0)
+
+✨ Features:
+- `helm-update-chart` accepts two new optional inputs, `ticket_classification` and `ticket_agent`, which set the label reply and the agent tag on the Severino review ticket. Both default to empty, so existing callers need no changes. (#107, @bedatty)
+
+🔄 Behavior changes:
+- `helm-update-chart` now sends the Severino review ticket through `severino-ticket`. It no longer posts a Severino mention for a mainline PR, whatever its `base_branch`, even when it receives a bot mention. (#107, @bedatty)
+- A maintenance-line PR handled by `helm-update-chart` now also gets the `needs-human-review` and `severino-ticket-sent` labels. Maintenance lines are still not auto-merged. (#107, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.28.1...v1.29.0)
+
+---
+
 ## [1.28.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.28.1)
 
 🛠️ Fixes:
