@@ -78,9 +78,17 @@ on:
         type: string
         required: false
       slack_bot_mention:
-        description: 'Slack bot user ID for Jira ticket creation (e.g., U1234567890 for @Severino). Falls back to SLACK_BOT_SEVERINO org variable.'
+        description: 'Slack bot user ID for the review ticket of a legacy patch (e.g., U1234567890 for @Severino); a mainline PR gets no ticket here (chart-bump-automerge tickets those). Falls back to SLACK_BOT_SEVERINO org variable.'
         type: string
         required: false
+      ticket_classification:
+        description: "Severino label the review ticket's thread asks for (e.g. operational-excellence); empty skips the label reply. See src/notify/severino-ticket"
+        type: string
+        default: ''
+      ticket_agent:
+        description: 'Slack user ID of the agent tagged in the ticket thread to review the PR (e.g. U0CJ1U7KDFW for Noro); empty tags nobody'
+        type: string
+        default: ''
     secrets:
       APP_ID:
         description: 'GitHub App ID for token generation'
@@ -1142,10 +1150,8 @@ jobs:
           WORKFLOW_NUM: ${{ github.run_number }}
           BASE_BRANCH: ${{ steps.base.outputs.resolved_base }}
           MENTION_GROUP: ${{ inputs.slack_mention_group || secrets.SLACK_GROUP_DEVOPS_SRE }}
-          SLACK_CHANNEL: ${{ inputs.slack_channel || secrets.SLACK_CHANNEL_DEVOPS }}
           NOTIFICATION_CHANNEL: ${{ inputs.slack_notification_channel || secrets.SLACK_CHANNEL_DEVOPS_NOTIFICATIONS || inputs.slack_channel || secrets.SLACK_CHANNEL_DEVOPS }}
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN_HELM }}
-          BOT_MENTION: ${{ inputs.slack_bot_mention || secrets.SLACK_BOT_SEVERINO }}
           IS_LEGACY: ${{ steps.base.outputs.is_legacy }}
           VERSION_LINE: ${{ steps.payload.outputs.version_line }}
           UPDATE_APP_VERSION: ${{ steps.payload.outputs.update_app_version }}
@@ -1190,7 +1196,7 @@ jobs:
             {"type": "mrkdwn", "text": "*Version*"}
           ] + [.[] | {"type": "mrkdwn", "text": ("`" + .name + "`")}, {"type": "mrkdwn", "text": ("`" + .version + "`")}]')
 
-          # The card goes to the notification channel; the Severino mention below stays
+          # The card goes to the notification channel; the Severino ticket (next steps) stays
           # in SLACK_CHANNEL, so that channel only carries what becomes a ticket.
 
           # Build complete payload using jq
@@ -1268,28 +1274,47 @@ jobs:
             echo "$SLACK_RESPONSE" | jq .
           fi
 
-          # Send separate message for Severino bot (Jira ticket creation)
-          if [ -n "$BOT_MENTION" ]; then
-            SEVERINO_TEXT="<@${BOT_MENTION}> helm chart PR review | ${PR_URL} | Chart: ${CHART}"
-
-            SEVERINO_PAYLOAD=$(jq -n \
-              --arg channel "${SLACK_CHANNEL}" \
-              --arg text "${SEVERINO_TEXT}" \
-              '{channel: $channel, text: $text}')
-
-            SEVERINO_RESPONSE=$(curl -s -X POST \
-              -H "Authorization: Bearer ${SLACK_BOT_TOKEN}" \
-              -H "Content-type: application/json; charset=utf-8" \
-              --data "$SEVERINO_PAYLOAD" \
-              "https://slack.com/api/chat.postMessage")
-
-            if echo "$SEVERINO_RESPONSE" | jq -e '.ok == true' > /dev/null; then
-              echo "Severino message sent successfully"
-            else
-              echo "::warning::Failed to send Severino message"
-              echo "$SEVERINO_RESPONSE" | jq .
-            fi
+      # The Severino mention becomes the PR review ticket. It goes through the severino-ticket
+      # composite, as in chart-bump-automerge.yml: one ticket per PR, the review label, and, with
+      # ticket_classification / ticket_agent, the label reply and the agent tag in its thread.
+      # Only a run that resolved to a maintenance line sends it. A mainline PR is left to
+      # chart-bump-automerge.yml, which tickets only a bump that is not routine: the composite's
+      # needs-human-review label would keep a routine mainline bump off auto-merge, and a legacy
+      # payload can resolve to main (is_legacy=false) when the caller still passes the mention.
+      - name: Resolve Severino ticket
+        id: severino
+        if: ${{ inputs.slack_notification && steps.commit.outputs.has_changes == 'true' }}
+        env:
+          BOT_MENTION: ${{ inputs.slack_bot_mention || secrets.SLACK_BOT_SEVERINO }}
+          IS_LEGACY: ${{ steps.base.outputs.is_legacy }}
+          PR_URL: ${{ steps.push-pr.outputs.pr_url }}
+        run: |
+          if [ -z "$BOT_MENTION" ] || [ "$IS_LEGACY" != "true" ]; then
+            echo "send=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if ! [[ "$PR_URL" =~ /pull/([0-9]+)$ ]]; then
+            echo "::warning::Could not read the PR number from '${PR_URL}'; the Severino ticket was not sent"
+            echo "send=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "pr_number=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          echo "send=true" >> "$GITHUB_OUTPUT"
+
+      - name: Send Severino review ticket
+        if: ${{ steps.severino.outputs.send == 'true' }}
+        continue-on-error: true
+        uses: LerianStudio/shared-workflows-public/src/notify/severino-ticket@v1
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          pr-number: ${{ steps.severino.outputs.pr_number }}
+          reason: ${{ format('legacy patch for the {0} maintenance line', steps.base.outputs.resolved_base) }}
+          chart: ${{ steps.payload.outputs.chart }}
+          slack-bot-token: ${{ secrets.SLACK_BOT_TOKEN_HELM }}
+          bot-mention: ${{ inputs.slack_bot_mention || secrets.SLACK_BOT_SEVERINO }}
+          slack-channel: ${{ inputs.slack_channel || secrets.SLACK_CHANNEL_DEVOPS }}
+          classification: ${{ inputs.ticket_classification }}
+          agent: ${{ inputs.ticket_agent }}
 
       # A run that fails opens no PR, so the notification above never fires, and dispatch-helm does not
       # follow the run it starts: the red run is seen by nobody. The missing values key guard turns a
