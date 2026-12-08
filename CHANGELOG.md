@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.30.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.30.1)
+
+🛠️ Fixes:
+- `severino-ticket-delete` now also finds a ticket whose link Slack stored with a label (`<url|label>`), just as it does for a ticket a person posted. (#109, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.30.0...v1.30.1)
+
+---
+
 ## [1.30.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.30.0)
 
 ✨ Features:
