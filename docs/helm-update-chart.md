@@ -9,7 +9,7 @@ Reusable workflow that consumes the dispatch payload produced by [dispatch-helm]
 
 It sets `Chart.yaml` `appVersion` to the highest component version, unless the payload carries `update_app_version: false`: then a release of a secondary component bumps image tags only, and the check that refuses to roll the mainline `appVersion` back is skipped for it.
 
-The Slack notification is two messages: the update card, and a Severino mention that becomes a review ticket. The mention goes to `slack_channel` / `SLACK_CHANNEL_DEVOPS`. The card, and the failure card of a run that opened no PR, go to `slack_notification_channel` / `SLACK_CHANNEL_DEVOPS_NOTIFICATIONS` when one is set, and to the same channel as the mention otherwise.
+The Slack notification is two messages: the update card, and a Severino mention that becomes a review ticket. The mention goes to `slack_channel` / `SLACK_CHANNEL_DEVOPS` through the [`severino-ticket`](../src/notify/severino-ticket/README.md) composite: one ticket per PR, the `needs-human-review` and `severino-ticket-sent` labels on the PR and, with `ticket_classification` / `ticket_agent`, the label reply and the agent tag in the ticket thread. A legacy patch carries `Reason: legacy patch for the <branch> maintenance line`. Without a bot mention (callers withhold it for mainline updates, which chart-bump-automerge tickets) no ticket is sent, and a failed ticket never fails the run. The card, and the failure card of a run that opened no PR, go to `slack_notification_channel` / `SLACK_CHANNEL_DEVOPS_NOTIFICATIONS` when one is set, and to the same channel as the mention otherwise.
 
 For every component it updates the image tag in `values.yaml` — `<values_key>.image.tag` for the usual nested layout, or the root `image.tag` for a chart annotated `lerian.studio/chart-type: single-service` that keeps its image at the values root (a stray top-level `<values_key>:` block from older runs is removed) — sets `Chart.yaml` `appVersion` to the highest component version, appends newly detected environment variables to the component `configmap.yaml` or `secret.yaml`, and optionally refreshes the README compatibility matrix. It does not push chart updates directly to the base branch — the result is always a PR. The one write outside a PR is seeding a new legacy chart line branch (see below).
 
@@ -48,6 +48,8 @@ When the payload is flagged as a legacy patch, the PR is routed to a **chart lin
 | `slack_notification_channel` | Slack channel ID for the update and failure cards. Falls back to `SLACK_CHANNEL_DEVOPS_NOTIFICATIONS`, then to the Severino channel. | no | — |
 | `slack_mention_group` | Slack user group to mention. Falls back to `SLACK_GROUP_DEVOPS_SRE`. | no | — |
 | `slack_bot_mention` | Slack bot user ID for ticket creation. Falls back to `SLACK_BOT_SEVERINO`. | no | — |
+| `ticket_classification` | Severino label the ticket thread asks for (e.g. `operational-excellence`); empty skips the label reply. | no | `''` |
+| `ticket_agent` | Slack user ID of the agent tagged in the ticket thread to review the PR (e.g. Noro); empty tags nobody. | no | `''` |
 
 ## Secrets
 
