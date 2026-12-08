@@ -199,9 +199,18 @@ def parse_requirements(text):
         line = raw.split("#", 1)[0].strip()
         if not line or line.startswith("-"):
             continue
-        match = re.match(r"^([A-Za-z0-9_.\-]+)(\[[^\]]*\])?\s*(?:(===|==|~=|>=|<=|!=|>|<)\s*([^\s;,]+))?", line)
-        if match:
-            add(deps, "python", match.group(1).lower(), (match.group(3) or "") + (match.group(4) or ""))
+        match = re.match(r"^([A-Za-z0-9_.\-]+)(\[[^\]]*\])?\s*(.*)$", line)
+        if not match:
+            continue
+        # The whole specifier set (clauses sorted, spaces dropped) or a direct
+        # reference's URL, so widening `>=2,<3` or moving a git ref is a change.
+        # An environment marker after `;` is not part of the version.
+        spec = match.group(3).split(";", 1)[0].strip()
+        if spec.startswith("@"):
+            version = spec[1:].strip()
+        else:
+            version = ",".join(sorted(c for c in re.sub(r"\s+", "", spec).split(",") if c))
+        add(deps, "python", match.group(1).lower(), version)
     return deps
 
 
@@ -381,7 +390,10 @@ def parser_for(filename):
         return parse_terraform_lock
     if lower.endswith(".tf"):
         return parse_terraform
-    if lower in ("dockerfile", "containerfile") or lower.startswith("dockerfile.") or lower.endswith(".dockerfile"):
+    if lower.endswith(".dockerfile") or (
+        lower.startswith(("dockerfile", "containerfile"))
+        and not lower.endswith((".yml", ".yaml", ".md", ".dockerignore", ".json", ".txt"))
+    ):
         return parse_dockerfile
     if lower.endswith((".yml", ".yaml")):
         return lambda text: parse_yaml(text, filename)

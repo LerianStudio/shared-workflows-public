@@ -30,10 +30,10 @@ hashicorp/*,github.com/hashicorp/*,left-pad
 | `go.mod` | `require` lines and the target of `replace` |
 | `package.json` | `dependencies`, `devDependencies`, `peerDependencies`, `optionalDependencies`, `resolutions` |
 | `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml` | Resolved npm versions |
-| `requirements*.txt` | Python packages and their specifiers |
+| `requirements*.txt` | Python packages with their whole specifier set, or a direct reference's URL |
 | `*.tf` | `required_providers` entries and `module` sources (registry and git), with `version` or `?ref=` |
 | `.terraform.lock.hcl` | Locked provider versions |
-| `Dockerfile*`, `Containerfile`, `*.dockerfile` | `FROM` images, build stages excluded |
+| `Dockerfile*`, `Containerfile*`, `*.dockerfile` (not `.yml`, `.yaml`, `.md`, `.json`, `.txt` or `.dockerignore`) | `FROM` images, build stages excluded |
 | `*.yml`, `*.yaml` | `image:`, a key that extends it with an image reference (`imageK8S:`, `imageConsulDataplane:`, `imageName:`), and `repository:` + `tag:` (Compose, Kubernetes, Helm values), `chart:` + `version:` (Helmfile), `Chart.yaml` dependencies, and `uses:` in workflows and `action.yml` |
 
 A file that does not parse is skipped with a warning. Any other file is ignored.
@@ -105,7 +105,7 @@ permissions:
 
 - It sees only files the pull request changes. It does not stop `terraform init -upgrade`, a local install, an unpinned `latest` image or a version range resolved at build time. Keep lock files committed.
 - A denied package reached only through a transitive dependency is caught when a lock file that lists it changes (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `.terraform.lock.hcl`), not through `go.sum`.
-- The YAML reader is line-based: an image or chart written in flow style (`{image: x}`), through an anchor or alias, under a key that does not start with `image`, or built from a template is not read.
+- The YAML reader is line-based: an image or chart written in flow style (`{image: x}`), through an anchor or alias, under a key other than `image` that does not start with `image` plus a capital, a digit or `_` (`image-k8s`, `imagename`), as a bare name with no `/` or `:` under such a key (`imageName: vault`), or built from a template is not read.
 
 ## Tests
 

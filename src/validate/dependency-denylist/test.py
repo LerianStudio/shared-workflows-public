@@ -196,10 +196,26 @@ server:
         self.assertEqual(deps[("python", "hvac")], ["==2.3.0"])
         self.assertEqual(deps[("python", "requests")], [""])
 
+    def test_requirements_whole_specifier_and_direct_reference(self):
+        # Every clause counts, in any order, and a direct reference's URL is its version.
+        deps = names(check.parse_requirements(
+            "hvac>=2.0, <3.0\nconsul @ git+https://github.com/hashicorp/consul-py@v1.2 ; python_version>'3.8'\n"))
+        self.assertEqual(deps[("python", "hvac")], ["<3.0,>=2.0"])
+        self.assertEqual(deps[("python", "consul")], ["git+https://github.com/hashicorp/consul-py@v1.2"])
+        widened = names(check.parse_requirements("hvac<4.0,>=2.0\n"))
+        self.assertNotEqual(widened[("python", "hvac")], deps[("python", "hvac")])
+        same = names(check.parse_requirements("hvac >=2.0,<3.0\n"))
+        self.assertEqual(same[("python", "hvac")], deps[("python", "hvac")])
+
     def test_parser_selection(self):
         self.assertIsNotNone(check.parser_for("svc/go.mod"))
         self.assertIsNotNone(check.parser_for("infra/main.tf"))
         self.assertIsNotNone(check.parser_for("Dockerfile.dev"))
+        for name in ("build/Dockerfile-arm64", "Dockerfile_dev", "Containerfile.dev", "app.dockerfile"):
+            with self.subTest(name=name):
+                self.assertIs(check.parser_for(name), check.parse_dockerfile)
+        self.assertIsNot(check.parser_for("Dockerfile.dockerignore"), check.parse_dockerfile)
+        self.assertIsNot(check.parser_for("dockerfile-lint.yml"), check.parse_dockerfile)
         self.assertIsNotNone(check.parser_for("charts/x/values.yaml"))
         self.assertIsNone(check.parser_for("README.md"))
         self.assertIsNone(check.parser_for("main.go"))
