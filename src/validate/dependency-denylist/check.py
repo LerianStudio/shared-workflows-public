@@ -128,9 +128,13 @@ def parse_package_json(text):
             for name, spec in entries.items():
                 if isinstance(spec, str):
                     add(deps, "npm", name, spec)
-                    # `"x": "npm:@scope/pkg@^1"` installs @scope/pkg under the alias x.
-                    if spec.startswith("npm:"):
-                        add(deps, "npm", npm_spec_name(spec[len("npm:"):]), spec)
+                    # `"x": "npm:@scope/pkg@^1"` installs @scope/pkg under the alias x:
+                    # record it with the range alone, as a direct dependency on it would be.
+                    # npm reads the protocol case-insensitively.
+                    if spec[:4].lower() == "npm:":
+                        target = spec[4:].strip()
+                        real = npm_spec_name(target)
+                        add(deps, "npm", real, target[len(real) + 1:])
     return deps
 
 

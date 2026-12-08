@@ -194,7 +194,14 @@ server:
     def test_npm_aliases_match_the_installed_package(self):
         # An alias installs another package: match on the package, not the local name.
         package = '{"dependencies": {"ui": "npm:@hashicorp/ui@^1.0.0"}}'
-        self.assertEqual(names(check.parse_package_json(package))[("npm", "@hashicorp/ui")], ["npm:@hashicorp/ui@^1.0.0"])
+        self.assertEqual(names(check.parse_package_json(package))[("npm", "@hashicorp/ui")], ["^1.0.0"])
+        upper = '{"dependencies": {"ui": "NPM:@hashicorp/ui@^2.0.0"}}'
+        self.assertEqual(names(check.parse_package_json(upper))[("npm", "@hashicorp/ui")], ["^2.0.0"])
+        # Moving a denied package to an alias, or back, at the same range changes nothing.
+        plain = '{"dependencies": {"@hashicorp/ui": "^1.0.0"}}'
+        denied = check.parse_denylist("@hashicorp/*")
+        self.assertEqual(check.evaluate([("package.json", plain, package)], denied), [])
+        self.assertEqual(check.evaluate([("package.json", package, plain)], denied), [])
         lock = '{"packages": {"": {}, "node_modules/ui": {"name": "@hashicorp/ui", "version": "1.0.3"}}}'
         self.assertEqual(names(check.parse_package_lock(lock))[("npm", "@hashicorp/ui")], ["1.0.3"])
         yarn = '"ui@npm:@hashicorp/ui@^1.0.0":\n  version "1.0.3"\n'
