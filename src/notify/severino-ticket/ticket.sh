@@ -154,8 +154,11 @@ fi
 # a copy of the step's stdout, so the runner still reads them.
 exec 3>&1
 ROOT_TS=$(jq -r '.ts // ""' <<<"$response")
-if [ -z "$ROOT_TS" ]; then
-  echo "::warning::Slack returned no message ts; the label and the agent tag were not posted"
+# The thread is addressed by the channel ID chat.postMessage answers with: SLACK_CHANNEL may be a
+# #name, which chat.postMessage accepts but conversations.replies refuses with channel_not_found.
+CHANNEL_ID=$(jq -r '.channel // ""' <<<"$response")
+if [ -z "$ROOT_TS" ] || [ -z "$CHANNEL_ID" ]; then
+  echo "::warning::Slack returned no message ts or channel; the label and the agent tag were not posted"
   exit 0
 fi
 
@@ -167,7 +170,7 @@ slack_failed() {
 # reply <text> <step>: posts in the thread; prints the reply's ts.
 reply() {
   local body resp
-  body=$(jq -n --arg channel "$SLACK_CHANNEL" --arg ts "$ROOT_TS" --arg text "$1" \
+  body=$(jq -n --arg channel "$CHANNEL_ID" --arg ts "$ROOT_TS" --arg text "$1" \
     '{channel: $channel, thread_ts: $ts, text: $text, unfurl_links: false, unfurl_media: false}')
   resp=$(curl -s --connect-timeout 10 --max-time 30 -X POST \
     -H "Authorization: Bearer ${SLACK_BOT_TOKEN}" \
@@ -190,13 +193,16 @@ await() {
   while :; do
     resp=$(curl -s --connect-timeout 10 --max-time 30 -G \
       -H "Authorization: Bearer ${SLACK_BOT_TOKEN}" \
-      --data-urlencode "channel=${SLACK_CHANNEL}" \
+      --data-urlencode "channel=${CHANNEL_ID}" \
       --data-urlencode "ts=${ROOT_TS}" \
       --data-urlencode "limit=100" \
       "https://slack.com/api/conversations.replies")
     if ! jq -e '.ok == true' <<<"$resp" >/dev/null 2>&1; then
       if [ "$(jq -r '.error // ""' <<<"$resp" 2>/dev/null)" != "ratelimited" ]; then
-        slack_failed "Could not read the thread while waiting for ${step}; the token needs channels:history (groups:history for a private channel)" "$resp"
+        local hint=""
+        [ "$(jq -r '.error // ""' <<<"$resp" 2>/dev/null)" = "missing_scope" ] \
+          && hint="; the token needs channels:history (groups:history for a private channel)"
+        slack_failed "Could not read the thread while waiting for ${step}${hint}" "$resp"
         return 1
       fi
     else

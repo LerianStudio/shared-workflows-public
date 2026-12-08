@@ -95,7 +95,7 @@ on:
         type: string
         default: ''
       slack_channel:
-        description: Slack channel ID the Severino mention goes to
+        description: "Slack channel the Severino mention goes to: an ID, or a #name for a public channel"
         required: true
         type: string
       dry_run:
