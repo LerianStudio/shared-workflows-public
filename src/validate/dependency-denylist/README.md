@@ -29,7 +29,7 @@ hashicorp/*,github.com/hashicorp/*,left-pad
 |------|--------------|
 | `go.mod` | `require` lines and the target of `replace` |
 | `package.json` | `dependencies`, `devDependencies`, `peerDependencies`, `optionalDependencies`, `resolutions` |
-| `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml` | Resolved npm versions |
+| `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml` | Resolved npm versions; an npm alias (`npm:<pkg>@<range>`, a lock entry's `name`) counts as the package it installs |
 | `requirements*.txt` | Python packages with their whole specifier set, or a direct reference's URL |
 | `*.tf` | `required_providers` entries and `module` sources (registry and git), with `version` or `?ref=` |
 | `.terraform.lock.hcl` | Locked provider versions |

@@ -191,6 +191,24 @@ server:
         pnpm = "lockfileVersion: '9.0'\n\npackages:\n\n  '@hashicorp/ui@1.0.3':\n    resolution: {}\n"
         self.assertEqual(names(check.parse_pnpm_lock(pnpm))[("npm", "@hashicorp/ui")], ["1.0.3"])
 
+    def test_npm_aliases_match_the_installed_package(self):
+        # An alias installs another package: match on the package, not the local name.
+        package = '{"dependencies": {"ui": "npm:@hashicorp/ui@^1.0.0"}}'
+        self.assertEqual(names(check.parse_package_json(package))[("npm", "@hashicorp/ui")], ["npm:@hashicorp/ui@^1.0.0"])
+        lock = '{"packages": {"": {}, "node_modules/ui": {"name": "@hashicorp/ui", "version": "1.0.3"}}}'
+        self.assertEqual(names(check.parse_package_lock(lock))[("npm", "@hashicorp/ui")], ["1.0.3"])
+        yarn = '"ui@npm:@hashicorp/ui@^1.0.0":\n  version "1.0.3"\n'
+        self.assertEqual(names(check.parse_yarn_lock(yarn))[("npm", "@hashicorp/ui")], ["1.0.3"])
+        before = '{"packages": {"node_modules/ui": {"name": "@hashicorp/ui", "version": "1.0.3"}}}'
+        after = before.replace("1.0.3", "1.0.4")
+        findings = check.evaluate([("package-lock.json", before, after)], check.parse_denylist("@hashicorp/*"))
+        self.assertEqual([f["name"] for f in findings], ["@hashicorp/ui"])
+
+    def test_requirements_strip_every_continuation_backslash(self):
+        # pip strips all backslashes around a continued line, as join_lines does.
+        deps = names(check.parse_requirements("\\\\\nrequests==2.32.4\n"))
+        self.assertEqual(deps[("python", "requests")], ["==2.32.4"])
+
     def test_requirements(self):
         deps = names(check.parse_requirements("hvac==2.3.0  # vault client\n-r other.txt\nrequests\n"))
         self.assertEqual(deps[("python", "hvac")], ["==2.3.0"])

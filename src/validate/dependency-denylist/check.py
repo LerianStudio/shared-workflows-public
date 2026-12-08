@@ -128,6 +128,9 @@ def parse_package_json(text):
             for name, spec in entries.items():
                 if isinstance(spec, str):
                     add(deps, "npm", name, spec)
+                    # `"x": "npm:@scope/pkg@^1"` installs @scope/pkg under the alias x.
+                    if spec.startswith("npm:"):
+                        add(deps, "npm", npm_spec_name(spec[len("npm:"):]), spec)
     return deps
 
 
@@ -141,7 +144,11 @@ def parse_package_lock(text):
         for key, entry in packages.items():
             if not key or "node_modules/" not in key or not isinstance(entry, dict):
                 continue
-            add(deps, "npm", key.rsplit("node_modules/", 1)[1], str(entry.get("version", "")))
+            version = str(entry.get("version", ""))
+            add(deps, "npm", key.rsplit("node_modules/", 1)[1], version)
+            # An aliased entry sits under the alias path and names the real package.
+            if isinstance(entry.get("name"), str) and entry["name"]:
+                add(deps, "npm", entry["name"], version)
 
     def walk(tree):
         for name, entry in (tree or {}).items():
@@ -152,6 +159,16 @@ def parse_package_lock(text):
     if not isinstance(packages, dict):
         walk(data.get("dependencies"))
     return deps
+
+
+def npm_spec_names(spec):
+    """`name@npm:@scope/pkg@1` -> {`name`, `@scope/pkg`}: the alias and what it installs."""
+    spec = spec.strip().strip("\"'")
+    names = {npm_spec_name(spec)}
+    marker = spec.find("@npm:", 1)
+    if marker > 0:
+        names.add(npm_spec_name(spec[marker + len("@npm:"):]))
+    return names
 
 
 def npm_spec_name(spec):
@@ -168,7 +185,8 @@ def parse_yarn_lock(text):
         if not raw.strip() or raw.lstrip().startswith("#"):
             continue
         if not raw[0].isspace() and raw.rstrip().endswith(":"):
-            names = sorted({npm_spec_name(spec) for spec in raw.rstrip()[:-1].split(",") if spec.strip()})
+            names = sorted({name for spec in raw.rstrip()[:-1].split(",") if spec.strip()
+                            for name in npm_spec_names(spec)})
             continue
         match = re.match(r'^\s+version:?\s+"?([^"\s]+)"?', raw)
         if match and names:
@@ -199,7 +217,7 @@ def requirement_lines(text):
     pending = []
     for raw in text.splitlines():
         if raw.endswith("\\") and not re.match(r"^\s*#", raw):
-            pending.append(raw[:-1])
+            pending.append(raw.strip("\\"))
             continue
         if pending:
             yield "".join(pending) + ("" if re.match(r"^\s*#", raw) else raw)
