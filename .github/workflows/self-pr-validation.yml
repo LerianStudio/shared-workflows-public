@@ -898,6 +898,9 @@ jobs:
       - name: Run severino-ticket tests
         run: python3 src/notify/severino-ticket/test.py
 
+      - name: Run severino-ticket-delete tests
+        run: python3 src/notify/severino-ticket-delete/test.py
+
   # ----------------- Slack Run Summary Tests -----------------
   slack-run-summary-tests:
     name: Slack Run Summary Tests

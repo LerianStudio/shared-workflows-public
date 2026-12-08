@@ -1,0 +1,55 @@
+name: Severino Ticket Delete
+description: Deletes the Severino card of a chart review ticket when its pull request was closed without a merge, by replying `@Severino delete` in the ticket's thread.
+
+inputs:
+  github-token:
+    description: 'Token that reads the pull request (pull-requests: read)'
+    required: true
+  pr-number:
+    description: 'Pull request whose ticket is deleted; it must be closed, not merged, and carry ticket-label'
+    required: true
+  slack-bot-token:
+    description: 'Slack bot token that posts the delete (Hob-bot): chat:write and channels:history (groups:history for a private channel), plus channels:read/groups:read for a #name channel. Not Severino''s own token'
+    required: true
+  bot-mention:
+    description: 'Slack user ID of Severino'
+    required: true
+  slack-channel:
+    description: 'Slack channel the tickets were posted to: an ID, or a #name the bot can see'
+    required: true
+  ticket-label:
+    description: 'Label severino-ticket adds once a ticket was sent; a pull request without it is skipped'
+    required: false
+    default: 'severino-ticket-sent'
+  wait-seconds:
+    description: 'How long to wait for Severino to confirm each delete before giving up with a warning'
+    required: false
+    default: '60'
+  dry-run:
+    description: 'Find the tickets and print what would be deleted; post nothing'
+    required: false
+    default: 'false'
+
+outputs:
+  deleted:
+    description: 'How many cards Severino confirmed deleted'
+    value: ${{ steps.delete.outputs.deleted || '0' }}
+
+runs:
+  using: composite
+  steps:
+    # Every value reaches the shell through `env:`, never through `run:`.
+    - name: Delete the Severino card
+      id: delete
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ inputs.pr-number }}
+        SLACK_BOT_TOKEN: ${{ inputs.slack-bot-token }}
+        BOT_MENTION: ${{ inputs.bot-mention }}
+        SLACK_CHANNEL: ${{ inputs.slack-channel }}
+        TICKET_LABEL: ${{ inputs.ticket-label }}
+        WAIT_SECONDS: ${{ inputs.wait-seconds }}
+        DRY_RUN: ${{ inputs.dry-run }}
+      run: bash "$GITHUB_ACTION_PATH/delete.sh"
