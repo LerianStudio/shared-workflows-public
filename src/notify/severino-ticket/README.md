@@ -50,6 +50,8 @@ With `classification` or `agent` set, the step keeps talking in the ticket's thr
   └─ @Noro faça a revisão deste PR de chart `lender` de `LerianStudio/helm-internal` e passe ao agente do domínio: <url> (MAP-1234)   ← only with agent
 ```
 
+The thread is addressed by the channel ID `chat.postMessage` returned, so `slack-channel` may be an ID or, for a public channel, a `#name`.
+
 1. Polls the thread (`conversations.replies`, every 3 s, up to `wait-seconds`) until Severino confirms the card (only its `:white_check_mark: <url|KEY-n> | PR: …` answer counts, case-sensitively) and reads its display key from the confirmation link (`card-key` output): `MAP-n` on a Lerian Map channel, a Jira key on a Jira one.
 2. With `classification`, replies `<@BOT> label <classification>` and waits for `classificada como <classification>`. Severino's helm review handler always creates the card as `operational-excellence` (`HELM_REVIEW_LABEL` in severino-bot), so for that label the reply only makes the classification explicit in the thread, as for issue cards; for any other label the reply is what changes it. Severino applies the label before it answers, so after a warning in this step the card may already carry the requested label: whoever finishes the thread by hand checks the card's current label. Only Severino's primary labels are accepted (`operational-excellence`, `security`, `reliability`, `performance-efficiency`, `cost-optimization`, `sustainability`); anything else fails the step before anything is posted.
 3. With `agent` (a Slack user id, `U…`/`W…`), tags it last. No answer is awaited. The agent is normally Noro, which picks the domain agent by repository (Osvaldo for the helm repositories) and hands the card over; the agent must admit mentions from the bot of `slack-bot-token` (Helmilton).
@@ -70,7 +72,7 @@ The ticket and both labels are already in place by then, so nothing in the follo
 | `chart` | Chart the pull request bumps; empty falls back to the head branch's second segment | No | `''` |
 | `slack-bot-token` | Slack bot token that posts the mention (`chat:write`; plus `channels:history`, or `groups:history` for a private channel, when `classification` or `agent` is set) | Yes | — |
 | `bot-mention` | Slack user ID of Severino | Yes | — |
-| `slack-channel` | Slack channel ID the mention goes to | Yes | — |
+| `slack-channel` | Slack channel the mention goes to: an ID, or a `#name` for a public channel | Yes | — |
 | `ticket-label` | Dedupe label, added once Slack accepted the ticket | No | `severino-ticket-sent` |
 | `review-label` | Veto label, added before the ticket is posted; keeps the pull request off auto-merge | No | `needs-human-review` |
 | `classification` | Severino label replied in the thread once the card is confirmed; empty sends none | No | `''` |
