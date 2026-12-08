@@ -1,5 +1,5 @@
 name: Slack Notification
-description: Sends a workflow status notification to Slack with rich formatting including repo, workflow, failed jobs, and author info.
+description: Sends a workflow status notification to Slack with rich formatting including repo, workflow, failed jobs, and author info, posted straight to the webhook.
 
 inputs:
   webhook-url:
@@ -19,6 +19,11 @@ inputs:
     description: 'Optional custom message to include'
     required: false
     default: ''
+
+outputs:
+  sent:
+    description: 'Whether Slack accepted the message (true/false)'
+    value: ${{ steps.send.outputs.sent || 'false' }}
 
 runs:
   using: composite
@@ -137,13 +142,64 @@ runs:
         } >> "$GITHUB_OUTPUT"
 
     # ----------------- Send Notification -----------------
+    # Posted straight to the webhook: the payload rtCamp/action-slack-notify
+    # built with MSG_MINIMAL=true (one field titled with the repository, the
+    # actor as author, the workflow in the footer), without its container image.
+    # A refused message fails the step, as rtCamp did.
     - name: Send Slack notification
+      id: send
       if: steps.check-webhook.outputs.skip != 'true'
-      uses: rtCamp/action-slack-notify@e31e87e03dd19038e411e38ae27cbad084a90661 # v2
+      shell: bash
       env:
-        SLACK_WEBHOOK: ${{ inputs.webhook-url }}
-        SLACK_COLOR: ${{ steps.settings.outputs.color }}
-        SLACK_TITLE: ${{ github.repository }}
-        SLACK_MESSAGE: ${{ steps.message.outputs.message }}
-        SLACK_FOOTER: "Workflow: ${{ inputs.workflow-name }}"
-        MSG_MINIMAL: true
+        SLACK_URL: ${{ inputs.webhook-url }}
+        COLOR: ${{ steps.settings.outputs.color }}
+        TITLE: ${{ github.repository }}
+        MESSAGE: ${{ steps.message.outputs.message }}
+        WORKFLOW: ${{ inputs.workflow-name }}
+        ACTOR: ${{ github.actor }}
+        SERVER_URL: ${{ github.server_url }}
+      run: |
+        set -uo pipefail
+        # rtCamp read the webhook through Go's strings.TrimSpace: a secret saved with
+        # a trailing newline or a non-breaking space still delivered. Strip the same
+        # Unicode white space (jq, reading it from the environment, not argv, since
+        # bash's [:space:] misses U+00A0 and friends).
+        url=$(jq -rn \
+          '"[\\s\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+" as $ws
+           | $ENV.SLACK_URL | sub("^" + $ws; "") | sub($ws + "$"; "")') || url="$SLACK_URL"
+        payload="${RUNNER_TEMP:-/tmp}/slack-notify-payload.json"
+        # The payload rtCamp v2.3.3 built with MSG_MINIMAL=true: one field titled with
+        # the repository and holding the message, the actor as author, the footer.
+        jq -n --arg color "$COLOR" --arg title "$TITLE" --arg text "$MESSAGE" \
+          --arg footer "Workflow: $WORKFLOW" --arg actor "$ACTOR" --arg server "$SERVER_URL" '
+          def trim: sub("^\\s+"; "") | sub("\\s+$"; "");
+          {attachments: [{
+            fallback: ($text | trim),
+            color: $color,
+            author_name: ($actor | trim),
+            author_link: "\($server)/\($actor)",
+            author_icon: "\($server)/\($actor).png?size=32",
+            footer: ($footer | trim),
+            fields: [{title: ($title | trim), value: ($text | trim), short: false}]
+          }]}' > "$payload" || { echo "::error::Could not build the Slack payload (jq)."; exit 1; }
+        # The webhook is a secret: it reaches curl on stdin (--config -), never on its
+        # command line, where any process on the runner could read it. Bounded: an
+        # endpoint that never answers must not hold the run open. curl prints the
+        # status it got even when the transfer fails after it.
+        esc="${url//\\/\\\\}"
+        esc="${esc//\"/\\\"}"
+        code=$(printf 'url = "%s"\n' "$esc" | curl -sS --config - --connect-timeout 10 --max-time 30 \
+          -o "${payload}.response" -w '%{http_code}' \
+          -X POST -H 'Content-Type: application/json' --data-binary "@${payload}") || true
+        [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
+        if [ "$code" = "200" ]; then
+          echo "sent=true" >> "$GITHUB_OUTPUT"
+        elif [ "$code" = "000" ]; then
+          echo "sent=false" >> "$GITHUB_OUTPUT"
+          echo "::error::Slack did not answer the notification (HTTP 000); it was not confirmed as posted."
+          exit 1
+        else
+          echo "sent=false" >> "$GITHUB_OUTPUT"
+          echo "::error::Slack refused the notification (HTTP ${code}): $(head -c 200 "${payload}.response" 2>/dev/null)"
+          exit 1
+        fi
