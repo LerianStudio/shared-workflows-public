@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.28.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.28.0)
+
+🔄 Behavior changes:
+- `slack-notify` now posts Slack notifications straight to the webhook instead of pulling a third-party container image. The message is the same and callers do not need to change anything. (#105, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.27.0...v1.28.0)
+
+---
+
 ## [1.27.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.27.0)
 
 ✨ Features:

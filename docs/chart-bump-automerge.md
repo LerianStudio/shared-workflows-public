@@ -64,7 +64,7 @@ Both labels must exist in the calling repository.
 | `ticket_label` | string | no | `severino-ticket-sent` | Dedupe label |
 | `ticket_classification` | string | no | `''` | Severino label sent in the ticket thread once the card is confirmed (`@Severino label <it>`); see [severino-ticket](../src/notify/severino-ticket/README.md#follow-up-label-and-review-agent) |
 | `ticket_agent` | string | no | `''` | Slack user id of the agent tagged last in the ticket thread to review the pull request (Noro) |
-| `slack_channel` | string | yes | — | Slack channel ID the Severino mention goes to |
+| `slack_channel` | string | yes | — | Slack channel the Severino mention goes to: an ID, or a `#name` for a public channel |
 | `dry_run` | boolean | no | `false` | Classify and print the ticket that would be sent; send nothing, add no label |
 
 ## Secrets
