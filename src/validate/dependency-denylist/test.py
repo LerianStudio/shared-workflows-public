@@ -211,6 +211,15 @@ server:
         findings = check.evaluate([("package-lock.json", before, after)], check.parse_denylist("@hashicorp/*"))
         self.assertEqual([f["name"] for f in findings], ["@hashicorp/ui"])
 
+    def test_requirements_keep_the_url_fragment_of_a_direct_reference(self):
+        # pip strips a comment only at the line start or after whitespace (its COMMENT_RE),
+        # so `#subdirectory=` is part of the URL.
+        before = "hvac @ git+https://x/hvac.git@v2#subdirectory=hvac-2.3  # pinned\n"
+        after = before.replace("hvac-2.3", "hvac-2.4")
+        self.assertEqual(names(check.parse_requirements(before))[("python", "hvac")],
+                         ["git+https://x/hvac.git@v2#subdirectory=hvac-2.3"])
+        self.assertEqual(len(check.evaluate([("requirements.txt", before, after)], check.parse_denylist("hvac"))), 1)
+
     def test_requirements_strip_every_continuation_backslash(self):
         # pip strips all backslashes around a continued line, as join_lines does.
         deps = names(check.parse_requirements("\\\\\nrequests==2.32.4\n"))

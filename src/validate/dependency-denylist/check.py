@@ -236,7 +236,7 @@ def requirement_lines(text):
 def parse_requirements(text):
     deps = {}
     for raw in requirement_lines(text):
-        line = raw.split("#", 1)[0].strip()
+        line = re.sub(r"(^|\s+)#.*$", "", raw).strip()
         if not line or line.startswith("-"):
             continue
         match = re.match(r"^([A-Za-z0-9_.\-]+)(\[[^\]]*\])?\s*(.*)$", line)
