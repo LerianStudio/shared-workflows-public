@@ -34,7 +34,7 @@ hashicorp/*,github.com/hashicorp/*,left-pad
 | `*.tf` | `required_providers` entries and `module` sources (registry and git), with `version` or `?ref=` |
 | `.terraform.lock.hcl` | Locked provider versions |
 | `Dockerfile*`, `Containerfile`, `*.dockerfile` | `FROM` images, build stages excluded |
-| `*.yml`, `*.yaml` | `image:` and `repository:` + `tag:` (Compose, Kubernetes, Helm values), `chart:` + `version:` (Helmfile), `Chart.yaml` dependencies, and `uses:` in workflows and `action.yml` |
+| `*.yml`, `*.yaml` | `image:`, a key that extends it with an image reference (`imageK8S:`, `imageConsulDataplane:`, `imageName:`), and `repository:` + `tag:` (Compose, Kubernetes, Helm values), `chart:` + `version:` (Helmfile), `Chart.yaml` dependencies, and `uses:` in workflows and `action.yml` |
 
 A file that does not parse is skipped with a warning. Any other file is ignored.
 
@@ -105,7 +105,7 @@ permissions:
 
 - It sees only files the pull request changes. It does not stop `terraform init -upgrade`, a local install, an unpinned `latest` image or a version range resolved at build time. Keep lock files committed.
 - A denied package reached only through a transitive dependency is caught when a lock file that lists it changes (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `.terraform.lock.hcl`), not through `go.sum`.
-- The YAML reader is line-based: an image or chart written in flow style (`{image: x}`) or built from a template is not read.
+- The YAML reader is line-based: an image or chart written in flow style (`{image: x}`), through an anchor or alias, under a key that does not start with `image`, or built from a template is not read.
 
 ## Tests
 

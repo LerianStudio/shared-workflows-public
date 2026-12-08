@@ -155,6 +155,28 @@ FROM ${BASE}
 """
         self.assertEqual(names(check.parse_yaml(helmfile, "helmfile.yaml"))[("helm", "hashicorp/consul")], ["1.6.1"])
 
+    def test_image_keys_with_a_suffix(self):
+        # Charts name images under keys like the Consul chart's global.imageK8S and
+        # global.imageConsulDataplane, or imageName: each is an image reference too.
+        values = """global:
+  image: hashicorp/consul:1.20.0
+  imageK8S: hashicorp/consul-k8s-control-plane:1.6.1
+  imageConsulDataplane: "hashicorp/consul-dataplane:1.6.1"
+  imagePullPolicy: IfNotPresent
+  imagePullSecrets:
+    - name: registry
+server:
+  imageName: docker.io/hashicorp/vault:1.18
+  image_tag: "1.18"
+"""
+        deps = names(check.parse_yaml(values, "values.yaml"))
+        self.assertEqual(deps[("docker", "hashicorp/consul")], ["1.20.0"])
+        self.assertEqual(deps[("docker", "hashicorp/consul-k8s-control-plane")], ["1.6.1"])
+        self.assertEqual(deps[("docker", "hashicorp/consul-dataplane")], ["1.6.1"])
+        self.assertEqual(deps[("docker", "docker.io/hashicorp/vault")], ["1.18"])
+        self.assertNotIn(("docker", "IfNotPresent"), deps)
+        self.assertNotIn(("docker", "1.18"), deps)
+
     def test_uses_outside_workflows_is_not_an_action(self):
         deps = names(check.parse_yaml("x:\n  uses: hashicorp/a@v1\n", "values.yaml"))
         self.assertNotIn(("actions", "hashicorp/a"), deps)

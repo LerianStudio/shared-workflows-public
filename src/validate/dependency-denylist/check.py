@@ -319,13 +319,27 @@ def yaml_groups(text):
     return groups
 
 
+def image_key(key, value):
+    """`image`, or a key that extends it (`imageK8S`, `imageConsulDataplane`, `imageName`)
+    holding a reference. A suffixed key must look like one (a `/` or a `:`, no space), so
+    `imagePullPolicy: IfNotPresent` or `image_tag: "1.18"` is not read as an image."""
+    if not value:
+        return False
+    if key == "image":
+        return True
+    if not re.match(r"^image(?:[A-Z0-9_]|$)", key):
+        return False
+    return ("/" in value or ":" in value) and not re.search(r"\s", value)
+
+
 def parse_yaml(text, filename):
     deps = {}
     base = os.path.basename(filename)
     actions = "/.github/workflows/" in "/" + filename or base in ("action.yml", "action.yaml")
     for group in yaml_groups(text):
-        image = group.get("image", "")
-        if image and not image.startswith(("{", "$")) and "${{" not in image:
+        for key, image in group.items():
+            if not image_key(key, image) or image.startswith(("{", "$")) or "${{" in image:
+                continue
             name, version = image_ref(image)
             add(deps, "docker", name, version)
         repository = group.get("repository", "")
