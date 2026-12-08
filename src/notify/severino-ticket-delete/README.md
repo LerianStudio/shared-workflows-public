@@ -13,7 +13,7 @@ Used by [`severino-ticket-delete.yml`](../../../docs/severino-ticket-delete.md).
 
 1. Reads the pull request. One that is open or merged keeps its card; one without `ticket-label` never had a ticket. Both end with nothing called on Slack.
 2. Resolves `slack-channel` to its ID when it is a `#name` (`conversations.list`).
-3. Reads the channel history (`conversations.history`) from a minute before the pull request was opened, up to 50 pages of 200 messages, and keeps every message whose text carries `helm chart PR review | <pull request url>`: the root of each ticket severino-ticket posted for it. A rerun may have posted more than one, and each is handled.
+3. Reads the channel history (`conversations.history`) from a minute before the pull request was opened, up to 50 pages of 200 messages, and keeps every message whose text carries `helm chart PR review | <pull request url>` (or `<pull request url|label>`, the form Slack keeps for a link a person posted): the root of each ticket posted for it. A rerun may have posted more than one, and each is handled.
 4. Skips a root whose card is already closed or gone: Severino's done (`done-2`), canceled (`x`) or deleted (`deleted`) reaction on it, no Severino confirmation (`:white_check_mark: <url|KEY-n> | PR: …`) in its thread, or a Severino `foi deletado` answer.
 5. Replies `<@Severino> delete` in the thread and waits up to `wait-seconds` for Severino's `foi deletado`.
 
@@ -81,4 +81,4 @@ permissions:
 
 ## Tests
 
-`python3 src/notify/severino-ticket-delete/test.py` drives `delete.sh` with stub `gh` and `curl` on `PATH`, so nothing reaches GitHub or Slack. It covers: a closed pull request whose card is deleted, the history read starting a minute before the pull request opened, a merged or open pull request and one without the ticket label left alone, the missing-config error, another pull request's ticket not matching, several tickets of one pull request, the done, canceled and deleted reactions, a thread without confirmation or already deleted, a Severino refusal, no answer, a refused post, an answer older than the delete, a missing history scope, a `#name` channel resolved and an unknown one, and the dry run.
+`python3 src/notify/severino-ticket-delete/test.py` drives `delete.sh` with stub `gh` and `curl` on `PATH`, so nothing reaches GitHub or Slack. It covers: a closed pull request whose card is deleted, the history read starting a minute before the pull request opened, a merged or open pull request and one without the ticket label left alone, the missing-config error, another pull request's ticket not matching (a longer pull request number included), a labelled `<url|label>` link, several tickets of one pull request, the done, canceled and deleted reactions, a thread without confirmation or already deleted, a Severino refusal, no answer, a refused post, an answer older than the delete, a missing history scope, a `#name` channel resolved and an unknown one, and the dry run.
