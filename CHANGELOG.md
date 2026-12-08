@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.30.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.30.0)
+
+✨ Features:
+- A new reusable workflow and composite, `severino-ticket-delete`, removes a pull request's Severino review card when the pull request is closed without a merge. Hob-bot posts `@Severino delete` in the ticket thread, and it only applies to pull requests that have a Severino review ticket. (#108, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.29.0...v1.30.0)
+
+---
+
 ## [1.29.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.29.0)
 
 ✨ Features:
