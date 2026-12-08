@@ -78,7 +78,7 @@ on:
         type: string
         required: false
       slack_bot_mention:
-        description: 'Slack bot user ID for Jira ticket creation (e.g., U1234567890 for @Severino). Falls back to SLACK_BOT_SEVERINO org variable.'
+        description: 'Slack bot user ID for the review ticket of a legacy patch (e.g., U1234567890 for @Severino); a mainline PR gets no ticket here (chart-bump-automerge tickets those). Falls back to SLACK_BOT_SEVERINO org variable.'
         type: string
         required: false
       ticket_classification:
