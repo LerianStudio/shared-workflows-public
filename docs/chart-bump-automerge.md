@@ -96,7 +96,7 @@ Keep the job names `Classify chart bump` and `Notify Severino`: chart-bump-merge
 
 ## Requirements on the caller repository
 
-**One ticket per bump.** [helm-update-chart](helm-update-chart.md) posts the Severino mention for every bump it opens when it receives `SLACK_BOT_SEVERINO`. With auto-merge in place, that mention comes from this workflow and [chart-bump-merge](chart-bump-merge.md), and only for bumps that need a human. In the same change that adds this caller, the repository's helm-update-chart caller must withhold `SLACK_BOT_SEVERINO` for mainline updates, or every bump is ticketed twice. A legacy patch targets a maintenance line, which auto-merge does not watch, so it keeps the mention. `LerianStudio/helm` does it in its `app-sync.yml`:
+**One ticket per bump.** [helm-update-chart](helm-update-chart.md) tickets only a legacy patch that lands on a maintenance line, and only when it receives `SLACK_BOT_SEVERINO`; a mainline PR gets no ticket from it. Older helm-update-chart versions posted the mention for every bump they opened. With auto-merge in place, that mention comes from this workflow and [chart-bump-merge](chart-bump-merge.md), and only for bumps that need a human. In the same change that adds this caller, the repository's helm-update-chart caller must withhold `SLACK_BOT_SEVERINO` for mainline updates, or every bump is ticketed twice. A legacy patch targets a maintenance line, which auto-merge does not watch, so it keeps the mention. `LerianStudio/helm` does it in its `app-sync.yml`:
 
 ```yaml
     secrets:

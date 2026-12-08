@@ -7,7 +7,7 @@
 
 Asks Severino, the Slack bot that opens review tickets, to open one for a chart bump pull request that needs a human: a bump the classifier did not call routine, or one whose CI failed. It sends the ticket **once per pull request** and labels the pull request so auto-merge leaves it alone.
 
-Used by [`chart-bump-automerge.yml`](../../../docs/chart-bump-automerge.md) (bump not routine) and [`chart-bump-merge.yml`](../../../docs/chart-bump-merge.md) (CI failed, or a bump left open too long), for chart bumps and for the bot's docs pull requests alike.
+Used by [`chart-bump-automerge.yml`](../../../docs/chart-bump-automerge.md) (bump not routine) and [`chart-bump-merge.yml`](../../../docs/chart-bump-merge.md) (CI failed, or a bump left open too long), for chart bumps and for the bot's docs pull requests alike, and by [`helm-update-chart.yml`](../../../docs/helm-update-chart.md) for the PR a legacy patch opens on a maintenance line, when the caller passes a bot mention.
 
 ## Behavior
 
