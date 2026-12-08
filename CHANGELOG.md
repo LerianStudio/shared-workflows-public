@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.28.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.28.1)
+
+🛠️ Fixes:
+- In `severino-ticket`, the label reply and the agent tag now work when `slack-channel` is set to a `#name`. (#106, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.28.0...v1.28.1)
+
+---
+
 ## [1.28.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.28.0)
 
 🔄 Behavior changes:
