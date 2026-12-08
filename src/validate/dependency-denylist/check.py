@@ -193,9 +193,27 @@ def parse_pnpm_lock(text):
     return deps
 
 
+def requirement_lines(text):
+    """Logical lines, joined as pip's join_lines does: a line ending in `\\` runs on
+    into the next with the backslash dropped; a comment line ends the run."""
+    pending = []
+    for raw in text.splitlines():
+        if raw.endswith("\\") and not re.match(r"^\s*#", raw):
+            pending.append(raw[:-1])
+            continue
+        if pending:
+            yield "".join(pending) + ("" if re.match(r"^\s*#", raw) else raw)
+            pending = []
+            if not re.match(r"^\s*#", raw):
+                continue
+        yield raw
+    if pending:
+        yield "".join(pending)
+
+
 def parse_requirements(text):
     deps = {}
-    for raw in text.splitlines():
+    for raw in requirement_lines(text):
         line = raw.split("#", 1)[0].strip()
         if not line or line.startswith("-"):
             continue

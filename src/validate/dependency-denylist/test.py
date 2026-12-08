@@ -246,6 +246,17 @@ class EvaluateTest(unittest.TestCase):
         head = self.TF_OLD + 'resource "x" "y" {}\n'
         self.assertEqual(check.evaluate([("main.tf", self.TF_OLD, head)], HASHICORP), [])
 
+    def test_requirement_change_on_a_continuation_line_is_denied(self):
+        # pip joins a line ending in `\` with the next, so a clause there is part of the version.
+        patterns = check.parse_denylist("hvac,requests")
+        for before, after in (("hvac>=2.0,\\\n    <3.0\n", "hvac>=2.0\n"),
+                              ("requests==2\\\n.32.3\n", "requests==2\\\n.32.4\n"),
+                              ("hvac>=2.0,\\\n    <3.0\n", "hvac>=2.0,\\\n    <3.0,!=2.5\n")):
+            with self.subTest(before=before, after=after):
+                self.assertEqual(len(check.evaluate([("requirements.txt", before, after)], patterns)), 1)
+        same = ("hvac==2.3.0\n", "hvac==2.3.0 \\\n    --hash=sha256:abc\n")
+        self.assertEqual(check.evaluate([("requirements.txt",) + same], patterns), [])
+
     def test_version_bump_is_denied(self):
         findings = check.evaluate([("main.tf", self.TF_OLD, self.TF_NEW)], HASHICORP)
         self.assertEqual(len(findings), 1)
