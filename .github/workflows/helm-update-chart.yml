@@ -468,6 +468,9 @@ jobs:
           UPDATED_COMPONENTS=""
           # "<component>=<values key>" for every component whose key is missing from values.yaml
           MISSING_KEYS=()
+          # "| <component> | <tag in the chart> | <requested version> |" for every component
+          # this run left alone because the payload would lower its image tag
+          DOWNGRADES=()
           # The payload components with env_vars cut down to what this run added to the chart,
           # and skipped_env_vars holding the new vars it could not write ({"KEY": "configmap"|"secret"})
           CHART_COMPONENTS="[]"
@@ -498,8 +501,12 @@ jobs:
             [ "$a" != "$b" ] && [ "$(printf '%s\n%s\n' "$a" "$b" | sort -V | head -n1)" = "$a" ]
           }
 
-          # Track highest version for appVersion
+          # Track highest version for appVersion: HIGHEST_VERSION over the components this
+          # run writes, HIGHEST_REQUESTED over every component in the payload (the mainline
+          # rollback check reads it, so a payload whose components are all skipped as
+          # downgrades is still refused)
           HIGHEST_VERSION=""
+          HIGHEST_REQUESTED=""
 
           # Get chart name from Chart.yaml for template references
           CHART_TEMPLATE_NAME=$(yq '.name' "${CHART_FILE}")
@@ -674,6 +681,12 @@ jobs:
             echo "  Values Key: $VALUES_KEY"
             echo "  Env Vars: $COMP_ENV_VARS"
 
+            if [ -z "$HIGHEST_REQUESTED" ]; then
+              HIGHEST_REQUESTED="$COMP_VERSION"
+            else
+              HIGHEST_REQUESTED=$(printf '%s\n%s' "$HIGHEST_REQUESTED" "$COMP_VERSION" | sort -V | tail -n1)
+            fi
+
             # Update image tag in values.yaml.
             #
             # Every Lerian chart nests the component image under its values key
@@ -704,6 +717,20 @@ jobs:
             if [ "${IMAGE_PATH}" != ".image.tag" ] && ! yq -e ".${VALUES_KEY} != null" "${VALUES_FILE}" >/dev/null 2>&1; then
               echo "  Skipping ${COMP_NAME}: .${VALUES_KEY} does not exist in ${VALUES_FILE}"
               MISSING_KEYS+=("${COMP_NAME}=${VALUES_KEY}")
+              continue
+            fi
+
+            # A chart bump never lowers an image tag. One app release can carry several
+            # components while a chart line runs some of them on a newer line: midaz
+            # maintenance/v3.8.x releases crm and ledger as 3.8.x, and the 9.1.x chart line
+            # runs ledger 4.0.2 (LerianStudio/helm#3451). Leave such a component as it is,
+            # env vars included, warn, and list it in the PR body; the rest of the payload
+            # still ships. Only semver tags are compared.
+            CURRENT_TAG=$(yq -r "${IMAGE_PATH} // \"\"" "${VALUES_FILE}")
+            if [[ "${CURRENT_TAG#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+ && "${COMP_VERSION#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] \
+               && semver_lt "${COMP_VERSION}" "${CURRENT_TAG}"; then
+              echo "::warning::Downgrade requested but not applied: ${COMP_NAME} ${CURRENT_TAG} -> ${COMP_VERSION} in ${CHART}. ${IMAGE_PATH} stays at ${CURRENT_TAG} for safety"
+              DOWNGRADES+=("| ${COMP_NAME} | ${CURRENT_TAG} | ${COMP_VERSION} |")
               continue
             fi
 
@@ -827,22 +854,38 @@ jobs:
           # a payload that leaves appVersion alone carries a secondary component whose
           # version is unrelated to it.
           CURRENT_APP_VERSION=$(yq -r '.appVersion // ""' "${CHART_FILE}")
-          if [ "${IS_LEGACY}" != "true" ] && [ "${UPDATE_APP_VERSION}" != "false" ] && [ -n "$HIGHEST_VERSION" ] && [ -n "$CURRENT_APP_VERSION" ] \
-             && semver_lt "$HIGHEST_VERSION" "$CURRENT_APP_VERSION"; then
-            echo "::error::Payload version ${HIGHEST_VERSION} is below ${CHART}'s current appVersion ${CURRENT_APP_VERSION} and is not a legacy patch; refusing to roll the mainline chart back"
+          if [ "${IS_LEGACY}" != "true" ] && [ "${UPDATE_APP_VERSION}" != "false" ] && [ -n "$HIGHEST_REQUESTED" ] && [ -n "$CURRENT_APP_VERSION" ] \
+             && semver_lt "$HIGHEST_REQUESTED" "$CURRENT_APP_VERSION"; then
+            echo "::error::Payload version ${HIGHEST_REQUESTED} is below ${CHART}'s current appVersion ${CURRENT_APP_VERSION} and is not a legacy patch; refusing to roll the mainline chart back"
             exit 1
           fi
 
           # Update appVersion with highest version among all components, unless the
           # sender opted out: a chart whose appVersion follows another application
           # must not be rewritten by a release of a secondary component.
+          # Like an image tag, appVersion never goes down: a legacy patch whose updated
+          # components all sit below the line's appVersion (crm 3.8.x on a chart line whose
+          # appVersion follows ledger 4.0.x) keeps it and says so in the PR body.
+          APP_VERSION_KEPT=""
           if [ "${UPDATE_APP_VERSION}" = "false" ]; then
             echo ""
             echo "Keeping appVersion at $(yq '.appVersion' "${CHART_FILE}") (update_app_version=false in the payload)"
+          elif [ -n "$HIGHEST_VERSION" ] && [ -n "$CURRENT_APP_VERSION" ] && semver_lt "$HIGHEST_VERSION" "$CURRENT_APP_VERSION"; then
+            echo "::warning::Downgrade requested but not applied: appVersion ${CURRENT_APP_VERSION} -> ${HIGHEST_VERSION} in ${CHART}. appVersion stays at ${CURRENT_APP_VERSION} for safety"
+            APP_VERSION_KEPT="| appVersion | ${CURRENT_APP_VERSION} | ${HIGHEST_VERSION} |"
           elif [ -n "$HIGHEST_VERSION" ]; then
             echo ""
             echo "Updating appVersion to ${HIGHEST_VERSION} (highest version)"
             yq -i ".appVersion = \"${HIGHEST_VERSION}\"" "${CHART_FILE}"
+          fi
+
+          # The PR body step lists what this run refused to lower.
+          rm -f /tmp/downgrades.md
+          if [ "${#DOWNGRADES[@]}" -gt 0 ] || [ -n "${APP_VERSION_KEPT}" ]; then
+            {
+              printf '%s\n' "${DOWNGRADES[@]}"
+              [ -z "${APP_VERSION_KEPT}" ] || echo "${APP_VERSION_KEPT}"
+            } | sed '/^$/d' > /tmp/downgrades.md
           fi
 
           echo ""
@@ -995,6 +1038,22 @@ jobs:
             )
           fi
 
+          # Versions the payload asked to lower and this run kept (Process all components).
+          DOWNGRADE_SECTION=""
+          if [ -s /tmp/downgrades.md ]; then
+            DOWNGRADE_SECTION=$(
+              echo "## ⚠️ Downgrade Requested but Not Applied"
+              echo ""
+              echo "The release asked to lower these versions. This run kept the chart's current" \
+                "version for safety and updated only the rest. If the downgrade is intended," \
+                "apply it by hand in this PR."
+              echo ""
+              echo "| Component | Kept (chart) | Requested |"
+              echo "|-----------|--------------|-----------|"
+              cat /tmp/downgrades.md
+            )
+          fi
+
           # Create PR body file
           {
             echo "## Summary"
@@ -1013,6 +1072,10 @@ jobs:
             echo ""
             echo "${COMPONENTS_TABLE}"
             echo ""
+            if [ -n "${DOWNGRADE_SECTION}" ]; then
+              echo "${DOWNGRADE_SECTION}"
+              echo ""
+            fi
             if [ -n "${SKIPPED_SECTION}" ]; then
               echo "${SKIPPED_SECTION}"
               echo ""
@@ -1154,18 +1217,14 @@ jobs:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN_HELM }}
           IS_LEGACY: ${{ steps.base.outputs.is_legacy }}
           VERSION_LINE: ${{ steps.payload.outputs.version_line }}
-          UPDATE_APP_VERSION: ${{ steps.payload.outputs.update_app_version }}
           CHARTS_PATH: ${{ inputs.charts_path }}
         run: |
           COMPONENTS=$(cat /tmp/components.json)
 
-          # Get appVersion (highest version), or the chart's own when the sender
-          # opted out of changing it
-          if [ "${UPDATE_APP_VERSION}" = "false" ]; then
-            APP_VERSION=$(yq '.appVersion' "${CHARTS_PATH}/${CHART}/Chart.yaml")
-          else
-            APP_VERSION=$(echo "$COMPONENTS" | jq -r '.[].version' | sort -V | tail -n1)
-          fi
+          # The appVersion this run left in Chart.yaml: the highest updated version, the
+          # chart's own when the sender opted out of changing it, or the kept one when the
+          # payload would have lowered it.
+          APP_VERSION=$(yq '.appVersion' "${CHARTS_PATH}/${CHART}/Chart.yaml")
 
           # Determine emoji based on env vars
           if [ "${HAS_NEW_ENV_VARS}" = "true" ]; then
