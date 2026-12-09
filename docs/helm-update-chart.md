@@ -113,6 +113,14 @@ dispatch-helm sends `update_app_version` in the payload, from its own `update_ap
 
 Only an absent or `null` field defaults to `true`. jq's `//` operator treats `false` as missing, so the workflow tests for `null` explicitly; `tests/helm-update-chart/test-update-app-version.sh` covers all four cases.
 
+## Downgrades are not applied
+
+A chart bump never lowers a version. Before writing a component, the workflow compares the requested version with the image tag already in `values.yaml`. When both are semver and the requested one is lower, the component is left as it is (environment variables included), the run logs a warning, and the rest of the payload still ships. `appVersion` follows the same rule: when the highest updated version is below the current `appVersion`, it is kept. The run does not fail for either.
+
+The PR body lists what was kept in a **Downgrade Requested but Not Applied** section (component, version kept, version requested), so the reviewer sees that a downgrade was asked for and decides whether to apply it by hand. When every component would go down, nothing changes and no PR is opened; the warnings stay in the run log.
+
+The usual case is an app release that carries several components while a chart line runs some of them on a newer line: midaz `maintenance/v3.8.x` releases crm and ledger as 3.8.x, and the 9.1.x chart line runs ledger 4.0.x ([LerianStudio/helm#3451](https://github.com/LerianStudio/helm/pull/3451)). The mainline check above still refuses a payload not flagged as legacy whose version would roll `appVersion` back. `tests/helm-update-chart/test-skip-downgrades.sh` covers these cases.
+
 ## Missing values keys
 
 A chart bump only updates keys the chart already has. Each component is written to `.<values_key>.image.tag`, where `values_key` comes from the caller's `helm_values_key_mappings` and falls back to the component (image) name. If `.<values_key>` does not exist in the chart's `values.yaml`, the component is not written — its environment variables are skipped too — and after every component has been processed the step fails with one error per missing component:
