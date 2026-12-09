@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.31.2](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.31.2)
+
+🛠️ Fixes:
+- `helm-update-chart.yml` no longer lowers a component version or `appVersion`. When the requested version is a lower semver than the image tag already in `values.yaml`, that component is left unchanged and the run logs a warning instead of failing. The PR body lists each skipped downgrade under "⚠️ Downgrade Requested but Not Applied" so a reviewer can apply an intended downgrade by hand. If every component would go down, no PR is opened. (#113, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.31.1...v1.31.2)
+
+---
+
 ## [1.31.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.31.0)
 
 ✨ Features:
