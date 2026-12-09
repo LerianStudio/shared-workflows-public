@@ -21,6 +21,8 @@ The comment opens with a **merge-readiness verdict** (`✅ PR Mergeable` / `🚫
 | `prerelease-findings-file` | Path to JSON findings file from the `prerelease-check` composite. Empty = stage skipped. | No | `''` |
 | `prerelease-target-branch` | Target branch of the PR (typically `github.base_ref`). Used to mark pre-release findings as blocking or advisory in the summary table. | No | `''` |
 | `prerelease-block-branches` | Comma-separated branches where pre-release version pins are blocking. | No | `release-candidate,main` |
+| `trivyignore-ttl-file` | Path to the JSON findings file from the `trivyignore-ttl` composite. Fills the `Ignore-file TTL` summary row and adds a detail section whenever an ignore file was checked (or could not be read). Empty = row shown as Skipped, no section. | No | `''` |
+| `trivyignore-ttl-required` | Whether overdue ignore-file entries block (`true`) or are advisory (`false`). Labels the row; enforcement is the workflow gate's job. Wire it to `vars.TRIVYIGNORE_TTL_ENFORCE`. | No | `false` |
 | `fail-on-findings` | Fail the step with exit code 1 when security findings are detected | No | `false` |
 
 ## Outputs

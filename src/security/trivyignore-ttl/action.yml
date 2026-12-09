@@ -1,0 +1,71 @@
+name: Trivy Ignore-file TTL Check
+description: "Reports the expiry state of every entry in a Trivy ignore file (.trivyignore exp: or .trivyignore.yaml expired_at): active, expired within a grace period, overdue past it, or without an expiry date. Reports only; the caller decides whether overdue entries block or warn."
+
+inputs:
+  ignore-file:
+    description: 'Path to the Trivy ignore file, relative to the workspace (the same value passed to the Trivy scans). Empty checks .trivyignore at the repository root when present, the file Trivy reads by default.'
+    required: false
+    default: ''
+  grace-days:
+    description: 'Days an entry may stay expired before it counts as overdue. Empty or not a whole number uses 30; 0 makes every expired entry overdue.'
+    required: false
+    default: '30'
+  app-name:
+    description: 'Application name, used to name the findings file (trivyignore-ttl-<app-name>.json)'
+    required: false
+    default: 'app'
+
+outputs:
+  has-overdue:
+    description: 'Whether any entry is overdue: expired grace-days or more days ago, or with an unreadable date (true/false)'
+    value: ${{ steps.check.outputs.has-overdue }}
+  overdue-count:
+    description: 'Number of overdue entries'
+    value: ${{ steps.check.outputs.overdue-count }}
+  expired-count:
+    description: 'Number of entries expired fewer than grace-days days ago'
+    value: ${{ steps.check.outputs.expired-count }}
+  invalid-count:
+    description: 'Number of overdue entries counted because their expiry is not in the canonical form (YYYY-MM-DD, or an unquoted RFC 3339 timestamp in YAML), not because it passed. Included in overdue-count'
+    value: ${{ steps.check.outputs.invalid-count }}
+  no-ttl-count:
+    description: 'Number of entries without an expiry date'
+    value: ${{ steps.check.outputs.no-ttl-count }}
+  grace-days:
+    description: 'Grace period actually applied, after validation'
+    value: ${{ steps.check.outputs.grace-days }}
+  checked-file:
+    description: 'Ignore file that was checked; empty when there was none'
+    value: ${{ steps.check.outputs.checked-file }}
+  findings-file:
+    description: 'Path of the JSON findings file read by pr-security-reporter. Written to a fresh directory under RUNNER_TEMP, never the workspace'
+    value: ${{ steps.check.outputs.findings-file }}
+
+runs:
+  using: composite
+  steps:
+    # The YAML format is read with PyYAML. Most runner images ship it; when one
+    # does not, install the distribution package (no PyPI download). If that is
+    # not possible either, the check reports the file as unreadable and the
+    # caller's stage is skipped, never failed.
+    - name: Ensure PyYAML
+      shell: bash
+      run: |
+        if python3 -I -c 'import yaml' 2>/dev/null; then exit 0; fi
+        if command -v apt-get >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+          sudo -n apt-get install -y --no-install-recommends python3-yaml >/dev/null 2>&1 \
+            || { sudo -n apt-get update -qq >/dev/null 2>&1 && sudo -n apt-get install -y --no-install-recommends python3-yaml >/dev/null 2>&1; } \
+            || true
+        fi
+        python3 -I -c 'import yaml' 2>/dev/null || echo "::notice title=trivyignore TTL::PyYAML is not available; a YAML ignore file cannot be checked on this runner."
+
+    - name: Check ignore-file TTLs
+      id: check
+      shell: bash
+      env:
+        IGNORE_FILE: ${{ inputs.ignore-file }}
+        GRACE_DAYS: ${{ inputs.grace-days }}
+        APP_NAME: ${{ inputs.app-name }}
+      run: |
+        set -euo pipefail
+        python3 -I "${GITHUB_ACTION_PATH}/check.py" >> "${GITHUB_OUTPUT}"
