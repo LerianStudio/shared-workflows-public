@@ -32,6 +32,21 @@ inputs:
     description: 'Comma-separated branches where pre-release version pins are blocking (e.g. "release-candidate,main").'
     required: false
     default: 'release-candidate,main'
+  trivyignore-ttl-file:
+    description: >-
+      Path to the JSON findings file written by the trivyignore-ttl composite. Fills the
+      "Ignore-file TTL" row of the summary table and adds a detail section whenever an
+      ignore file was checked or could not be read. Empty leaves the row as Skipped,
+      with no section.
+    required: false
+    default: ''
+  trivyignore-ttl-required:
+    description: >-
+      Whether overdue ignore-file entries block the merge (true) or are advisory (false).
+      Only changes how the comment labels the stage; the workflow gate enforces it. Wire it
+      to vars.TRIVYIGNORE_TTL_ENFORCE.
+    required: false
+    default: 'false'
   fail-on-findings:
     description: 'Fail the step with exit code 1 when security findings are detected (true/false)'
     required: false
@@ -58,6 +73,8 @@ runs:
         DOCKERFILE_HAS_NON_ROOT_USER: ${{ inputs.dockerfile-has-non-root-user }}
         PRERELEASE_FINDINGS_FILE: ${{ inputs.prerelease-findings-file }}
         PRERELEASE_TARGET_BRANCH: ${{ inputs.prerelease-target-branch }}
+        TTL_FINDINGS_FILE: ${{ inputs.trivyignore-ttl-file }}
+        TTL_REQUIRED: ${{ inputs.trivyignore-ttl-required }}
         PRERELEASE_BLOCK_BRANCHES: ${{ inputs.prerelease-block-branches }}
       with:
         github-token: ${{ inputs.github-token }}
@@ -94,8 +111,10 @@ runs:
           const sortBySeverity = (items, key = 'severity', order = SEVERITY_ORDER) =>
             items.sort((a, b) => (order[a[key]] ?? 5) - (order[b[key]] ?? 5));
 
-          const recordStage = (name, status, count, blocking) => {
-            stages.push({ name, status, count: count || 0, blocking: !!blocking });
+          // `opts` is for a stage whose row explains itself: `statusText` replaces
+          // the generic "N findings" cell and `reason` follows the Blocking? verdict.
+          const recordStage = (name, status, count, blocking, opts = {}) => {
+            stages.push({ name, status, count: count || 0, blocking: !!blocking, ...opts });
           };
 
           // ── Trivy: Filesystem Scan ──
@@ -370,11 +389,107 @@ runs:
             }
           }
 
+          // ── Ignore-file TTL ──
+          // Like the pre-release check, this never sets hasFindings or hasScanErrors: the
+          // workflow's "Gate - trivyignore TTL" step blocks on overdue entries
+          // when vars.TRIVYIGNORE_TTL_ENFORCE is true, and only then.
+          function buildTrivyignoreTtlSection() {
+            const file = process.env.TTL_FINDINGS_FILE;
+            const required = process.env.TTL_REQUIRED === 'true';
+            const STAGE = 'Ignore-file TTL';
+            const opts = {
+              reason: required ? '`TRIVYIGNORE_TTL_ENFORCE=true`' : '`TRIVYIGNORE_TTL_ENFORCE` not set',
+            };
+            if (!file || !fs.existsSync(file)) {
+              recordStage(STAGE, 'skipped', 0, false);
+              return '';
+            }
+
+            const heading = `---\n\n## Ignore-file TTL\n\n`;
+            let data;
+            try {
+              data = JSON.parse(fs.readFileSync(file, 'utf8'));
+            } catch (e) {
+              recordStage(STAGE, 'error', 0, false, opts);
+              return heading + `⚠️ Could not read the ignore-file TTL result: ${md(e.message)}\n\n`;
+            }
+            // The file exists but could not be read: no verdict, never blocking.
+            if (data.status === 'error') {
+              recordStage(STAGE, 'error', 0, false, opts);
+              return heading + `⚠️ Could not read \`${md(data.file || '')}\`: ${md(data.error || 'unknown error')}. Its entries were not checked.\n\n`;
+            }
+            // No ignore file in use: nothing was exempted, nothing to say.
+            if (data.status !== 'checked') {
+              recordStage(STAGE, 'skipped', 0, false);
+              return '';
+            }
+
+            const entries = Array.isArray(data.entries) ? data.entries : [];
+            const counts = data.counts || {};
+            const overdue = counts.overdue || 0;
+            const expired = counts.expired || 0;
+            const noTtl = counts['no-ttl'] || 0;
+            const grace = data.grace_days;
+            const key = data.ttl_key || 'exp:';
+            const fileCell = `\`${md(data.file || '')}\``;
+
+            // Overdue covers an expiry that passed and one not in the canonical form;
+            // they need different fixes, so the text names them apart.
+            const invalid = entries.filter(e => e.status === 'overdue' && e.invalid_date).length;
+            const late = overdue - invalid;
+            const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+            const what = [];
+            if (late > 0) what.push(`${plural(late, 'entry', 'entries')} expired ${grace} or more days ago (Trivy no longer applies ${late === 1 ? 'it' : 'them'}: fix the finding and remove the entry, or renew the date with a reason)`);
+            if (invalid > 0) what.push(`${plural(invalid, 'entry', 'entries')} with an expiry not written as \`YYYY-MM-DD\` (rewrite the date)`);
+
+            let out = heading;
+            if (overdue > 0) {
+              recordStage(STAGE, 'findings', overdue, required, {
+                ...opts,
+                statusText: `⚠️ ${overdue} overdue${expired ? `, ${expired} expired` : ''}`,
+              });
+              out += required
+                ? `\u{1F534} **Blocking** — ${fileCell} has ${what.join(' and ')}, and this repository enforces ignore-file TTLs (\`vars.TRIVYIGNORE_TTL_ENFORCE=true\`).\n\n`
+                : `\u{1F7E1} **Advisory** — ${fileCell} has ${what.join(' and ')}. Set the \`TRIVYIGNORE_TTL_ENFORCE\` variable to \`true\` to block the merge on it.\n\n`;
+            } else if (expired > 0) {
+              recordStage(STAGE, 'findings', expired, false, {
+                statusText: `⚠️ ${expired} expired (within ${grace}-day grace)`,
+              });
+              out += `\u{1F7E1} ${fileCell} has ${expired} expired entr${expired === 1 ? 'y' : 'ies'}, still within the ${grace}-day grace period. They become overdue ${grace} days after expiring.\n\n`;
+            } else {
+              recordStage(STAGE, 'clean', 0, false);
+              out += `✅ No expired entries in ${fileCell}.\n\n`;
+            }
+
+            const flagged = entries
+              .filter(e => e.status === 'overdue' || e.status === 'expired')
+              .sort((a, b) => (b.days_overdue ?? 1e6) - (a.days_overdue ?? 1e6));
+            if (flagged.length > 0) {
+              const MAX_TTL = 50;
+              out += `| Entry | Line | Expires | Days overdue | Status |\n|-------|------|---------|--------------|--------|\n`;
+              for (const e of flagged.slice(0, MAX_TTL)) {
+                const status = e.status === 'overdue' ? '\u{1F534} overdue' : '\u{1F7E1} expired';
+                const days = e.invalid_date ? 'invalid date' : String(e.days_overdue);
+                // Both come from the PR's ignore file: cap them, as other sections
+                // cap free text, so the comment stays under GitHub's size limit.
+                out += `| \`${md(truncate(String(e.id ?? ''), 120))}\` | ${e.line} | ${md(truncate(String(e.expires ?? ''), 40))} | ${days} | ${status} |\n`;
+              }
+              if (flagged.length > MAX_TTL) out += `\n_... and ${flagged.length - MAX_TTL} more entries._\n`;
+              out += `\n> Trivy stops applying an entry on its expiry date. Fix the finding and remove the entry, or renew \`${md(key)}\` with the reason the exemption still stands.\n\n`;
+            }
+            if (noTtl > 0) {
+              out += `ℹ️ ${noTtl} entr${noTtl === 1 ? 'y has' : 'ies have'} no expiry date and never lapse. Add \`${md(key)}\` so each exemption is reviewed again.\n\n`;
+            }
+            out += `<sub>Grace period: ${grace} days (\`vars.TRIVYIGNORE_TTL_GRACE_DAYS\`). Enforced: ${required ? 'yes' : 'no'} (\`vars.TRIVYIGNORE_TTL_ENFORCE\`)</sub>\n\n`;
+            return out;
+          }
+
           // ── Build detail sections (also populates `stages`) ──
           const fsMd        = buildTrivyFsScan();
           const dockerMd    = buildTrivyDockerScan();
           const healthMd    = buildHealthScoreSection();
           const prereleaseMd = buildPrereleaseScan();
+          const ttlMd        = buildTrivyignoreTtlSection();
 
           // ── Merge-readiness verdict + summary table ──
           const blockingStages = stages.filter(s => s.status === 'findings' && s.blocking);
@@ -388,12 +503,14 @@ runs:
             if (s.status === 'clean')        statusCell = '✅ Clean';
             else if (s.status === 'skipped') statusCell = '➖ Skipped';
             else if (s.status === 'error')   statusCell = '⚠️ Scan error';
+            else if (s.statusText)           statusCell = s.statusText;
             else                             statusCell = `⚠️ ${s.count} finding${s.count === 1 ? '' : 's'}`;
 
             let blockCell;
             if (s.status !== 'findings') blockCell = '—';
             else if (s.blocking)         blockCell = '\u{1F534} Yes';
             else                         blockCell = '\u{1F7E1} No (advisory)';
+            if (s.reason && s.status === 'findings') blockCell += ` — ${s.reason}`;
 
             summaryTable += `| ${s.name} | ${statusCell} | ${blockCell} |\n`;
           }
@@ -408,6 +525,7 @@ runs:
           body += dockerMd;
           body += healthMd;
           body += prereleaseMd;
+          body += ttlMd;
 
           // ── Useful Links ──
           const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
