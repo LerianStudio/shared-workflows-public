@@ -501,8 +501,12 @@ jobs:
             [ "$a" != "$b" ] && [ "$(printf '%s\n%s\n' "$a" "$b" | sort -V | head -n1)" = "$a" ]
           }
 
-          # Track highest version for appVersion
+          # Track highest version for appVersion: HIGHEST_VERSION over the components this
+          # run writes, HIGHEST_REQUESTED over every component in the payload (the mainline
+          # rollback check reads it, so a payload whose components are all skipped as
+          # downgrades is still refused)
           HIGHEST_VERSION=""
+          HIGHEST_REQUESTED=""
 
           # Get chart name from Chart.yaml for template references
           CHART_TEMPLATE_NAME=$(yq '.name' "${CHART_FILE}")
@@ -677,6 +681,12 @@ jobs:
             echo "  Values Key: $VALUES_KEY"
             echo "  Env Vars: $COMP_ENV_VARS"
 
+            if [ -z "$HIGHEST_REQUESTED" ]; then
+              HIGHEST_REQUESTED="$COMP_VERSION"
+            else
+              HIGHEST_REQUESTED=$(printf '%s\n%s' "$HIGHEST_REQUESTED" "$COMP_VERSION" | sort -V | tail -n1)
+            fi
+
             # Update image tag in values.yaml.
             #
             # Every Lerian chart nests the component image under its values key
@@ -844,9 +854,9 @@ jobs:
           # a payload that leaves appVersion alone carries a secondary component whose
           # version is unrelated to it.
           CURRENT_APP_VERSION=$(yq -r '.appVersion // ""' "${CHART_FILE}")
-          if [ "${IS_LEGACY}" != "true" ] && [ "${UPDATE_APP_VERSION}" != "false" ] && [ -n "$HIGHEST_VERSION" ] && [ -n "$CURRENT_APP_VERSION" ] \
-             && semver_lt "$HIGHEST_VERSION" "$CURRENT_APP_VERSION"; then
-            echo "::error::Payload version ${HIGHEST_VERSION} is below ${CHART}'s current appVersion ${CURRENT_APP_VERSION} and is not a legacy patch; refusing to roll the mainline chart back"
+          if [ "${IS_LEGACY}" != "true" ] && [ "${UPDATE_APP_VERSION}" != "false" ] && [ -n "$HIGHEST_REQUESTED" ] && [ -n "$CURRENT_APP_VERSION" ] \
+             && semver_lt "$HIGHEST_REQUESTED" "$CURRENT_APP_VERSION"; then
+            echo "::error::Payload version ${HIGHEST_REQUESTED} is below ${CHART}'s current appVersion ${CURRENT_APP_VERSION} and is not a legacy patch; refusing to roll the mainline chart back"
             exit 1
           fi
 
@@ -1207,18 +1217,14 @@ jobs:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN_HELM }}
           IS_LEGACY: ${{ steps.base.outputs.is_legacy }}
           VERSION_LINE: ${{ steps.payload.outputs.version_line }}
-          UPDATE_APP_VERSION: ${{ steps.payload.outputs.update_app_version }}
           CHARTS_PATH: ${{ inputs.charts_path }}
         run: |
           COMPONENTS=$(cat /tmp/components.json)
 
-          # Get appVersion (highest version), or the chart's own when the sender
-          # opted out of changing it
-          if [ "${UPDATE_APP_VERSION}" = "false" ]; then
-            APP_VERSION=$(yq '.appVersion' "${CHARTS_PATH}/${CHART}/Chart.yaml")
-          else
-            APP_VERSION=$(echo "$COMPONENTS" | jq -r '.[].version' | sort -V | tail -n1)
-          fi
+          # The appVersion this run left in Chart.yaml: the highest updated version, the
+          # chart's own when the sender opted out of changing it, or the kept one when the
+          # payload would have lowered it.
+          APP_VERSION=$(yq '.appVersion' "${CHARTS_PATH}/${CHART}/Chart.yaml")
 
           # Determine emoji based on env vars
           if [ "${HAS_NEW_ENV_VARS}" = "true" ]; then

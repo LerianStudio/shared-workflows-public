@@ -138,4 +138,32 @@ run_steps "$(components 3.8.12 3.8.12)" true
 expect "non-semver tag: job steps pass" "${RC}" 0
 expect "non-semver tag: ledger is written" "$(tag ledger)" 3.8.12
 
+# 5. A payload not flagged as legacy whose components all sit below the chart (a
+#    maintenance tag dispatched without is_legacy_patch) is still refused, even though
+#    every component was skipped and nothing was applied.
+fixture_chart
+run_steps "$(components 3.8.10 3.8.12)" false
+if [[ ${RC} -ne 0 ]] && grep -qF "refusing to roll the mainline chart back" <<< "${OUT}"; then
+  pass "mainline all downgrades: the rollback check refuses the payload"
+else
+  flunk "mainline all downgrades: the rollback check refuses the payload (exit ${RC}): ${OUT}"
+fi
+expect "mainline all downgrades: appVersion is kept" "$(app_version)" 4.0.2
+expect "mainline all downgrades: ledger keeps its tag" "$(tag ledger)" 4.0.2
+
+# 6. A skipped component's env vars are left alone: the ledger ConfigMap is not touched
+#    and the run reports no new env vars.
+fixture_chart
+mkdir -p "${CHART_DIR}/templates/ledger"
+printf '%s\n' 'data:' '  # Extra Env Vars' > "${CHART_DIR}/templates/ledger/configmap.yaml"
+cp "${CHART_DIR}/templates/ledger/configmap.yaml" "${WORK}/configmap.before"
+run_steps '[{"name":"midaz-crm","version":"3.8.12","values_key":"crm","env_vars":{}},{"name":"midaz-ledger","version":"3.8.12","values_key":"ledger","env_vars":{"NEW_LEDGER_VAR":"on"}}]' true
+expect "skipped env vars: job steps pass" "${RC}" 0
+if cmp -s "${WORK}/configmap.before" "${CHART_DIR}/templates/ledger/configmap.yaml"; then
+  pass "skipped env vars: the ledger ConfigMap is untouched"
+else
+  flunk "skipped env vars: the ledger ConfigMap is untouched"
+fi
+expect "skipped env vars: has_new_env_vars=false" "$(output has_new_env_vars)" false
+
 exit "${fail}"
