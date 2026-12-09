@@ -1,0 +1,50 @@
+name: Dependency Denylist
+description: "Fails a pull request that adds a denied dependency, or changes its version, in a manifest or lock file. The denylist is a comma-separated list of package globs."
+
+inputs:
+  github-token:
+    description: GitHub token with contents read and pull-requests read permission
+    required: true
+  denylist:
+    description: >-
+      Comma-separated package globs, e.g. `hashicorp/*,github.com/hashicorp/*`. A glob
+      matches the name as the file writes it and also without a registry prefix
+      (`github.com/`, `docker.io/`, `registry.terraform.io/`, a leading `@`), so
+      `hashicorp/*` covers a Terraform provider, a Docker image, a Helm chart, an action and
+      a Go module of that owner. Case-insensitive; `*` crosses `/`. Empty checks nothing.
+    required: false
+    default: ""
+  dry-run:
+    description: "When true, report findings without failing the check"
+    required: false
+    default: "false"
+
+outputs:
+  has-findings:
+    description: Whether a denied dependency was added or changed (true/false)
+    value: ${{ steps.check.outputs.has-findings }}
+  findings-markdown:
+    description: >-
+      The denied changes and the way through, as Markdown for the PR validation comment.
+      Empty when there is none.
+    value: ${{ steps.check.outputs.findings-markdown }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check denied dependencies
+      id: check
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        DENYLIST: ${{ inputs.denylist }}
+        DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        set -euo pipefail
+        if [ -z "${PR_NUMBER:-}" ]; then
+          echo "::error::Dependency denylist needs a pull_request event."
+          exit 1
+        fi
+        python3 -I "$GITHUB_ACTION_PATH/check.py"

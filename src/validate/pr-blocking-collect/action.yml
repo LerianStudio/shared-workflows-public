@@ -16,6 +16,12 @@ inputs:
     description: Outcome of the commit signature validation step
     required: false
     default: skipped
+  dependency-denylist-outcome:
+    description: >-
+      Outcome of the dependency denylist step (src/validate/dependency-denylist). Optional,
+      and `skipped` by default, so a caller that does not run it is collected as before.
+    required: false
+    default: skipped
 
 outputs:
   source_branch:
@@ -30,6 +36,9 @@ outputs:
   commit_signatures:
     description: Outcome of commit signature validation
     value: ${{ steps.collect.outputs.commit_signatures }}
+  dependency_denylist:
+    description: Outcome of the dependency denylist check
+    value: ${{ steps.collect.outputs.dependency_denylist }}
 
 runs:
   using: composite
@@ -42,12 +51,14 @@ runs:
         TITLE: ${{ inputs.title-outcome }}
         DESCRIPTION: ${{ inputs.description-outcome }}
         COMMIT_SIGNATURES: ${{ inputs.commit-signatures-outcome }}
+        DEPENDENCY_DENYLIST: ${{ inputs.dependency-denylist-outcome }}
       run: |
         {
           echo "source_branch=${SOURCE_BRANCH}"
           echo "title=${TITLE}"
           echo "description=${DESCRIPTION}"
           echo "commit_signatures=${COMMIT_SIGNATURES}"
+          echo "dependency_denylist=${DEPENDENCY_DENYLIST}"
         } >> "$GITHUB_OUTPUT"
 
         FAILED=""
@@ -55,6 +66,7 @@ runs:
         if [ "${TITLE}" = "failure" ]; then FAILED="${FAILED} title"; fi
         if [ "${DESCRIPTION}" = "failure" ]; then FAILED="${FAILED} description"; fi
         if [ "${COMMIT_SIGNATURES}" = "failure" ]; then FAILED="${FAILED} commit-signatures"; fi
+        if [ "${DEPENDENCY_DENYLIST}" = "failure" ]; then FAILED="${FAILED} dependency-denylist"; fi
 
         if [ -n "${FAILED}" ]; then
           echo "::error::Blocking checks failed:${FAILED}"
