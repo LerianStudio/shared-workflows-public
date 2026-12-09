@@ -644,7 +644,7 @@ def main():
         return 0 if dry_run else 1
 
     changes = collect_changes(gh, files, gh.merge_base(base_sha, head_sha), head_sha)
-    print("Checked files: " + (", ".join(name for name, _, _ in changes) or "none"))
+    print("Checked files: " + (", ".join(change[0] for change in changes) or "none"))
     findings = evaluate(changes, patterns)
     markdown = render(findings, dry_run)
     write_output("has-findings", "true" if findings else "false")

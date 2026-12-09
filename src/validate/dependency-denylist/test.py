@@ -344,6 +344,31 @@ class EvaluateTest(unittest.TestCase):
         changes = check.collect_changes(FakeGitHub(), files, "b", "h")
         self.assertEqual(changes, [("go.mod", "b:docs/go.mod.txt", "h:go.mod", "docs/go.mod.txt")])
 
+    def test_main_runs_end_to_end_on_a_rename(self):
+        from unittest import mock
+        text = "jobs:\n  a:\n    steps:\n      - uses: hashicorp/setup-terraform@v3\n"
+
+        class FakeGitHub:
+            def __init__(self, *args):
+                pass
+
+            def pull(self, number):
+                return {"base": {"sha": "b"}, "head": {"sha": "h"}, "changed_files": 1}
+
+            def files(self, number, declared):
+                return [{"filename": ".github/workflows/x.yml", "status": "renamed",
+                         "previous_filename": "docs/example.yml"}]
+
+            def merge_base(self, base_sha, head_sha):
+                return base_sha
+
+            def content(self, path, ref):
+                return text
+
+        env = {"GH_TOKEN": "t", "REPO": "o/r", "PR_NUMBER": "1", "DENYLIST": "hashicorp/*"}
+        with mock.patch.object(check, "GitHub", FakeGitHub), mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(check.main(), 1)
+
     def test_removal_is_allowed(self):
         self.assertEqual(check.evaluate([("main.tf", self.TF_OLD, None)], HASHICORP), [])
 
