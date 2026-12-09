@@ -130,12 +130,21 @@ def parse_package_json(text):
                     add(deps, "npm", name, spec)
                     # `"x": "npm:@scope/pkg@^1"` installs @scope/pkg under the alias x:
                     # record it with the range alone, as a direct dependency on it would be.
-                    # npm reads the protocol case-insensitively.
-                    if spec[:4].lower() == "npm:":
-                        target = spec[4:].strip()
-                        real = npm_spec_name(target)
-                        add(deps, "npm", real, target[len(real) + 1:])
+                    alias = npm_alias(spec)
+                    if alias:
+                        add(deps, "npm", *alias)
     return deps
+
+
+def npm_alias(spec):
+    """`npm:@scope/pkg@^1` -> (`@scope/pkg`, `^1`); None for any other spec. npm reads
+    the protocol case-insensitively and defaults a missing range to `*`."""
+    spec = spec.strip()
+    if spec[:4].lower() != "npm:":
+        return None
+    target = spec[4:].strip()
+    real = npm_spec_name(target)
+    return real, target[len(real) + 1:] or "*"
 
 
 def parse_package_lock(text):
@@ -157,7 +166,12 @@ def parse_package_lock(text):
     def walk(tree):
         for name, entry in (tree or {}).items():
             if isinstance(entry, dict):
-                add(deps, "npm", name, str(entry.get("version", "")))
+                version = str(entry.get("version", ""))
+                add(deps, "npm", name, version)
+                # A lockfileVersion 1 alias keeps `npm:<pkg>@<version>` as its version.
+                alias = npm_alias(version)
+                if alias:
+                    add(deps, "npm", *alias)
                 walk(entry.get("dependencies"))
 
     if not isinstance(packages, dict):
@@ -169,7 +183,7 @@ def npm_spec_names(spec):
     """`name@npm:@scope/pkg@1` -> {`name`, `@scope/pkg`}: the alias and what it installs."""
     spec = spec.strip().strip("\"'")
     names = {npm_spec_name(spec)}
-    marker = spec.find("@npm:", 1)
+    marker = spec.lower().find("@npm:", 1)
     if marker > 0:
         names.add(npm_spec_name(spec[marker + len("@npm:"):]))
     return names
@@ -236,7 +250,8 @@ def requirement_lines(text):
 def parse_requirements(text):
     deps = {}
     for raw in requirement_lines(text):
-        line = re.sub(r"(^|\s+)#.*$", "", raw).strip()
+        # pip's comment rule; one whitespace before `#` keeps the search linear.
+        line = re.sub(r"(^|\s)#.*$", "", raw).strip()
         if not line or line.startswith("-"):
             continue
         match = re.match(r"^([A-Za-z0-9_.\-]+)(\[[^\]]*\])?\s*(.*)$", line)

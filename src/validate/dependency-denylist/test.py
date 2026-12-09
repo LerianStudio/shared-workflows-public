@@ -220,6 +220,23 @@ server:
                          ["git+https://x/hvac.git@v2#subdirectory=hvac-2.3"])
         self.assertEqual(len(check.evaluate([("requirements.txt", before, after)], check.parse_denylist("hvac"))), 1)
 
+    def test_npm_aliases_in_legacy_locks_and_uppercase_yarn_keys(self):
+        denied = check.parse_denylist("lodash")
+        v1 = '{"lockfileVersion": 1, "dependencies": {"local": {"version": "npm:lodash@4.17.20"}}}'
+        self.assertEqual(names(check.parse_package_lock(v1))[("npm", "lodash")], ["4.17.20"])
+        self.assertEqual(len(check.evaluate([("package-lock.json", v1, v1.replace("4.17.20", "4.17.21"))], denied)), 1)
+        yarn = '"local@NPM:lodash@^4.17.0":\n  version "4.17.20"\n'
+        self.assertEqual(names(check.parse_yarn_lock(yarn))[("npm", "lodash")], ["4.17.20"])
+        # An alias with no range installs `*`, as npm-package-arg defaults it.
+        bare = names(check.parse_package_json('{"dependencies": {"local": "npm:lodash"}}'))
+        self.assertEqual(bare[("npm", "lodash")], ["*"])
+
+    def test_requirements_long_whitespace_is_linear(self):
+        import time
+        start = time.monotonic()
+        check.parse_requirements("hvac==1" + " " * 40000 + "\n")
+        self.assertLess(time.monotonic() - start, 0.5)
+
     def test_requirements_strip_every_continuation_backslash(self):
         # pip strips all backslashes around a continued line, as join_lines does.
         deps = names(check.parse_requirements("\\\\\nrequests==2.32.4\n"))
