@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.32.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.32.0)
+
+✨ Features:
+- `pr-security-scan` now reports expired `.trivyignore` entries on every pull request. To block merges on entries that have been expired longer than `TRIVYIGNORE_TTL_GRACE_DAYS` (default 30 days), set the `TRIVYIGNORE_TTL_ENFORCE` Actions variable to `true`. (#114, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.31.2...v1.32.0)
+
+---
+
 ## [1.31.2](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.31.2)
 
 🛠️ Fixes:
