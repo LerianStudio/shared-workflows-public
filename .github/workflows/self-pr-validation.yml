@@ -613,6 +613,31 @@ jobs:
       - name: Run workflow-secrets-contract tests
         run: python3 src/lint/workflow-secrets-contract/test.py
 
+  # ----------------- Dependency Denylist Tests -----------------
+  dependency-denylist-tests:
+    name: Dependency Denylist Tests
+    runs-on: ${{ vars.PUBLIC_RUNNERS || vars.FALLBACK_RUNNERS }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The wiring test reads pr-validation.yml and the composites with PyYAML.
+      - name: Install dependencies
+        run: |
+          if ! python3 -c "import yaml" 2>/dev/null; then
+            sudo apt-get install -y --no-install-recommends python3-yaml
+          fi
+
+      - name: Run dependency denylist rule tests
+        run: python3 -I src/validate/dependency-denylist/test.py
+
+      - name: Run dependency denylist wiring tests
+        run: python3 tests/dependency-denylist/test_wiring.py
+
   # ----------------- YAML Lint -----------------
   yamllint:
     name: YAML Lint
@@ -987,6 +1012,7 @@ jobs:
       - lerian-lib-version-tests
       - prerelease-check-tests
       - workflow-secrets-contract-tests
+      - dependency-denylist-tests
       - yamllint
       - actionlint
       - pinned-actions
