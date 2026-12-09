@@ -348,6 +348,21 @@ jobs:
           block-branches: ${{ inputs.prerelease_block_branches }}
           prerelease-pattern: ${{ vars.PRERELEASE_PATTERN }}
 
+      # ----------------- Ignore-file TTL -----------------
+      # Trivy drops an expired ignore entry without a word, so nothing says an
+      # exemption ran out. Reports only; "Gate - trivyignore TTL" below decides.
+      # continue-on-error: a crash of the checker leaves no verdict, and the
+      # stage is skipped rather than failing the leg.
+      - name: Ignore-file TTL Check
+        id: trivyignore-ttl
+        if: always()
+        continue-on-error: true
+        uses: LerianStudio/shared-workflows-public/src/security/trivyignore-ttl@v1
+        with:
+          ignore-file: ${{ inputs.ignore_file }}
+          grace-days: ${{ vars.TRIVYIGNORE_TTL_GRACE_DAYS }}
+          app-name: ${{ env.APP_NAME }}
+
       # ----------------- Results & Security Gate -----------------
       - name: Post Security Scan Results to PR
         id: post-results
@@ -362,6 +377,8 @@ jobs:
           prerelease-findings-file: ${{ steps.prerelease-check.outputs.artifact-file }}
           prerelease-target-branch: ${{ github.base_ref }}
           prerelease-block-branches: ${{ inputs.prerelease_block_branches }}
+          trivyignore-ttl-file: ${{ steps.trivyignore-ttl.outputs.findings-file }}
+          trivyignore-ttl-required: ${{ vars.TRIVYIGNORE_TTL_ENFORCE == 'true' }}
           fail-on-findings: 'true'
 
       - name: Gate - Fail on Pre-release Versions
@@ -387,6 +404,39 @@ jobs:
           else
             echo "::warning::Pre-release version pins detected ($FINDINGS_COUNT finding(s)). Allowed on '$TARGET_BRANCH' — will be blocked on: $BLOCK_BRANCHES."
           fi
+
+      # Blocks only when the repository or organisation opted in with
+      # TRIVYIGNORE_TTL_ENFORCE=true. An entry is overdue once it has been expired
+      # for TRIVYIGNORE_TTL_GRACE_DAYS days (default 30); a younger expiry is only
+      # ever a warning, from the check itself.
+      - name: Gate - trivyignore TTL
+        if: always() && steps.trivyignore-ttl.outcome == 'success' && steps.trivyignore-ttl.outputs.has-overdue == 'true'
+        env:
+          ENFORCE: ${{ vars.TRIVYIGNORE_TTL_ENFORCE }}
+          OVERDUE: ${{ steps.trivyignore-ttl.outputs.overdue-count }}
+          INVALID: ${{ steps.trivyignore-ttl.outputs.invalid-count }}
+          GRACE: ${{ steps.trivyignore-ttl.outputs.grace-days }}
+          IGNORE_FILE: ${{ steps.trivyignore-ttl.outputs.checked-file }}
+          APP_NAME: ${{ env.APP_NAME }}
+        run: |
+          # Overdue covers two cases with different fixes: an expiry that passed, and
+          # one not written in the canonical form (which Trivy may still apply).
+          late=$(( ${OVERDUE:-0} - ${INVALID:-0} ))
+          what=""
+          if [ "$late" -gt 0 ]; then
+            what="$late entry(ies) expired $GRACE or more days ago: Trivy no longer applies them, so fix the finding and remove the entry, or renew its date with a reason"
+          fi
+          if [ "${INVALID:-0}" -gt 0 ]; then
+            what="${what:+$what; }$INVALID entry(ies) with an expiry not written as YYYY-MM-DD: rewrite the date"
+          fi
+          msg="$APP_NAME: $IGNORE_FILE has $what"
+          # Case-insensitive, like the `vars.TRIVYIGNORE_TTL_ENFORCE == 'true'` that
+          # labels the stage in the PR comment, so the two never disagree.
+          if [ "${ENFORCE,,}" = "true" ]; then
+            printf '::error title=Overdue trivyignore entries::%s. TRIVYIGNORE_TTL_ENFORCE is true, so this blocks the merge; see docs/pr-security-scan.md section Ignore-file TTL.\n' "$msg"
+            exit 1
+          fi
+          printf '::warning title=Overdue trivyignore entries::%s. Advisory only; set the TRIVYIGNORE_TTL_ENFORCE variable to true to enforce it.\n' "$msg"
 
   # ----------------- CodeQL Analysis -----------------
   codeql_scan:

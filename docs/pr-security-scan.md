@@ -259,7 +259,10 @@ For each component in the matrix:
 6. **Trivy Image Scan**: Scan image for vulnerabilities and licenses *(skipped if `enable_docker_scan: false`)*
 7. **Dockerfile Compliance Checks**: Non-root user and health score checks *(skipped unless `enable_health_score: true` AND `enable_docker_scan: true`)*
 8. **Pre-release Version Check**: Scan for `-beta`/`-rc` version pins *(skipped if `enable_prerelease_check: false`)*
-9. **Post Security Scan Results**: PR comment with consolidated findings
+9. **Ignore-file TTL Check**: Expiry state of every entry in the Trivy ignore file *(controlled by the `TRIVYIGNORE_TTL_ENFORCE` and `TRIVYIGNORE_TTL_GRACE_DAYS` variables, not inputs)*
+10. **Post Security Scan Results**: PR comment with consolidated findings
+11. **Gate - Fail on Pre-release Versions**: Fails the leg on `-beta`/`-rc` pins when the PR targets a branch in `prerelease_block_branches`; warns otherwise
+12. **Gate - trivyignore TTL**: Fails the leg when the ignore file has overdue entries and `TRIVYIGNORE_TTL_ENFORCE` is `true`; warns otherwise
 
 > **Note**: When `enable_docker_scan: false`, only filesystem scanning and pre-release checks run.
 
@@ -328,6 +331,28 @@ Runs when `enable_codeql: true` and `codeql_languages` is set:
 **Pattern matched**: `X.Y.Z-<letter...>` for Go/npm (any pre-release suffix starting with a letter). For Docker, only known pre-release prefixes: `-alpha`, `-beta`, `-rc`, `-dev`, `-preview`, `-canary`, `-snapshot`, `-nightly`. Stable Docker variants like `-slim`, `-alpine`, `-bookworm` are allowed.
 
 **Exit behavior**: `exit-code: 1` on branches listed in `prerelease_block_branches` (default: `release-candidate,main`). On other branches (e.g., `develop`), findings are reported as warnings only.
+
+### Ignore-file TTL
+
+**What it does**: Runs the [`trivyignore-ttl`](../src/security/trivyignore-ttl/) composite on every scanned component. It reads the ignore file the Trivy scans use — `ignore_file`, or `.trivyignore` at the repository root when `ignore_file` is empty — in both formats (`CVE-... exp:YYYY-MM-DD` and `.trivyignore.yaml` `expired_at`), and classifies each entry:
+
+| Status | Meaning | Effect |
+|---|---|---|
+| active | Expires in the future | — |
+| expired | Expired fewer than `TRIVYIGNORE_TTL_GRACE_DAYS` days ago | `::warning::` on the entry's line; never blocks |
+| overdue | Expired `TRIVYIGNORE_TTL_GRACE_DAYS` days ago or more, or an expiry not written in the canonical form: `exp:YYYY-MM-DD`, or an unquoted, untagged `expired_at` as `YYYY-MM-DD` or full RFC 3339. Other spellings count even where Trivy would read them; rewrite them as `YYYY-MM-DD` | `::warning::` on the line; blocks when enforced |
+| no expiry | No `exp:` / `expired_at` | Counted in the comment only |
+
+Trivy stops applying an entry on its expiry date without saying so: the finding comes back if it is still there, and an entry whose finding is gone stays in the file for good. This stage makes both visible, so the exemption is either fixed and removed or renewed with a reason.
+
+**Variables** — repository or organisation Actions variables (Settings → Secrets and variables → Actions → Variables):
+
+| Variable | Default | Effect |
+|---|---|---|
+| `TRIVYIGNORE_TTL_ENFORCE` | unset (advisory) | `true` (any case): overdue entries fail the leg with `::error::` and block the merge. Unset or anything else: `::warning::`, the leg passes |
+| `TRIVYIGNORE_TTL_GRACE_DAYS` | `30` | Days an entry may stay expired before it is overdue. `0` makes every expired entry overdue; a value that is not a whole number falls back to `30` with a warning |
+
+The security comment carries an `Ignore-file TTL` row (`🔴 Yes — TRIVYIGNORE_TTL_ENFORCE=true` or `🟡 No (advisory) — TRIVYIGNORE_TTL_ENFORCE not set`) and, when an entry has expired, a `## Ignore-file TTL` section listing each one with its line, expiry date and days overdue. A repository without an ignore file shows the stage as `➖ Skipped`. The YAML format is read with PyYAML, installed from the distribution package when the runner lacks it. A file that cannot be read (invalid YAML, no PyYAML) shows the stage as a scan error, and a crash of the checker leaves no result (skipped); neither ever fails the leg.
 
 ## Monorepo Type 2 Behavior
 

@@ -272,6 +272,28 @@ jobs:
       - name: Run pr-commit-signatures behavioural tests
         run: python3 src/validate/pr-commit-signatures/test.py
 
+  # ----------------- trivyignore TTL Tests -----------------
+  trivyignore-ttl-tests:
+    name: trivyignore TTL Tests
+    runs-on: ${{ vars.PUBLIC_RUNNERS || vars.FALLBACK_RUNNERS }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The YAML cases read the file with PyYAML, as the composite does.
+      - name: Install dependencies
+        run: |
+          if ! python3 -c "import yaml" 2>/dev/null; then
+            sudo apt-get install -y --no-install-recommends python3-yaml
+          fi
+
+      - name: Run trivyignore-ttl behavioural tests
+        run: python3 -I src/security/trivyignore-ttl/test.py
+
   # ----------------- PR Release Note Check Tests -----------------
   pr-release-note-tests:
     name: PR Release Note Check Tests
@@ -1000,6 +1022,7 @@ jobs:
       - integration-config-tests
       - gitops-chart-tooling-tests
       - pr-commit-signatures-tests
+      - trivyignore-ttl-tests
       - pr-release-note-tests
       - helm-image-refs-reporter-tests
       - helm-update-chart-tests
