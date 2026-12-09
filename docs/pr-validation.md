@@ -18,6 +18,7 @@ Comprehensive pull request validation workflow that enforces best practices, cod
 - **Source branch validation** — Enforce PRs to protected branches come from specific source branches
 - **Mandatory breaking change guard** — Detects breaking-change commits on every target branch and blocks breaking changes without PR author acknowledgement
 - **Commit signature validation** — Blocks the PR when any of its commits is unsigned or unverified, listing every offending commit
+- **Dependency denylist (org variable)** — With `DEPENDENCY_DENYLIST` set, blocks a PR that adds a listed package or changes its version, to freeze a compromised supplier everywhere at once
 - **Dry run mode** — Preview validations without posting comments or labels
 - **Summary report** — Aggregated validation status (step summary + idempotent PR comment)
 - **Idempotent feedback** — Source branch failures and the mergeability summary are upserted via stable markers (no stacked duplicates across commits)
@@ -38,6 +39,7 @@ pr-validation.yml (reusable workflow)
     ├── src/validate/pr-title           (non-draft semantic title check)
     ├── src/validate/pr-description     (non-draft description quality)
     └── src/validate/pr-commit-signatures (non-draft commit signature check)
+  dependency-denylist job → src/validate/dependency-denylist (non-draft, only with vars.DEPENDENCY_DENYLIST set; outcome enforced by Blocking Checks)
               ↓ (only continues if all pass)
   Tier 2 — advisory-checks (shared checkout)
     ├── src/validate/pr-metadata        (assignee + linked issues)
@@ -305,6 +307,7 @@ Full detail: [`breaking-change-approval.md`](breaking-change-approval.md).
 |-----|------|------------|-----------|
 | `breaking-change-guard` | mandatory detection | `breaking-change-guard@v1` | always, including drafts |
 | `blocking-checks` | 1 (fail-fast) | guard enforcement, `pr-source-branch`, `pr-title`, `pr-description`, `pr-commit-signatures` | always; drafts run guard enforcement only |
+| `dependency-denylist` | 1 (enforced by `blocking-checks`) | `dependency-denylist` | non-draft pull requests, only with `vars.DEPENDENCY_DENYLIST` set |
 | `advisory-checks` | 2 (informational) | `pr-metadata`, `pr-release-note`, `pr-size`, `pr-labels` | non-draft, regardless of the blocking result |
 | `pr-checks-summary` | — | `pr-checks-summary` | always (writes to step summary) |
 | `pr-validation-report` | — | `pr-validation-reporter` | non-draft (upserts single PR comment) |
@@ -355,6 +358,30 @@ git push --force-with-lease
 ```
 
 The step runs with read-only permissions and emits no commit metadata beyond what is already visible in the repository. See [`pr-commit-signatures`](../src/validate/pr-commit-signatures/README.md).
+
+### Dependency denylist
+
+Off while the `DEPENDENCY_DENYLIST` variable is empty or unset; a caller sees no change, and the comment has no row for it. There is no input: the list lives in one organization variable, so freezing a supplier reaches every caller on its next run, with no pull request and no tier promotion. A repository variable of the same name overrides it for that repository.
+
+The value is a comma-separated list of package globs:
+
+```text
+hashicorp/*,github.com/hashicorp/*
+```
+
+A glob matches the name as the file writes it, and also without a registry prefix (`github.com/`, `docker.io/`, `registry.terraform.io/`, a leading `@`). So `hashicorp/*` covers the Terraform provider `hashicorp/aws`, its lock entry `registry.terraform.io/hashicorp/aws`, the image `hashicorp/vault`, the chart `hashicorp/consul`, the action `hashicorp/setup-terraform` and the Go module `github.com/hashicorp/vault/api`. Matching is case-insensitive, and `*` crosses `/`.
+
+When set, a `Dependency Denylist` job runs [`dependency-denylist`](../src/validate/dependency-denylist/README.md) over the manifests and lock files the pull request changes, reading only the GitHub API, and `Blocking Checks` enforces its outcome; no new branch-protection check is needed.
+
+| Situation | Result |
+|-----------|--------|
+| No listed package added, and every listed package keeps the version the base pins | ✅ `Dependency Denylist` row passes |
+| A listed package is added, or its version (constraint, tag, digest, ref) changes | ❌ `Blocking Checks` fails; the comment reads `🚫 PR Blocked` and opens a **Dependency Denylist** block with each change |
+| A listed package is removed | ✅ allowed |
+| The API cannot be read, or the pull request has more files than the API lists (3,000) | ❌ fails closed |
+| `dry_run: true` | Findings logged, `Blocking Checks` not failed |
+
+To let a change through, remove the entry from the variable and re-run the workflow. The check sees only files a pull request changes: it does not stop a `terraform init -upgrade`, a local install or a build that resolves a range at run time.
 
 ### Advisory checks (Tier 2)
 - Share a single `checkout` with `fetch-depth: 0`

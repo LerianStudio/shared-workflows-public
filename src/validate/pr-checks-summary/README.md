@@ -18,6 +18,7 @@ Generates a summary table of all PR validation check results in the GitHub Actio
 | `label-result` | Result of auto-label step | No | `skipped` |
 | `metadata-result` | Result of PR metadata check | No | `skipped` |
 | `commit-signatures-result` | Result of commit signature validation | No | `skipped` |
+| `dependency-denylist-result` | Result of the dependency denylist check ([`dependency-denylist`](../dependency-denylist/README.md)); `skipped` omits the row | No | `skipped` |
 | `breaking-change-result` | Result of the breaking change guard | No | `skipped` |
 | `blocking-checks-result` | Runtime result of the blocking checks job | No | `skipped` |
 | `dry-run` | Whether this is a dry run | No | `false` |

@@ -15,6 +15,7 @@ Collects outcomes from blocking validation checks, exposes them as step outputs,
 | `title-outcome` | Outcome of the PR title validation step | Yes | |
 | `description-outcome` | Outcome of the PR description validation step | Yes | |
 | `commit-signatures-outcome` | Outcome of the commit signature validation step | No | `skipped` |
+| `dependency-denylist-outcome` | Outcome of the dependency denylist step ([`dependency-denylist`](../dependency-denylist/README.md)) | No | `skipped` |
 
 ## Outputs
 
@@ -36,6 +37,7 @@ Collects outcomes from blocking validation checks, exposes them as step outputs,
     title-outcome: ${{ steps.title.outcome }}
     description-outcome: ${{ steps.description.outcome }}
     commit-signatures-outcome: ${{ steps.commit-signatures.outcome || 'skipped' }}
+    dependency-denylist-outcome: ${{ steps.dependency-denylist.outcome || 'skipped' }}
 ```
 
 ## Required permissions

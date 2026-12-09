@@ -19,11 +19,15 @@ Posts a single mergeability summary comment aggregating all PR validation check 
 | `label-result` | Result of auto-label step | No | `skipped` |
 | `metadata-result` | Result of PR metadata check | No | `skipped` |
 | `commit-signatures-result` | Result of commit signature validation | No | `skipped` |
+| `dependency-denylist-result` | Result of the dependency denylist check ([`dependency-denylist`](../../validate/dependency-denylist/README.md)) | No | `skipped` |
+| `dependency-denylist-detail` | The check's `findings-markdown` output, shown when it failed | No | `''` |
 | `breaking-change-result` | Result of the blocking breaking change guard | No | `skipped` |
 | `blocking-checks-result` | Runtime result of the blocking checks job | No | `skipped` |
 | `dry-run` | When `true`, skip posting the summary comment | No | `false` |
 
 When `commit-signatures-result` is `skipped` or omitted, the report omits the `Commit Signatures` row and preserves existing mergeability behavior. When supplied, `failure` blocks the verdict. See [`pr-commit-signatures`](../../validate/pr-commit-signatures/README.md).
+
+`dependency-denylist-result` works the same way: omitted or `skipped` leaves no row; supplied, it is a **blocking** `Dependency Denylist` row, and a failure opens a `Dependency Denylist` details block with `dependency-denylist-detail` — each denied dependency the pull request adds or changes.
 
 When `breaking-change-result` is `skipped` or omitted, the report omits the guard row and preserves existing mergeability behavior. This optional default exists only for backward compatibility with direct action consumers. The mandatory `pr-validation` integration always supplies the guard result and offers no guard opt-out. When supplied, only `success` is mergeable.
 
