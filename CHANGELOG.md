@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.31.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.31.0)
+
+✨ Features:
+- PR Validation now blocks a pull request that adds a package listed in the `DEPENDENCY_DENYLIST` organization variable, or changes its version. If the variable is empty, nothing changes. (#110, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.30.1...v1.31.0)
+
+---
+
 ## [1.30.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.30.1)
 
 🛠️ Fixes:

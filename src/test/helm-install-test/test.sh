@@ -165,6 +165,44 @@ FAKE_MANIFEST="" FAKE_GET_RC=0
 eq "readiness_rc: no stored manifest is not readiness" "$(readiness_rc 'Error: context deadline exceeded' app)" "1"
 unset -f helm kubectl
 
+# ----------------- Objects are counted from the release manifest -----------------
+# The count comes from the release's stored manifest, so a release of only
+# cluster-scoped objects (a StorageClass) counts, and an empty manifest counts 0.
+# The stub answers `kubectl get -f -` with one name per object it reads, the way
+# kubectl does, and drops the objects named in FAKE_MISSING when --ignore-not-found.
+NS=it-app
+helm() { [[ "$1 $2" == "get manifest" ]] && printf '%s' "${FAKE_MANIFEST:-}"; }
+kubectl() {
+  case "$*" in
+    "config view --raw") echo "apiVersion: v1" ;;
+    "config set-context --current --namespace "*) : ;;
+    "get -f - -o name"*)
+      local names
+      names="$(awk '/^kind:/ { k = tolower($2) } /^  name:/ { print k "/" $2 }')"
+      if [[ -n "${FAKE_MISSING:-}" ]]; then
+        names="$(grep -vxF "${FAKE_MISSING}" <<<"${names}")"
+        [[ "$*" == *--ignore-not-found* ]] || { printf '%s\n' "${names}"; return 1; }
+      fi
+      printf '%s\n' "${names}" ;;
+    *) return 1 ;;
+  esac
+}
+FAKE_MANIFEST=$'---\napiVersion: storage.k8s.io/v1\nkind: StorageClass\nmetadata:\n  name: fast\nprovisioner: x\n'
+eq "release_objects: a release of only a StorageClass counts it" "$(release_objects app)" "1"
+if all_applied app; then ok "all_applied: a cluster-scoped release that exists is applied"; else no "all_applied rejected an existing cluster-scoped release"; fi
+FAKE_MANIFEST=$'---\nkind: ClusterRole\nmetadata:\n  name: r\n---\nkind: ConfigMap\nmetadata:\n  name: c\n---\nkind: Deployment\nmetadata:\n  name: d\n'
+eq "release_objects: every kind and scope in the manifest counts" "$(release_objects app)" "3"
+FAKE_MISSING=configmap/c
+eq "release_objects: an object missing from the cluster is not counted" "$(release_objects app)" "2"
+if all_applied app; then no "all_applied accepted a release with a missing object"; else ok "all_applied: a release with a missing object is not applied"; fi
+FAKE_MISSING=""
+FAKE_MANIFEST=$'\n  \n'
+eq "release_objects: an empty manifest counts 0" "$(release_objects app)" "0"
+FAKE_MANIFEST=""
+eq "release_objects: no stored manifest counts 0" "$(release_objects app)" "0"
+unset -f helm kubectl
+unset FAKE_MANIFEST FAKE_MISSING
+
 # ----------------- Explicit values get the license -----------------
 parse_args charts/app cfg/install/app.yaml >/dev/null
 IT_LICENSE_KEY='lic-xyz' resolve_values >/dev/null
@@ -240,7 +278,9 @@ legs() { # <baseline plan> <release that never becomes Ready> <upgrade-from-base
       echo "deployed $1" >>"${LOG}"
     }
     deployed() { grep -q "^deployed $1\$" "${LOG}"; }
-    kubectl() { [[ "$1 $2" == "get all" ]] && echo "deployment.apps/x"; return 0; }
+    # shellcheck disable=SC2317,SC2329 # called by run in the sourced script
+    release_objects() { echo 1; }
+    kubectl() { return 0; }
     # shellcheck disable=SC2317,SC2329 # called by run in the sourced script
     select_mode() { MODE=deep; WAIT=(--wait); HOOKS=(); }
     # shellcheck disable=SC2317,SC2329 # called by leg_failed in the sourced script
