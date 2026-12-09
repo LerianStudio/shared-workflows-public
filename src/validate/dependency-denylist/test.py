@@ -237,6 +237,12 @@ server:
         check.parse_requirements("hvac==1" + " " * 40000 + "\n")
         self.assertLess(time.monotonic() - start, 0.5)
 
+    def test_yaml_long_whitespace_is_linear(self):
+        import time
+        start = time.monotonic()
+        check.parse_yaml("image: x" + " " * 40000 + "\n", "values.yaml")
+        self.assertLess(time.monotonic() - start, 0.5)
+
     def test_requirements_strip_every_continuation_backslash(self):
         # pip strips all backslashes around a continued line, as join_lines does.
         deps = names(check.parse_requirements("\\\\\nrequests==2.32.4\n"))
@@ -319,6 +325,24 @@ class EvaluateTest(unittest.TestCase):
         findings = check.evaluate([("go.mod", None, "require github.com/hashicorp/vault/api v1.16.0\n")], HASHICORP)
         self.assertEqual([f["name"] for f in findings], ["github.com/hashicorp/vault/api"])
         self.assertEqual(findings[0]["before"], [])
+
+    def test_renamed_file_base_is_read_under_its_previous_name(self):
+        text = "jobs:\n  a:\n    steps:\n      - uses: hashicorp/setup-terraform@v3\n"
+        moved = [(".github/workflows/x.yml", text, text, "docs/example.yml")]
+        findings = check.evaluate(moved, HASHICORP)
+        self.assertEqual([f["name"] for f in findings], ["hashicorp/setup-terraform"])
+        self.assertEqual(findings[0]["before"], [])
+        # A rename between two names the same parser reads keeps its baseline.
+        same = [(".github/workflows/x.yml", text, text, ".github/workflows/old.yml")]
+        self.assertEqual(check.evaluate(same, HASHICORP), [])
+
+    def test_collect_changes_pairs_a_rename_with_its_previous_name(self):
+        class FakeGitHub:
+            def content(self, path, ref):
+                return f"{ref}:{path}"
+        files = [{"filename": "go.mod", "status": "renamed", "previous_filename": "docs/go.mod.txt"}]
+        changes = check.collect_changes(FakeGitHub(), files, "b", "h")
+        self.assertEqual(changes, [("go.mod", "b:docs/go.mod.txt", "h:go.mod", "docs/go.mod.txt")])
 
     def test_removal_is_allowed(self):
         self.assertEqual(check.evaluate([("main.tf", self.TF_OLD, None)], HASHICORP), [])

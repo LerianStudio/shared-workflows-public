@@ -370,7 +370,7 @@ def yaml_groups(text):
     """Sibling `key: value` scalars of each YAML mapping, by indentation; no YAML library."""
     groups, stack = [], []
     for raw in text.splitlines():
-        line = re.sub(r"\s+#.*$", "", raw)
+        line = re.sub(r"\s#.*$", "", raw)
         match = re.match(r"^(\s*)(-\s+)?([A-Za-z0-9_.\-\"']+)\s*:(?:\s+(.*))?$", line)
         if not match:
             continue
@@ -474,15 +474,17 @@ def parse(filename, text):
 def evaluate(changes, patterns):
     """Findings for the changed files.
 
-    changes   [(filename, base_text or None, head_text or None)]
+    changes   [(filename, base_text or None, head_text or None[, base_filename])]
     patterns  lowercase globs from the denylist
 
     A finding is a denied dependency the head has at a version the base did not:
-    added, or moved to another version. Removing one is never a finding.
+    added, or moved to another version. Removing one is never a finding. A renamed
+    file's base is read under its previous name, so moving a file no parser reads
+    into a manifest name brings in everything it holds.
     """
     findings = []
-    for filename, base_text, head_text in changes:
-        before = parse(filename, base_text)
+    for filename, base_text, head_text, *rest in changes:
+        before = parse(rest[0] if rest else filename, base_text)
         after = parse(filename, head_text)
         for (ecosystem, name), versions in sorted(after.items()):
             pattern = denied_by(name, patterns)
@@ -600,7 +602,7 @@ def collect_changes(gh, files, base, head):
         previous = entry.get("previous_filename") or filename
         base_text = None if status == "added" else gh.content(previous, base)
         head_text = None if status == "removed" else gh.content(filename, head)
-        changes.append((filename, base_text, head_text))
+        changes.append((filename, base_text, head_text, previous))
     return changes
 
 
