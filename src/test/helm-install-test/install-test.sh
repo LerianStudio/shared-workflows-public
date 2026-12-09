@@ -114,26 +114,44 @@ readiness_rc() { # <helm output> [release]
   echo 2
 }
 
-# Every object in the release's last stored manifest exists in the cluster.
-all_applied() { # <release>
-  local m
-  m="$(helm get manifest "$1" -n "$NS" 2>/dev/null)" || return 1
+# `kubectl get -f - -o name [args]` over the release's last stored manifest. That
+# manifest holds every object Helm applied, namespaced or cluster-scoped, of any
+# kind, and nothing else. Fails on a missing or empty manifest.
+release_get() { # <release> [kubectl get args...]
+  local rel="$1" m kc rc
+  shift
+  m="$(helm get manifest "$rel" -n "$NS" 2>/dev/null)" || return 1
   [[ -n "${m//[[:space:]]/}" ]] || return 1
   # The release namespace as the DEFAULT, not enforced: objects rendered without a
   # namespace live in $NS, not in the kubeconfig's, while a chart that pins its own
   # (namespaceOverride) keeps its objects there. `-n "$NS"` would enforce it and make
   # kubectl reject every pinned object, so a temporary kubeconfig carries the default.
-  local kc rc
   kc="$(mktemp)"
   if ! kubectl config view --raw >"$kc" 2>/dev/null \
      || ! KUBECONFIG="$kc" kubectl config set-context --current --namespace "$NS" >/dev/null 2>&1; then
     rm -f "$kc"
     return 1
   fi
-  KUBECONFIG="$kc" kubectl get -f - -o name <<<"$m" >/dev/null 2>&1
+  KUBECONFIG="$kc" kubectl get -f - -o name "$@" <<<"$m" 2>/dev/null
   rc=$?
   rm -f "$kc"
   return "$rc"
+}
+
+# Every object in the release's last stored manifest exists in the cluster.
+all_applied() { # <release>
+  release_get "$1" >/dev/null
+}
+
+# How many objects of the release's last stored manifest exist in the cluster. 0 for
+# an empty manifest. Counted from the release, not with `kubectl get all` over its
+# namespaces, which misses cluster-scoped objects (StorageClass, ClusterRole...) and
+# every kind outside the `all` category.
+release_objects() { # <release>
+  local names
+  # The names kubectl printed count even when it exits non-zero on another object.
+  names="$(release_get "$1" --ignore-not-found)"
+  awk 'NF' <<<"$names" | wc -l | tr -d ' '
 }
 
 # Validates the arguments and sets CHART_DIR, CHART, VARIANT, INSTALL_NAME, REL, NS.
@@ -642,7 +660,7 @@ run() { # <chart-dir> [values-file] [mode]
     printf '%s\n' "$out"
     leg_failed "helm install failed (invalid manifest / admission / hook / never Ready)" "$out" "$REL"
   fi
-  n=0; for x in "$NS" $TARGETS; do n=$((n + $(kubectl get all -n "$x" --no-headers 2>/dev/null | wc -l))); done
+  n="$(release_objects "$REL")"
   echo "  created $n objects"
   [[ "$n" -gt 0 ]] || fail "install produced no objects"
 

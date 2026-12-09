@@ -31,7 +31,7 @@ A values file may hold the quoted placeholders `"IT_LICENSE_KEY"` and `"IT_LICEN
 | Code | Meaning |
 |------|---------|
 | 0 | Installed, Ready, upgraded in place and from the baseline (or a library chart, skipped) |
-| 1 | Any other failure: render, admission, hook, immutable field, dependency build |
+| 1 | Any other failure: render, admission, hook, immutable field, dependency build, or an install that left no object of the release's stored manifest in the cluster (namespaced or cluster-scoped) |
 | 2 | Helm's wait timed out and every object of the release's stored manifest exists in the cluster: a workload never became Ready. A webhook or API timeout before that is 1. The only failure an allow-list entry of class `readiness` absorbs |
 
 The script also answers two questions without a cluster: `install-test.sh --variants <chart>` lists the chart's modes and `install-test.sh --allow-class <chart>[.<mode>]` prints its allow-list class.
@@ -112,7 +112,7 @@ permissions:
 
 ## Tests
 
-`test.sh` covers what needs no cluster: argument handling, mode discovery, allow-list parsing, values layering, license placeholders, mode selection, the readiness exit class, the pull-credential helpers, the baseline plan and the baseline tree with its `file://` dependencies.
+`test.sh` covers what needs no cluster: argument handling, mode discovery, allow-list parsing, values layering, license placeholders, mode selection, the readiness exit class, the object count from the release manifest, the pull-credential helpers, the baseline plan and the baseline tree with its `file://` dependencies.
 
 ```bash
 bash src/test/helm-install-test/test.sh
