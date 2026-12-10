@@ -395,7 +395,8 @@ runs:
           // when vars.TRIVYIGNORE_TTL_ENFORCE is true, and only then.
           function buildTrivyignoreTtlSection() {
             const file = process.env.TTL_FINDINGS_FILE;
-            const required = process.env.TTL_REQUIRED === 'true';
+            // Any case, like the workflow gate and vars.TRIVYIGNORE_TTL_ENFORCE.
+            const required = (process.env.TTL_REQUIRED || '').trim().toLowerCase() === 'true';
             const STAGE = 'Ignore-file TTL';
             const opts = {
               reason: required ? '`TRIVYIGNORE_TTL_ENFORCE=true`' : '`TRIVYIGNORE_TTL_ENFORCE` not set',
