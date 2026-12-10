@@ -270,11 +270,69 @@ def parse_requirements(text):
     return deps
 
 
+class UnreadableLock(Exception):
+    """A lock file in any format other than the one `terraform init` writes."""
+
+
+LOCK_HEADER = (
+    '# This file is maintained automatically by "terraform init".',
+    '# This file is maintained automatically by "tofu init".',
+    "# Manual edits may be lost in future updates.",
+)
+LOCK_LINES = {
+    "provider": re.compile(r'provider "([A-Za-z0-9._/-]+)" \{'),
+    "version": re.compile(r'[ \t]*version[ \t]*=[ \t]*"([A-Za-z0-9.+-]+)"'),
+    "constraints": re.compile(r'[ \t]*constraints[ \t]*=[ \t]*"[A-Za-z0-9.,<>=~!+ -]*"'),
+    "hashes": re.compile(r"[ \t]*hashes[ \t]*=[ \t]*\["),
+    "hash": re.compile(r'[ \t]*"[a-z0-9]+:[A-Za-z0-9+/=]+",'),
+    "hashes_end": re.compile(r"[ \t]*\]"),
+    "end": re.compile(r"\}"),
+}
+
+
+def read_lock(text):
+    """[(address, version)] of a lock file in the exact format `terraform init` writes.
+
+    Not an HCL parser on purpose: every line must be one Terraform writes, in the
+    order it writes them, so no comment, heredoc, template, escape or extra block
+    can make this reading differ from Terraform's. Anything else raises
+    UnreadableLock, and the caller fails closed.
+    """
+    providers, state, address, versions = [], "out", None, []
+    for number, raw in enumerate(text.split("\n"), 1):
+        line = raw[:-1] if raw.endswith("\r") else raw
+        kind = "blank" if not line.strip(" \t") else next(
+            (name for name, pattern in LOCK_LINES.items() if pattern.fullmatch(line)), None
+        )
+        if kind is None and state == "out" and not providers and line in LOCK_HEADER:
+            continue
+        if state == "out" and kind == "provider":
+            state, address, versions = "in", LOCK_LINES["provider"].fullmatch(line).group(1), []
+        elif state == "in" and kind == "version":
+            versions.append(LOCK_LINES["version"].fullmatch(line).group(1))
+        elif state == "in" and kind == "hashes":
+            state = "hashes"
+        elif state == "hashes" and kind == "hash":
+            pass
+        elif state == "hashes" and kind == "hashes_end":
+            state = "in"
+        elif state == "in" and kind == "end":
+            if len(versions) != 1:
+                raise UnreadableLock(f"line {number}: provider {address} has {len(versions)} version lines")
+            providers.append((address, versions[0]))
+            state = "out"
+        elif not (kind == "blank" or (state == "in" and kind == "constraints")):
+            raise UnreadableLock(f"line {number} is not a line terraform init writes: {line[:80]!r}")
+    if state != "out":
+        raise UnreadableLock(f"provider {address} is not closed")
+    return providers
+
+
 def parse_terraform_lock(text):
+    """Locked provider versions. A lock in any other format raises UnreadableLock."""
     deps = {}
-    for match in re.finditer(r'provider\s+"([^"]+)"\s*\{(.*?)\n\}', text, re.S):
-        version = re.search(r'\bversion\s*=\s*"([^"]*)"', match.group(2))
-        add(deps, "terraform", match.group(1), version.group(1) if version else "")
+    for address, version in read_lock(text):
+        add(deps, "terraform", address, version)
     return deps
 
 
@@ -484,8 +542,21 @@ def evaluate(changes, patterns):
     """
     findings = []
     for filename, base_text, head_text, *rest in changes:
-        before = parse(rest[0] if rest else filename, base_text)
-        after = parse(filename, head_text)
+        try:
+            before = parse(rest[0] if rest else filename, base_text)
+        except UnreadableLock:
+            before = {}  # nothing in it is trusted, so everything in the head is new
+        try:
+            after = parse(filename, head_text)
+        except UnreadableLock as err:
+            # Not a warning: a lock this check cannot read the way Terraform does
+            # could hold any provider, so it is a finding while the denylist is set.
+            reason = str(err).replace("|", "\\|").replace("`", "'")
+            findings.append({
+                "file": filename, "ecosystem": "terraform", "name": "unreadable lock file",
+                "pattern": "*", "before": [], "after": [reason],
+            })
+            continue
         for (ecosystem, name), versions in sorted(after.items()):
             pattern = denied_by(name, patterns)
             if pattern is None:
@@ -521,6 +592,13 @@ def render(findings, dry_run=False):
             f"| `{name}` ({f['ecosystem']}) | `{f['file']}` | {versions(f['before'])} "
             f"| {versions(f['after'])} | `{f['pattern']}` |"
         )
+    if any(f["name"] == "unreadable lock file" for f in findings):
+        lines += [
+            "",
+            ("A `.terraform.lock.hcl` must be exactly what `terraform init` writes: no comments beyond its "
+             "header, no other blocks, no templates. Regenerate it with `terraform init` or "
+             "`terraform providers lock`."),
+        ]
     lines += [
         "",
         ("**How to fix:** keep the version the base branch pins, or drop the dependency. These packages are "
