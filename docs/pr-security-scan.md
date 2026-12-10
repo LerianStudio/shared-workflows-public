@@ -47,6 +47,19 @@ project/
     └── Dockerfile      # Frontend
 ```
 
+
+## Maintenance lines: advisory findings
+
+A maintenance line (`maintenance/vX.Y.x` for an app, `maintenance/<chart>-X.Y.x` for a chart) ships fixes to a version already in production, and takes a dependency bump only when it must. A CVE published after the line was cut would otherwise block every fix on it until someone bumps a dependency the fix never touched.
+
+So on a PR whose target branch matches `advisory_branch_patterns` (default `maintenance/*`):
+
+- vulnerability findings of the filesystem and image scans, and unmet Docker Hub health score policies, stay in the PR comment with `🟡 No (advisory) — advisory on <branch>` and a `::warning::` in the run, but do not block the verdict or fail the job;
+- **secrets still block**, here as everywhere: the filesystem stage shows `🔴 Yes — secrets always block`, and the Trivy secret scan step fails on its own;
+- scan errors, CodeQL, pre-release pins and ignore-file TTL keep their own rules.
+
+Pass `advisory_branch_patterns: ''` to block on every branch, as before this input existed.
+
 ## Usage
 
 ### Single App
@@ -200,6 +213,7 @@ The detection regex can be overridden centrally through the optional **organizat
 | `codeql_upload_sarif` | boolean | `false` | Upload CodeQL SARIF results to the GitHub Security tab. Requires Code Security (GHAS) enabled on the repo |
 | `enable_prerelease_check` | boolean | `true` | Block dependencies pinned to pre-release versions (`-beta`, `-rc`) |
 | `enable_slack_notification` | boolean | `true` | Send the scan verdict to Slack. Set to `false` in repositories without `SLACK_WEBHOOK_URL` so the job is skipped entirely instead of running just to skip internally |
+| `advisory_branch_patterns` | string | `maintenance/*` | Glob patterns (newline or comma separated) of PR target branches where vulnerability findings and unmet Docker Hub health score policies are advisory: in the comment and a run warning, not blocking. Secrets always block. Empty makes every branch blocking. See [Maintenance lines](#maintenance-lines-advisory-findings) |
 | `prerelease_block_branches` | string | `release-candidate,main` | Comma-separated PR target branches where pre-release versions cause a hard failure. On other branches, findings are reported as warnings only |
 | `ignore_file` | string | `''` | Path to Trivy ignore file (e.g., `.trivyignore.yaml`) for path-scoped suppression of secrets and vulnerabilities. Passed through to `trivy-fs-scan` via `--ignorefile`. Supports Trivy's structured YAML format with `paths:` constraints |
 | `trivy_skip_dirs` | string | `''` | Comma-separated directories to skip in the Trivy filesystem scan (appended to the default skip list: `.git`, `node_modules`, `dist`, `build`, `.next`, `coverage`, `vendor`). Useful for excluding sub-modules from the root scan (e.g. `tools/mock-sta-server`) |
