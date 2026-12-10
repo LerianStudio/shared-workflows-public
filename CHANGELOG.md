@@ -1,5 +1,17 @@
 # Shared-workflows-public Changelog
 
+## [1.32.2](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.32.2)
+
+🛠️ Fixes:
+- The ignore-file expiry (TTL) check in `pr-security-scan` now treats an entry with a timestamp expiry as expired only once that exact moment has passed, matching how Trivy compares it. Previously such an entry was treated as expired for the whole day. (#116, @bedatty)
+
+🧰 Maintenance:
+- No dependency, CI, build, test or docs changes in this release.
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.32.1...v1.32.2)
+
+---
+
 ## [1.32.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.32.1)
 
 🛠️ Fixes:
