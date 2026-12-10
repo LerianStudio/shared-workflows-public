@@ -128,6 +128,35 @@ provider "registry.terraform.io/hashicorp/aws" {
         deps = names(check.parse_terraform_lock(text))
         self.assertEqual(deps, {("terraform", "registry.terraform.io/hashicorp/aws"): ["6.80.0"]})
 
+    def test_terraform_lock_block_comment_markers_inside_line_comments(self):
+        text = (
+            '# start /*\n'
+            'provider "registry.terraform.io/hashicorp/aws" {\n  version = "6.80.0"\n}\n'
+            '# end */\n'
+        )
+        deps = names(check.parse_terraform_lock(text))
+        self.assertEqual(deps, {("terraform", "registry.terraform.io/hashicorp/aws"): ["6.80.0"]})
+        findings = check.evaluate([(".terraform.lock.hcl", "", text)], HASHICORP)
+        self.assertEqual([f["after"] for f in findings], [["6.80.0"]])
+
+    def test_terraform_lock_comment_markers_inside_strings_are_kept(self):
+        text = 'provider "registry.terraform.io/hashicorp/aws" {\n  hashes = ["h1:a#b//c/*d"]\n  version = "6.80.0"\n}\n'
+        deps = names(check.parse_terraform_lock(text))
+        self.assertEqual(deps[("terraform", "registry.terraform.io/hashicorp/aws")], ["6.80.0"])
+
+    def test_terraform_lock_leading_bom(self):
+        text = '\ufeffprovider "registry.terraform.io/hashicorp/aws" {\n  version = "6.80.0"\n}\n'
+        deps = names(check.parse_terraform_lock(text))
+        self.assertEqual(deps[("terraform", "registry.terraform.io/hashicorp/aws")], ["6.80.0"])
+
+    def test_terraform_lock_version_of_another_block_is_not_the_providers(self):
+        text = (
+            'provider "registry.terraform.io/hashicorp/aws" {\n  version = "5.80.0"\n}\n'
+            'module "x" {\n  version = "6.80.0"\n}\n'
+        )
+        deps = names(check.parse_terraform_lock(text))
+        self.assertEqual(deps, {("terraform", "registry.terraform.io/hashicorp/aws"): ["5.80.0"]})
+
     def test_terraform_lock_every_version_of_a_block_counts(self):
         text = 'provider "registry.terraform.io/hashicorp/aws" {\n  version = "5.80.0"\n  version = "6.80.0"\n}\n'
         deps = names(check.parse_terraform_lock(text))

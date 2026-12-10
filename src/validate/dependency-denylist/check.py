@@ -284,26 +284,96 @@ def hcl_unescape(value):
 
 
 def strip_hcl_comments(text):
-    """Drop `/* */` blocks and whole-line `#` and `//` comments."""
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    return "\n".join(line for line in text.splitlines() if not re.match(r"\s*(#|//)", line))
+    """Drop a leading BOM and every `#`, `//` and `/* */` comment, as HCL scans them.
+
+    One pass that skips strings, so a comment marker inside a string or inside
+    another comment is not a comment. A block comment becomes a space plus the
+    newlines it held, so line structure is kept.
+    """
+    text = text[1:] if text.startswith("\ufeff") else text
+    out, i, quote = [], 0, False
+    while i < len(text):
+        char = text[i]
+        if quote:
+            if char == "\\":
+                out.append(text[i:i + 2])
+                i += 2
+                continue
+            if char in '"\n':
+                quote = False
+            out.append(char)
+            i += 1
+        elif char == '"':
+            quote = True
+            out.append(char)
+            i += 1
+        elif char == "#" or text.startswith("//", i):
+            end = text.find("\n", i)
+            i = len(text) if end < 0 else end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = len(text) if end < 0 else end + 2
+            out.append(" " + "\n" * text.count("\n", i, end))
+            i = end
+        else:
+            out.append(char)
+            i += 1
+    return "".join(out)
+
+
+def top_level_blocks(text):
+    """[(header, direct body)] of every top-level `{...}` block of comment-free HCL.
+
+    The header is the text before the block's `{`; the body leaves nested
+    blocks out. Braces inside strings do not count.
+    """
+    blocks, body, depth, header_start, i, quote = [], [], 0, 0, 0, False
+    while i < len(text):
+        char = text[i]
+        if quote:
+            if char == "\\":
+                if depth == 1:
+                    body.append(text[i:i + 2])
+                i += 2
+                continue
+            if char in '"\n':
+                quote = False
+            if depth == 1:
+                body.append(char)
+        elif char == '"':
+            quote = True
+            if depth == 1:
+                body.append(char)
+        elif char == "{":
+            if depth == 0:
+                header, body = text[header_start:i], []
+            depth += 1
+        elif char == "}":
+            if depth:
+                depth -= 1
+                if depth == 0:
+                    blocks.append((header, "".join(body)))
+                    header_start = i + 1
+        elif depth == 1:
+            body.append(char)
+        i += 1
+    return blocks
 
 
 def parse_terraform_lock(text):
-    """Every provider block, each read up to the next one, so none can hide another.
+    """Every top-level provider block, read with its own braces, comments removed.
 
     A block holding more than one `version` yields all of them, so a second one
     is a change like any other.
     """
     deps = {}
-    text = strip_hcl_comments(text)
-    starts = list(re.finditer(r'^\s*provider\s+"((?:[^"\\]|\\.)*)"\s*\{', text, re.M))
-    for index, match in enumerate(starts):
-        end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
-        name = hcl_unescape(match.group(1))
-        versions = re.findall(r'^\s*version\s*=\s*"([^"]*)"', text[match.end():end], re.M)
+    for header, body in top_level_blocks(strip_hcl_comments(text)):
+        label = re.search(r'(?:^|\s)provider\s+"((?:[^"\\\n]|\\.)*)"\s*$', header)
+        if not label:
+            continue
+        versions = re.findall(r'^\s*version\s*=\s*"([^"]*)"', body, re.M)
         for version in versions or [""]:
-            add(deps, "terraform", name, version)
+            add(deps, "terraform", hcl_unescape(label.group(1)), version)
     return deps
 
 
