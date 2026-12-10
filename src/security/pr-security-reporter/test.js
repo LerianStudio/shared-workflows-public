@@ -18,16 +18,17 @@ const ADVISORY_STEP = yq(
 );
 const APP = 'app';
 
-async function report({ fsScan, secretSarif, advisory, base = 'maintenance/midaz-9.1.x' }) {
+async function report({ fsScan, secretSarif, dockerSarif, advisory, base = 'maintenance/midaz-9.1.x' }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reporter-'));
   const cwd = process.cwd();
   const saved = { ...process.env };
   try {
     fs.writeFileSync(path.join(dir, `trivy-fs-vuln-${APP}.json`), JSON.stringify(fsScan));
     if (secretSarif !== undefined) fs.writeFileSync(path.join(dir, `trivy-secret-scan-${APP}.sarif`), secretSarif);
+    if (dockerSarif !== undefined) fs.writeFileSync(path.join(dir, `trivy-vulnerability-scan-docker-${APP}.sarif`), JSON.stringify(dockerSarif));
     process.chdir(dir);
     Object.assign(process.env, {
-      APP_NAME: APP, ENABLE_DOCKER_SCAN: 'false', ENABLE_HEALTH_SCORE: 'false',
+      APP_NAME: APP, ENABLE_DOCKER_SCAN: dockerSarif === undefined ? 'false' : 'true', ENABLE_HEALTH_SCORE: 'false',
       PRERELEASE_TARGET_BRANCH: base, PRERELEASE_BLOCK_BRANCHES: 'main',
       FINDINGS_ADVISORY: advisory ? 'true' : 'false',
     });
@@ -39,7 +40,8 @@ async function report({ fsScan, secretSarif, advisory, base = 'maintenance/midaz
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
     const result = await new AsyncFunction('github', 'context', 'core', 'require', SCRIPT)(github, context, core, require);
     const comment = posted[0];
-    return { outputs: JSON.parse(result), comment, fsRow: comment.split('\n').find(l => l.startsWith('| Filesystem Scan')) };
+    const rowOf = stage => comment.split('\n').find(l => l.startsWith(`| ${stage}`));
+    return { outputs: JSON.parse(result), comment, fsRow: rowOf('Filesystem Scan'), imageRow: rowOf('Docker Image Scan') };
   } finally {
     process.chdir(cwd);
     process.env = saved;
@@ -70,6 +72,30 @@ test('a secret alone, with no vulnerability, blocks on an advisory branch', asyn
   assert.equal(outputs.has_findings, true);
   assert.match(comment, /## 🚫 PR Blocked — 1 blocking finding/);
   assert.equal(fsRow, '| Filesystem Scan | ⚠️ 1 finding | 🔴 Yes — secrets always block |');
+});
+
+const imageSarif = (withSecret) => ({ runs: [{
+  tool: { driver: { rules: [
+    { id: 'CVE-2026-97044', name: 'OsPackageVulnerability', properties: { tags: ['vulnerability', 'security', 'LOW'] } },
+    ...(withSecret ? [{ id: 'github-pat', name: 'Secret', properties: { tags: ['secret', 'security', 'CRITICAL'] } }] : []),
+  ] } },
+  results: [
+    { ruleId: 'CVE-2026-97044', level: 'note', message: { text: 'stdlib' } },
+    ...(withSecret ? [{ ruleId: 'github-pat', level: 'error', message: { text: 'app/.env' } }] : []),
+  ],
+}] });
+
+test('advisory image CVEs do not block', async () => {
+  const { outputs, imageRow } = await report({ fsScan: { Results: [] }, secretSarif: NO_SECRET, dockerSarif: imageSarif(false), advisory: true });
+  assert.equal(outputs.has_findings, false);
+  assert.match(imageRow, /🟡 No \(advisory\)/);
+});
+
+test('a secret baked into the image blocks on an advisory branch', async () => {
+  const { outputs, comment, imageRow } = await report({ fsScan: { Results: [] }, secretSarif: NO_SECRET, dockerSarif: imageSarif(true), advisory: true });
+  assert.equal(outputs.has_findings, true);
+  assert.match(comment, /## 🚫 PR Blocked — 1 blocking finding/);
+  assert.match(imageRow, /🔴 Yes — secrets always block/);
 });
 
 test('an unreadable secret-scan SARIF fails closed', async () => {

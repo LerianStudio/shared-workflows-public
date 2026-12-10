@@ -246,12 +246,17 @@ runs:
 
               const sarif = JSON.parse(fs.readFileSync(file, 'utf8'));
               const vulns = [];
+              let imageSecrets = 0;
               const severityMap = { error: 'CRITICAL/HIGH', warning: 'MEDIUM' };
 
               for (const run of (sarif.runs || [])) {
                 for (const result of (run.results || [])) {
                   if (Array.isArray(result.suppressions) && result.suppressions.length > 0) continue;
                   const rule = (run.tool?.driver?.rules || []).find(r => r.id === result.ruleId);
+                  // The image scan runs Trivy with its default scanners, vuln and secret, so a
+                  // secret baked into the image lands in this SARIF too. It never becomes advisory.
+                  const tags = rule?.properties?.tags || [];
+                  if (tags.includes('secret') || rule?.name === 'Secret') imageSecrets += 1;
                   vulns.push({
                     id: result.ruleId || 'N/A',
                     severity: severityMap[result.level] || 'LOW',
@@ -265,9 +270,10 @@ runs:
                 return `#### Docker Image Scan\n\n✅ No vulnerabilities found.\n\n`;
               }
 
-              if (findingsAdvisory) advisoryFindings += vulns.length; else hasFindings = true;
-              recordStage('Docker Image Scan', 'findings', vulns.length, !findingsAdvisory,
-                findingsAdvisory ? { reason: advisoryReason } : {});
+              const imageBlocking = !findingsAdvisory || imageSecrets > 0;
+              if (imageBlocking) hasFindings = true; else advisoryFindings += vulns.length;
+              recordStage('Docker Image Scan', 'findings', vulns.length, imageBlocking,
+                findingsAdvisory ? { reason: imageSecrets > 0 ? 'secrets always block' : advisoryReason } : {});
               const dockerOrder = { 'CRITICAL/HIGH': 0, CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, UNKNOWN: 4 };
               sortBySeverity(vulns, 'severity', dockerOrder);
 

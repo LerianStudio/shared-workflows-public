@@ -55,7 +55,7 @@ A maintenance line (`maintenance/vX.Y.x` for an app, `maintenance/<chart>-X.Y.x`
 So on a PR whose target branch matches `advisory_branch_patterns` (default `maintenance/*`):
 
 - vulnerability findings of the filesystem and image scans, and unmet Docker Hub health score policies, stay in the PR comment with `🟡 No (advisory) — advisory on <branch>` and a `::warning::` in the run, but do not block the verdict or fail the job;
-- **secrets still block**, here as everywhere: the Trivy secret scan step fails the job on any secret, and the reporter reads its `trivy-secret-scan-<app>.sarif`, so a filesystem stage with a secret shows `🔴 Yes — secrets always block` instead of advisory;
+- **secrets still block**, here as everywhere: the Trivy secret scan step fails the job on any secret, and the reporter reads its `trivy-secret-scan-<app>.sarif`, so a filesystem stage with a secret shows `🔴 Yes — secrets always block` instead of advisory; the same holds for a secret the image scan finds in the image (Trivy runs its secret scanner there too);
 - scan errors, CodeQL, pre-release pins and ignore-file TTL keep their own rules.
 
 This is on by default for every caller, including those that reach this workflow through `go-pr-validation.yml`. A caller of this workflow passes `advisory_branch_patterns: ''` to block on every branch, as before this input existed.
