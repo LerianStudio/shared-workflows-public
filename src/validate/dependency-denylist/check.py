@@ -283,97 +283,33 @@ def hcl_unescape(value):
     return re.sub(r"\\(u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|.)", decode, value)
 
 
-def strip_hcl_comments(text):
-    """Drop a leading BOM and every `#`, `//` and `/* */` comment, as HCL scans them.
-
-    One pass that skips strings, so a comment marker inside a string or inside
-    another comment is not a comment. A block comment becomes a space plus the
-    newlines it held, so line structure is kept.
-    """
-    text = text[1:] if text.startswith("\ufeff") else text
-    out, i, quote = [], 0, False
-    while i < len(text):
-        char = text[i]
-        if quote:
-            if char == "\\":
-                out.append(text[i:i + 2])
-                i += 2
-                continue
-            if char in '"\n':
-                quote = False
-            out.append(char)
-            i += 1
-        elif char == '"':
-            quote = True
-            out.append(char)
-            i += 1
-        elif char == "#" or text.startswith("//", i):
-            end = text.find("\n", i)
-            i = len(text) if end < 0 else end
-        elif text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            end = len(text) if end < 0 else end + 2
-            out.append(" " + "\n" * text.count("\n", i, end))
-            i = end
-        else:
-            out.append(char)
-            i += 1
-    return "".join(out)
-
-
-def top_level_blocks(text):
-    """[(header, direct body)] of every top-level `{...}` block of comment-free HCL.
-
-    The header is the text before the block's `{`; the body leaves nested
-    blocks out. Braces inside strings do not count.
-    """
-    blocks, body, depth, header_start, i, quote = [], [], 0, 0, 0, False
-    while i < len(text):
-        char = text[i]
-        if quote:
-            if char == "\\":
-                if depth == 1:
-                    body.append(text[i:i + 2])
-                i += 2
-                continue
-            if char in '"\n':
-                quote = False
-            if depth == 1:
-                body.append(char)
-        elif char == '"':
-            quote = True
-            if depth == 1:
-                body.append(char)
-        elif char == "{":
-            if depth == 0:
-                header, body = text[header_start:i], []
-            depth += 1
-        elif char == "}":
-            if depth:
-                depth -= 1
-                if depth == 0:
-                    blocks.append((header, "".join(body)))
-                    header_start = i + 1
-        elif depth == 1:
-            body.append(char)
-        i += 1
-    return blocks
+LOCK_PROVIDER = re.compile(r'provider\s+"((?:[^"\\\n]|\\.)*)"\s*\{')
+# A plain quoted value followed only by the end of the line or a comment is read
+# as that string; any other value (a template, an escape) is read as the rest of
+# its line, so editing it is still a change.
+LOCK_VERSION = re.compile(r'\bversion\s*=[ \t]*(?:"([^"\\\n]*)"[ \t]*(?=$|#|//|/\*|\*/)|([^\n]*))', re.M)
 
 
 def parse_terraform_lock(text):
-    """Every top-level provider block, read with its own braces, comments removed.
+    """Every provider label and every version line of a lock file, from the raw text.
 
-    A block holding more than one `version` yields all of them, so a second one
-    is a change like any other.
+    Deliberately not an HCL parser: no comment stripping, no brace matching and no
+    string lexing, which an edited file can always trip into hiding a block. Each
+    `provider "..." {` found anywhere owns every `version =` up to the next one.
+    Commented-out blocks and versions are read too. Reading more never hides a
+    change: a version is a finding only when the head has it and the base does not,
+    and a base that holds an extra one was itself checked when it got it.
     """
     deps = {}
-    for header, body in top_level_blocks(strip_hcl_comments(text)):
-        label = re.search(r'(?:^|\s)provider\s+"((?:[^"\\\n]|\\.)*)"\s*$', header)
-        if not label:
-            continue
-        versions = re.findall(r'^\s*version\s*=\s*"([^"]*)"', body, re.M)
+    headers = list(LOCK_PROVIDER.finditer(text))
+    for index, match in enumerate(headers):
+        end = headers[index + 1].start() if index + 1 < len(headers) else len(text)
+        versions = [
+            plain if plain is not None else other.strip()
+            for plain, other in (found.groups() for found in LOCK_VERSION.finditer(text, match.end(), end))
+        ]
         for version in versions or [""]:
-            add(deps, "terraform", hcl_unescape(label.group(1)), version)
+            add(deps, "terraform", hcl_unescape(match.group(1)), version)
     return deps
 
 
