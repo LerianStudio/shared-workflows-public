@@ -142,6 +142,16 @@ on:
         description: 'Send the security scan verdict to Slack. Set to false in repositories without SLACK_WEBHOOK_URL to skip the job entirely instead of running it just to skip internally.'
         type: boolean
         default: true
+      advisory_branch_patterns:
+        description: >-
+          Glob patterns (newline or comma separated) of PR target branches where vulnerability
+          findings and unmet Docker Hub health score policies are advisory: still in the PR
+          comment, a warning in the run, but not blocking. For maintenance lines, which take a
+          dependency bump only when they must. Secrets always block; scan errors, CodeQL,
+          pre-release pins and ignore-file TTL keep their own gates. Empty makes every branch
+          blocking.
+        type: string
+        default: 'maintenance/*'
       prerelease_block_branches:
         description: 'Comma-separated list of PR target branches where pre-release versions cause a hard failure. On other branches, findings are reported as warnings only.'
         type: string
@@ -364,6 +374,34 @@ jobs:
           app-name: ${{ env.APP_NAME }}
 
       # ----------------- Results & Security Gate -----------------
+      # Maintenance lines take a dependency bump only when they must, so a vulnerability
+      # found there is reported, not blocking (advisory_branch_patterns). Glob match: `*`
+      # crosses `/`, so maintenance/* covers maintenance/v1.2.x and maintenance/midaz-9.1.x.
+      - name: Advisory target branch
+        id: advisory-branch
+        if: always() && github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PATTERNS: ${{ inputs.advisory_branch_patterns }}
+        run: |
+          set -euo pipefail
+          advisory=false
+          while IFS= read -r pattern; do
+            pattern="${pattern#"${pattern%%[![:space:]]*}"}"
+            pattern="${pattern%"${pattern##*[![:space:]]}"}"
+            [ -z "${pattern}" ] && continue
+            # shellcheck disable=SC2053 # the right-hand side is a glob on purpose
+            if [[ -n "${BASE_REF}" && "${BASE_REF}" == ${pattern} ]]; then
+              advisory=true
+              break
+            fi
+          done < <(printf '%s\n' "${PATTERNS}" | tr ',' '\n')
+          echo "advisory=${advisory}" >> "$GITHUB_OUTPUT"
+          if [ "${advisory}" = "true" ]; then
+            echo "::notice title=Security findings advisory::'${BASE_REF}' matches advisory_branch_patterns: vulnerability findings are reported without blocking. Secrets still block."
+          fi
+
       - name: Post Security Scan Results to PR
         id: post-results
         if: always() && github.event_name == 'pull_request'
@@ -380,6 +418,7 @@ jobs:
           trivyignore-ttl-file: ${{ steps.trivyignore-ttl.outputs.findings-file }}
           trivyignore-ttl-required: ${{ vars.TRIVYIGNORE_TTL_ENFORCE == 'true' }}
           fail-on-findings: 'true'
+          findings-advisory: ${{ steps.advisory-branch.outputs.advisory || 'false' }}
 
       - name: Gate - Fail on Pre-release Versions
         if: always() && inputs.enable_prerelease_check && steps.prerelease-check.outputs.has-findings == 'true'
