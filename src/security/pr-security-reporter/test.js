@@ -65,6 +65,13 @@ test('a secret in the secret-scan SARIF keeps an advisory branch blocked', async
   assert.equal(fsRow, '| Filesystem Scan | ⚠️ 1 finding | 🔴 Yes — secrets always block |');
 });
 
+test('a secret alone, with no vulnerability, blocks on an advisory branch', async () => {
+  const { outputs, comment, fsRow } = await report({ fsScan: { Results: [] }, secretSarif: SECRET, advisory: true });
+  assert.equal(outputs.has_findings, true);
+  assert.match(comment, /## 🚫 PR Blocked — 1 blocking finding/);
+  assert.equal(fsRow, '| Filesystem Scan | ⚠️ 1 finding | 🔴 Yes — secrets always block |');
+});
+
 test('an unreadable secret-scan SARIF fails closed', async () => {
   const { outputs } = await report({ fsScan: VULN, secretSarif: '{not json', advisory: true });
   assert.equal(outputs.has_findings, true);

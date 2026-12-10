@@ -188,13 +188,22 @@ runs:
                 }
               }
 
-              if (vulns.length === 0) {
+              // Before the clean return: a secret with no vulnerability next to it is still a
+              // secret, and its SARIF is the only place the reporter can see it.
+              if (findingsAdvisory) secretCount += countSecretScanResults();
+
+              if (vulns.length === 0 && secretCount === 0) {
                 recordStage('Filesystem Scan', 'clean', 0, false);
                 return `#### Filesystem Scan\n\n✅ No vulnerabilities or secrets found.\n\n`;
               }
 
+              if (vulns.length === 0) {
+                hasFindings = true;
+                recordStage('Filesystem Scan', 'findings', secretCount, true, { reason: 'secrets always block' });
+                return `#### Filesystem Scan\n\n🚫 **${secretCount} secret finding(s)** reported by the Trivy secret scan (\`trivy-secret-scan-${appName}.sarif\`). Remove and rotate them; see the Trivy Secret Scan step for where.\n\n`;
+              }
+
               // A secret blocks even on an advisory branch: it is a leak, not a stale dependency.
-              if (findingsAdvisory) secretCount += countSecretScanResults();
               const fsBlocking = !findingsAdvisory || secretCount > 0;
               if (fsBlocking) hasFindings = true; else advisoryFindings += vulns.length;
               recordStage('Filesystem Scan', 'findings', vulns.length, fsBlocking,
