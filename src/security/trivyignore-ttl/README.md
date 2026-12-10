@@ -33,7 +33,7 @@ vulnerabilities:
 | `overdue` | Expired `grace-days` days ago or more, or an expiry not in the canonical form (below). A `::warning::` on the entry's line; `has-overdue` is `true` |
 | `no-ttl` | No expiry date (or a YAML `null`): the exemption never ends. Counted only |
 
-An entry counts as expired from its expiry date on, the day Trivy stops applying it. A timestamp with a zone offset is dated by the UTC day its instant falls on, as Trivy compares instants.
+An entry counts as expired from the instant Trivy stops applying it (`ExpiredAt.Before(now)`): a date at midnight UTC that day, a timestamp at the moment it names, so a timestamp later today is still active. Days overdue are counted in UTC days.
 
 **Canonical expiry form.** The check reads one spelling per format: `exp:YYYY-MM-DD` in `.trivyignore`, and in `.trivyignore.yaml` an unquoted, untagged `expired_at` that is either `YYYY-MM-DD` or a full RFC 3339 timestamp (`2027-01-31T10:00:00Z`, `2027-01-31T10:00:00+02:00`). Any other spelling — quoted (`"2027-01-31"`), tagged (`!!str`, `!!timestamp`), a block scalar, one-digit fields, a space before the time — is reported as an unreadable date, so overdue, even where Trivy's Go decoder would read it. This is deliberate: it fails closed instead of tracking every form the decoder accepts, and the fix is to write the date as `YYYY-MM-DD`.
 

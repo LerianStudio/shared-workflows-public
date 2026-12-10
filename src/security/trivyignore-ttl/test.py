@@ -19,7 +19,7 @@ CHECK = Path(__file__).resolve().parent / "check.py"
 TODAY = "2026-12-08"
 
 
-def run(files, ignore_file="", grace="30", today=TODAY):
+def run(files, ignore_file="", grace="30", today=TODAY, now=""):
     with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as tmp:
         for name, content in files.items():
             p = Path(ws) / name
@@ -27,7 +27,7 @@ def run(files, ignore_file="", grace="30", today=TODAY):
             p.write_text(content)
         summary = Path(tmp) / "summary.md"
         env = {"PATH": os.environ["PATH"], "IGNORE_FILE": ignore_file, "GRACE_DAYS": grace,
-               "APP_NAME": "svc", "TODAY": today, "RUNNER_TEMP": tmp,
+               "APP_NAME": "svc", "TODAY": today, "NOW": now, "RUNNER_TEMP": tmp,
                "GITHUB_STEP_SUMMARY": str(summary)}
         proc = subprocess.run([sys.executable, "-I", str(CHECK)], cwd=ws, env=env,
                               capture_output=True, text=True, check=True)
@@ -255,14 +255,29 @@ class Layouts(unittest.TestCase):
         self.assertEqual(out["has-overdue"], "true")
 
     def test_offset_timestamp_is_dated_by_its_utc_instant(self):
-        # TODAY is 2026-12-08 (UTC); Trivy compares the instant, not the written day.
-        out, data, _, _ = run({"i.yaml": "vulnerabilities:\n"
-                                         "  - id: NEG\n    expired_at: 2026-12-08T22:00:00-05:00\n"
-                                         "  - id: POS\n    expired_at: 2026-12-09T01:00:00+02:00\n"},
-                              ignore_file="i.yaml", grace="0")
+        # Trivy compares the instant: NEG is 2026-12-09T03:00Z, POS 2026-12-08T23:00Z.
+        text = ("vulnerabilities:\n"
+                "  - id: NEG\n    expired_at: 2026-12-08T22:00:00-05:00\n"
+                "  - id: POS\n    expired_at: 2026-12-09T01:00:00+02:00\n")
+        _, data, _, _ = run({"i.yaml": text}, ignore_file="i.yaml", grace="0", now="2026-12-08T23:30:00Z")
         e = by_id(data)
-        self.assertEqual(e["NEG"]["status"], "active")  # 2026-12-09T03:00Z
-        self.assertEqual((e["POS"]["status"], e["POS"]["days_overdue"]), ("overdue", 0))  # 2026-12-08T23:00Z
+        self.assertEqual(e["NEG"]["status"], "active")
+        self.assertEqual((e["POS"]["status"], e["POS"]["days_overdue"]), ("overdue", 0))
+
+    def test_same_day_timestamp_applies_until_its_instant(self):
+        # An entry Trivy still applies later today is not expired yet, even with grace 0.
+        text = "vulnerabilities:\n  - id: LATER\n    expired_at: 2026-12-09T23:00:00Z\n"
+        before, d1, _, _ = run({"i.yaml": text}, ignore_file="i.yaml", grace="0", now="2026-12-09T10:00:00Z")
+        self.assertEqual((by_id(d1)["LATER"]["status"], before["has-overdue"]), ("active", "false"))
+        after, d2, _, _ = run({"i.yaml": text}, ignore_file="i.yaml", grace="0", now="2026-12-09T23:00:01Z")
+        self.assertEqual((by_id(d2)["LATER"]["status"], after["has-overdue"]), ("overdue", "true"))
+
+    def test_a_date_expires_at_midnight_utc(self):
+        text = "CVE-1 exp:2026-12-09\n"
+        _, d, _, _ = run({".trivyignore": text}, grace="0", now="2026-12-08T23:59:59Z")
+        self.assertEqual(by_id(d)["CVE-1"]["status"], "active")
+        _, d, _, _ = run({".trivyignore": text}, grace="0", now="2026-12-09T00:00:01Z")
+        self.assertEqual(by_id(d)["CVE-1"]["status"], "overdue")
 
     def test_custom_null_tag_is_not_a_missing_expiry(self):
         out, data, _, _ = run({"i.yaml": "vulnerabilities:\n"
