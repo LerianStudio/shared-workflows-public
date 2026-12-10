@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.32.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.32.1)
+
+🛠️ Fixes:
+- The dependency denylist now checks a file renamed into a manifest path against an empty baseline instead of its own old content. (#115, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.32.0...v1.32.1)
+
+---
+
 ## [1.32.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.32.0)
 
 ✨ Features:
