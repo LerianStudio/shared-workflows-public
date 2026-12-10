@@ -109,92 +109,6 @@ provider "registry.terraform.io/hashicorp/aws" {
         deps = names(check.parse_terraform_lock(text))
         self.assertEqual(deps[("terraform", "registry.terraform.io/hashicorp/aws")], ["5.80.0"])
 
-    def test_terraform_lock_indented_brace_hides_no_provider(self):
-        text = (
-            'provider "registry.terraform.io/integrations/github" {\n  version = "6.6.0"\n  }\n\n'
-            'provider "registry.terraform.io/hashicorp/aws" {\n  version = "6.80.0"\n}\n'
-        )
-        deps = names(check.parse_terraform_lock(text))
-        self.assertEqual(deps[("terraform", "registry.terraform.io/integrations/github")], ["6.6.0"])
-        self.assertEqual(deps[("terraform", "registry.terraform.io/hashicorp/aws")], ["6.80.0"])
-
-    def test_terraform_lock_commented_versions_are_read_too(self):
-        text = (
-            'provider "registry.terraform.io/hashicorp/aws" {\n'
-            '  # version = "5.0.0"\n  /* version = "5.0.2" */\n'
-            '  version = "6.80.0" # pinned\n}\n'
-        )
-        deps = names(check.parse_terraform_lock(text))
-        self.assertEqual(deps[("terraform", "registry.terraform.io/hashicorp/aws")], ["5.0.0", "5.0.2", "6.80.0"])
-
-    def test_terraform_lock_commented_old_version_cannot_hide_a_new_one(self):
-        old = 'provider "registry.terraform.io/hashicorp/aws" {\n  version = "6.70.0"\n}\n'
-        new = 'provider "registry.terraform.io/hashicorp/aws" {\n  # version = "6.70.0"\n  version = "6.80.0"\n}\n'
-        findings = check.evaluate([(".terraform.lock.hcl", old, new)], HASHICORP)
-        self.assertEqual([f["after"] for f in findings], [["6.80.0"]])
-
-    def test_terraform_lock_block_comment_markers_inside_line_comments(self):
-        text = (
-            '# start /*\n'
-            'provider "registry.terraform.io/hashicorp/aws" {\n  version = "6.80.0"\n}\n'
-            '# end */\n'
-        )
-        findings = check.evaluate([(".terraform.lock.hcl", "", text)], HASHICORP)
-        self.assertEqual([f["after"] for f in findings], [["6.80.0"]])
-
-    def test_terraform_lock_braces_and_comment_markers_in_strings_and_heredocs(self):
-        for prefix in (
-            'module "x" {\n  note = <<EOT\n{\n/*\nEOT\n}\n',
-            'module "x" {\n  note = "${"{"}"\n}\n',
-            'module "x" {\n  note = "${"/*"}"\n}\n',
-            'provider "registry.terraform.io/integrations/github" {\n  version = "6.6.0"\n'
-            '  constraints = "${true ? ">= 5.0.0" : "{"}"\n}\n',
-        ):
-            text = prefix + 'provider "registry.terraform.io/hashicorp/aws" {\n  version = "6.80.0"\n}\n'
-            with self.subTest(prefix=prefix):
-                findings = check.evaluate([(".terraform.lock.hcl", "", text)], HASHICORP)
-                self.assertEqual([(f["name"], f["after"]) for f in findings],
-                                 [("registry.terraform.io/hashicorp/aws", ["6.80.0"])])
-
-    def test_terraform_lock_leading_bom(self):
-        text = '\ufeffprovider "registry.terraform.io/hashicorp/aws" {\n  version = "6.80.0"\n}\n'
-        deps = names(check.parse_terraform_lock(text))
-        self.assertEqual(deps[("terraform", "registry.terraform.io/hashicorp/aws")], ["6.80.0"])
-
-    def test_terraform_lock_templated_version_change_is_a_change(self):
-        old = 'provider "registry.terraform.io/hashicorp/aws" {\n  version = "${"6.70.0"}"\n}\n'
-        new = 'provider "registry.terraform.io/hashicorp/aws" {\n  version = "${"6.80.0"}"\n}\n'
-        findings = check.evaluate([(".terraform.lock.hcl", old, new)], HASHICORP)
-        self.assertEqual(len(findings), 1)
-        self.assertIn("6.80.0", findings[0]["after"][0])
-
-    def test_terraform_lock_many_blank_lines_stay_linear(self):
-        import time as clock
-        text = 'provider "registry.terraform.io/hashicorp/aws" {\n' + "\n" * 200000 + '  version = "6.80.0"\n}\n'
-        started = clock.perf_counter()
-        check.parse_terraform_lock(text)
-        self.assertLess(clock.perf_counter() - started, 0.5)
-
-    def test_terraform_lock_every_version_of_a_block_counts(self):
-        text = 'provider "registry.terraform.io/hashicorp/aws" {\n  version = "5.80.0"\n  version = "6.80.0"\n}\n'
-        deps = names(check.parse_terraform_lock(text))
-        self.assertEqual(deps[("terraform", "registry.terraform.io/hashicorp/aws")], ["5.80.0", "6.80.0"])
-
-    def test_terraform_lock_label_escapes_are_decoded(self):
-        text = 'provider "registry.terraform.io/hashi\\u0063orp/aws" {\n  version = "6.80.0"\n}\n'
-        deps = names(check.parse_terraform_lock(text))
-        self.assertEqual(deps[("terraform", "registry.terraform.io/hashicorp/aws")], ["6.80.0"])
-        self.assertEqual(check.denied_by("registry.terraform.io/hashicorp/aws", HASHICORP), "hashicorp/*")
-
-    def test_terraform_lock_hidden_provider_is_a_finding(self):
-        old = 'provider "registry.terraform.io/integrations/github" {\n  version = "6.6.0"\n}\n'
-        new = (
-            'provider "registry.terraform.io/integrations/github" {\n  version = "6.6.0"\n  }\n\n'
-            'provider "registry.terraform.io/hashicorp/aws" {\n  version = "6.80.0"\n}\n'
-        )
-        findings = check.evaluate([(".terraform.lock.hcl", old, new)], HASHICORP)
-        self.assertEqual([f["name"] for f in findings], ["registry.terraform.io/hashicorp/aws"])
-
     def test_dockerfile(self):
         text = """FROM --platform=$BUILDPLATFORM golang:1.24 AS build
 FROM hashicorp/vault:1.18@sha256:abc AS vault
@@ -482,6 +396,83 @@ class EvaluateTest(unittest.TestCase):
         md = check.render([{"file": "f", "ecosystem": "npm", "name": "a|b", "pattern": "a*",
                             "before": [], "after": ["1"]}])
         self.assertIn("`a\\|b`", md)
+
+
+GOOD_LOCK = (
+    '# This file is maintained automatically by "terraform init".\n'
+    '# Manual edits may be lost in future updates.\n'
+    '\n'
+    'provider "registry.terraform.io/hashicorp/aws" {\n'
+    '  version     = "6.80.0"\n'
+    '  constraints = "~> 6.0"\n'
+    '  hashes = [\n'
+    '    "h1:abc=",\n'
+    '    "zh:0123abcd",\n'
+    '  ]\n'
+    '}\n'
+)
+AWS_670 = 'provider "registry.terraform.io/hashicorp/aws" {\n  version = "6.70.0"\n}\n'
+
+
+class TerraformLockFormatTest(unittest.TestCase):
+    """A lock is read only in the exact format terraform init writes; any other is a finding."""
+
+    def test_terraform_init_format_is_read(self):
+        self.assertEqual(names(check.parse_terraform_lock(GOOD_LOCK)),
+                         {("terraform", "registry.terraform.io/hashicorp/aws"): ["6.80.0"]})
+
+    def test_tofu_header_and_crlf_are_read(self):
+        text = GOOD_LOCK.replace('"terraform init"', '"tofu init"').replace("\n", "\r\n")
+        self.assertEqual(names(check.parse_terraform_lock(text)),
+                         {("terraform", "registry.terraform.io/hashicorp/aws"): ["6.80.0"]})
+
+    def test_a_bump_is_a_finding(self):
+        findings = check.evaluate([(".terraform.lock.hcl", AWS_670, GOOD_LOCK)], HASHICORP)
+        self.assertEqual([(f["name"], f["after"]) for f in findings],
+                         [("registry.terraform.io/hashicorp/aws", ["6.80.0"])])
+
+    UNREADABLE = {
+        "indented closing brace": 'provider "registry.terraform.io/integrations/github" {\n  version = "6.6.0"\n  }\n' + GOOD_LOCK,
+        "line comment": GOOD_LOCK.replace('  version     = "6.80.0"\n', '  # version = "6.70.0"\n  version     = "6.80.0"\n'),
+        "comment markers": '# start /*\n' + GOOD_LOCK + '# end */\n',
+        "commented header": GOOD_LOCK.replace('  version     = "6.80.0"\n',
+                                              '  # provider "registry.terraform.io/integrations/github" {\n  version     = "6.80.0"\n'),
+        "inline comment in header": GOOD_LOCK.replace('provider "registry', 'provider /* x */ "registry'),
+        "inline comment before brace": GOOD_LOCK.replace('/aws" {', '/aws" /* x */ {'),
+        "inline comment before =": GOOD_LOCK.replace("version     =", "version /* pin */ ="),
+        "heredoc block": 'module "x" {\n  note = <<EOT\n{\n/*\nEOT\n}\n' + GOOD_LOCK,
+        "template string": 'module "x" {\n  note = "${"{"}"\n}\n' + GOOD_LOCK,
+        "templated constraints": GOOD_LOCK.replace('"~> 6.0"', '"${true ? ">= 5.0.0" : "{"}"'),
+        "templated version": GOOD_LOCK.replace('"6.80.0"', '"${"6.80.0"}"'),
+        "escaped label": GOOD_LOCK.replace("hashicorp/aws", "hashi\\u0063orp/aws"),
+        "leading BOM": "\ufeff" + GOOD_LOCK,
+        "two versions": GOOD_LOCK.replace('  version     = "6.80.0"\n', '  version = "6.70.0"\n  version = "6.80.0"\n'),
+        "no version": GOOD_LOCK.replace('  version     = "6.80.0"\n', ""),
+        "unclosed block": GOOD_LOCK.rstrip("}\n") + "\n",
+    }
+
+    def test_any_other_format_is_a_finding(self):
+        for case, text in self.UNREADABLE.items():
+            with self.subTest(case=case):
+                with self.assertRaises(check.UnreadableLock):
+                    check.parse_terraform_lock(text)
+                findings = check.evaluate([(".terraform.lock.hcl", AWS_670, text)], HASHICORP)
+                self.assertEqual([f["name"] for f in findings], ["unreadable lock file"])
+                self.assertIn("unreadable lock file", check.render(findings))
+                self.assertIn("terraform providers lock", check.render(findings))
+
+    def test_an_unreadable_base_is_trusted_for_nothing(self):
+        base = "# version = \"6.80.0\"\n" + GOOD_LOCK
+        findings = check.evaluate([(".terraform.lock.hcl", base, GOOD_LOCK)], HASHICORP)
+        self.assertEqual([(f["name"], f["after"]) for f in findings],
+                         [("registry.terraform.io/hashicorp/aws", ["6.80.0"])])
+
+    def test_many_blank_lines_stay_linear(self):
+        import time as clock
+        text = GOOD_LOCK.replace("\n\nprovider", "\n" * 200000 + "provider")
+        started = clock.perf_counter()
+        check.parse_terraform_lock(text)
+        self.assertLess(clock.perf_counter() - started, 1.0)
 
 
 if __name__ == "__main__":
