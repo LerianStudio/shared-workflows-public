@@ -104,3 +104,7 @@ permissions:
   pull-requests: write
   issues: write
 ```
+
+## Testing
+
+This repository has no test suite for the reporter. The comment it renders, including the `Ignore-file TTL` stage (blocking, advisory, within-grace, unreadable file and skipped), is covered by the reporter test suite of Lerian's internal shared workflows, which carry the same TTL code. A change to the TTL stage here is made there first and ported, so that suite covers both.
