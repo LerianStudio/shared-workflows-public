@@ -270,11 +270,40 @@ def parse_requirements(text):
     return deps
 
 
+def hcl_unescape(value):
+    """Decode the escapes of an HCL quoted string, as Terraform reads the label."""
+    simple = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\"}
+
+    def decode(match):
+        token = match.group(1)
+        if token[0] in "uU":
+            return chr(int(token[1:], 16))
+        return simple.get(token, token)
+
+    return re.sub(r"\\(u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|.)", decode, value)
+
+
+def strip_hcl_comments(text):
+    """Drop `/* */` blocks and whole-line `#` and `//` comments."""
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    return "\n".join(line for line in text.splitlines() if not re.match(r"\s*(#|//)", line))
+
+
 def parse_terraform_lock(text):
+    """Every provider block, each read up to the next one, so none can hide another.
+
+    A block holding more than one `version` yields all of them, so a second one
+    is a change like any other.
+    """
     deps = {}
-    for match in re.finditer(r'provider\s+"([^"]+)"\s*\{(.*?)\n\}', text, re.S):
-        version = re.search(r'\bversion\s*=\s*"([^"]*)"', match.group(2))
-        add(deps, "terraform", match.group(1), version.group(1) if version else "")
+    text = strip_hcl_comments(text)
+    starts = list(re.finditer(r'^\s*provider\s+"((?:[^"\\]|\\.)*)"\s*\{', text, re.M))
+    for index, match in enumerate(starts):
+        end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
+        name = hcl_unescape(match.group(1))
+        versions = re.findall(r'^\s*version\s*=\s*"([^"]*)"', text[match.end():end], re.M)
+        for version in versions or [""]:
+            add(deps, "terraform", name, version)
     return deps
 
 

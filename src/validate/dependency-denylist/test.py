@@ -109,6 +109,45 @@ provider "registry.terraform.io/hashicorp/aws" {
         deps = names(check.parse_terraform_lock(text))
         self.assertEqual(deps[("terraform", "registry.terraform.io/hashicorp/aws")], ["5.80.0"])
 
+    def test_terraform_lock_indented_brace_hides_no_provider(self):
+        text = (
+            'provider "registry.terraform.io/integrations/github" {\n  version = "6.6.0"\n  }\n\n'
+            'provider "registry.terraform.io/hashicorp/aws" {\n  version = "6.80.0"\n}\n'
+        )
+        deps = names(check.parse_terraform_lock(text))
+        self.assertEqual(deps[("terraform", "registry.terraform.io/integrations/github")], ["6.6.0"])
+        self.assertEqual(deps[("terraform", "registry.terraform.io/hashicorp/aws")], ["6.80.0"])
+
+    def test_terraform_lock_comments_are_not_versions(self):
+        text = (
+            'provider "registry.terraform.io/hashicorp/aws" {\n'
+            '  # version = "5.0.0"\n  // version = "5.0.1"\n  /* version = "5.0.2" */\n'
+            '  constraints = "~> 6.0" # version = "5.0.3"\n  version = "6.80.0"\n}\n'
+            '# provider "registry.terraform.io/hashicorp/vault" {\n#   version = "5.0.0"\n# }\n'
+        )
+        deps = names(check.parse_terraform_lock(text))
+        self.assertEqual(deps, {("terraform", "registry.terraform.io/hashicorp/aws"): ["6.80.0"]})
+
+    def test_terraform_lock_every_version_of_a_block_counts(self):
+        text = 'provider "registry.terraform.io/hashicorp/aws" {\n  version = "5.80.0"\n  version = "6.80.0"\n}\n'
+        deps = names(check.parse_terraform_lock(text))
+        self.assertEqual(deps[("terraform", "registry.terraform.io/hashicorp/aws")], ["5.80.0", "6.80.0"])
+
+    def test_terraform_lock_label_escapes_are_decoded(self):
+        text = 'provider "registry.terraform.io/hashi\\u0063orp/aws" {\n  version = "6.80.0"\n}\n'
+        deps = names(check.parse_terraform_lock(text))
+        self.assertEqual(deps[("terraform", "registry.terraform.io/hashicorp/aws")], ["6.80.0"])
+        self.assertEqual(check.denied_by("registry.terraform.io/hashicorp/aws", HASHICORP), "hashicorp/*")
+
+    def test_terraform_lock_hidden_provider_is_a_finding(self):
+        old = 'provider "registry.terraform.io/integrations/github" {\n  version = "6.6.0"\n}\n'
+        new = (
+            'provider "registry.terraform.io/integrations/github" {\n  version = "6.6.0"\n  }\n\n'
+            'provider "registry.terraform.io/hashicorp/aws" {\n  version = "6.80.0"\n}\n'
+        )
+        findings = check.evaluate([(".terraform.lock.hcl", old, new)], HASHICORP)
+        self.assertEqual([f["name"] for f in findings], ["registry.terraform.io/hashicorp/aws"])
+
     def test_dockerfile(self):
         text = """FROM --platform=$BUILDPLATFORM golang:1.24 AS build
 FROM hashicorp/vault:1.18@sha256:abc AS vault
