@@ -444,7 +444,7 @@ class TerraformLockFormatTest(unittest.TestCase):
         "template string": 'module "x" {\n  note = "${"{"}"\n}\n' + GOOD_LOCK,
         "templated constraints": GOOD_LOCK.replace('"~> 6.0"', '"${true ? ">= 5.0.0" : "{"}"'),
         "templated version": GOOD_LOCK.replace('"6.80.0"', '"${"6.80.0"}"'),
-        "escaped label": GOOD_LOCK.replace("hashicorp/aws", "hashi\\u0063orp/aws"),
+        "escaped label": GOOD_LOCK.replace("hashicorp/aws", "\\u0068ashicorp/aws"),
         "leading BOM": "\ufeff" + GOOD_LOCK,
         "two versions": GOOD_LOCK.replace('  version     = "6.80.0"\n', '  version = "6.70.0"\n  version = "6.80.0"\n'),
         "no version": GOOD_LOCK.replace('  version     = "6.80.0"\n', ""),
