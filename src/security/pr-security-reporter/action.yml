@@ -107,6 +107,20 @@ runs:
             ? `advisory on \`${prereleaseTargetBranch}\``
             : 'advisory on this target branch';
           let advisoryFindings = 0;
+          // Secrets are not in trivy-fs-vuln-<app>.json (trivy-fs-scan runs it with
+          // `scanners: vuln`): they are in trivy-secret-scan-<app>.sarif. Read there, so a
+          // secret keeps the filesystem stage blocking on an advisory branch. An unreadable
+          // SARIF counts as a secret: fail closed.
+          function countSecretScanResults() {
+            const file = `trivy-secret-scan-${appName}.sarif`;
+            if (!fs.existsSync(file)) return 0;
+            try {
+              const sarif = JSON.parse(fs.readFileSync(file, 'utf8'));
+              return (sarif.runs || []).reduce((n, run) => n + (run.results || []).length, 0);
+            } catch (e) {
+              return 1;
+            }
+          }
           const prereleaseBlockBranches = (process.env.PRERELEASE_BLOCK_BRANCHES || '')
             .split(',').map(s => s.trim()).filter(Boolean);
           const prereleaseIsBlockingBranch =
@@ -180,6 +194,7 @@ runs:
               }
 
               // A secret blocks even on an advisory branch: it is a leak, not a stale dependency.
+              if (findingsAdvisory) secretCount += countSecretScanResults();
               const fsBlocking = !findingsAdvisory || secretCount > 0;
               if (fsBlocking) hasFindings = true; else advisoryFindings += vulns.length;
               recordStage('Filesystem Scan', 'findings', vulns.length, fsBlocking,

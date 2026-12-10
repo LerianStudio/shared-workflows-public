@@ -24,7 +24,7 @@ The comment opens with a **merge-readiness verdict** (`✅ PR Mergeable` / `🚫
 | `trivyignore-ttl-file` | Path to the JSON findings file from the `trivyignore-ttl` composite. Fills the `Ignore-file TTL` summary row and adds a detail section whenever an ignore file was checked (or could not be read). Empty = row shown as Skipped, no section. | No | `''` |
 | `trivyignore-ttl-required` | Whether overdue ignore-file entries block (`true`) or are advisory (`false`). Labels the row; enforcement is the workflow gate's job. Wire it to `vars.TRIVYIGNORE_TTL_ENFORCE`. | No | `false` |
 | `fail-on-findings` | Fail the step with exit code 1 when security findings are detected | No | `false` |
-| `findings-advisory` | Report vulnerability findings and unmet Docker Hub health score policies as advisory (`🟡 No (advisory)`, not counted in `has-findings`, a run warning with their count) instead of blocking. Secrets always block; scan errors keep following `fail-on-findings` | No | `false` |
+| `findings-advisory` | Report vulnerability findings and unmet Docker Hub health score policies as advisory (`🟡 No (advisory)`, not counted in `has-findings`, a run warning with their count) instead of blocking. Secrets always block: the reporter reads `trivy-secret-scan-<app>.sarif`, and an unreadable one counts as a secret. Scan errors keep following `fail-on-findings` | No | `false` |
 
 ## Outputs
 
