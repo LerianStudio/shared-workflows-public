@@ -20,7 +20,8 @@ Environment:
   IGNORE_FILE   path relative to the working directory; empty -> .trivyignore when present
   GRACE_DAYS    non-negative integer; empty or invalid -> 30
   APP_NAME      names the findings file
-  TODAY         YYYY-MM-DD override, for tests only
+  NOW           ISO 8601 instant override (UTC if no zone), for tests only
+  TODAY         YYYY-MM-DD override, for tests only: noon UTC of that day
 
 Writes `key=value` lines for GITHUB_OUTPUT to stdout, annotations to stderr,
 and never exits non-zero on findings: the caller's gate decides.
@@ -46,11 +47,13 @@ CANONICAL_TIMESTAMP_RE = re.compile(
     r"(?:Z|[+-](?P<zh>\d{2}):(?P<zm>\d{2}))")
 
 
-def canonical_date(value, allow_timestamp):
-    """The UTC calendar date of a canonical expiry, or None for any other spelling.
+def canonical_expiry(value, allow_timestamp):
+    """(UTC calendar date, UTC instant) of a canonical expiry, or None for any other spelling.
 
-    Trivy expires an entry at its instant (ExpiredAt.Before(now)), so a timestamp
-    with an offset is dated by the UTC day it falls on, the day `today` is in.
+    Trivy drops an entry once ExpiredAt.Before(now), so the instant decides whether
+    it still applies: a date is midnight UTC, a timestamp the moment it names. The
+    date is the UTC day the instant falls on, used to count days overdue. The
+    instant is None only when converting it to UTC overflows (see below).
     """
     patterns = (CANONICAL_DATE_RE, CANONICAL_TIMESTAMP_RE) if allow_timestamp else (CANONICAL_DATE_RE,)
     for pattern in patterns:
@@ -64,7 +67,8 @@ def canonical_date(value, allow_timestamp):
             return None
         try:
             if "h" not in g:
-                return datetime.date(g["y"], g["mo"], g["d"])
+                day = datetime.date(g["y"], g["mo"], g["d"])
+                return day, datetime.datetime(day.year, day.month, day.day, tzinfo=datetime.timezone.utc)
             sign = -1 if "-" in value[19:] else 1
             offset = datetime.timedelta(minutes=sign * (g.get("zh", 0) * 60 + g.get("zm", 0)))
             instant = datetime.datetime(g["y"], g["mo"], g["d"], g["h"], g["mi"], g["s"],
@@ -72,12 +76,13 @@ def canonical_date(value, allow_timestamp):
         except ValueError:
             return None
         try:
-            return instant.astimezone(datetime.timezone.utc).date()
+            utc = instant.astimezone(datetime.timezone.utc)
+            return utc.date(), utc
         except OverflowError:
             # The UTC instant leaves years 1-9999 (a 9999-12-31 never-expires
             # sentinel with a negative offset, or year 1 with a positive one). At
             # those extremes the written day decides the same as the UTC one.
-            return instant.date()
+            return instant.date(), None
     return None
 
 
@@ -209,7 +214,7 @@ def grace_days(raw):
     return DEFAULT_GRACE
 
 
-def classify(entry, today, grace):
+def classify(entry, now, grace):
     exp = entry["expires"]
     if exp is None:
         return "no-ttl", None
@@ -217,15 +222,18 @@ def classify(entry, today, grace):
     # read only in its canonical form: plain `exp:YYYY-MM-DD` (Trivy's own rule for
     # that format), or an unquoted, untagged YYYY-MM-DD / RFC 3339 YAML value.
     if entry.get("strict"):
-        date = canonical_date(exp, allow_timestamp=False)
+        parsed = canonical_expiry(exp, allow_timestamp=False)
     elif entry.get("canonical", True):
-        date = canonical_date(exp, allow_timestamp=True)
+        parsed = canonical_expiry(exp, allow_timestamp=True)
     else:
-        date = None
-    if date is None:
+        parsed = None
+    if parsed is None:
         return "invalid", None
-    # Trivy stops honouring the entry from its expiry date on.
-    if date > today:
+    date, instant = parsed
+    today = now.date()
+    # Trivy stops honouring the entry once its instant is before now.
+    still_applied = instant >= now if instant is not None else date > today
+    if still_applied:
         return "active", None
     days = (today - date).days
     return ("overdue" if days >= grace else "expired"), days
@@ -234,9 +242,17 @@ def classify(entry, today, grace):
 def main():
     app = os.environ.get("APP_NAME") or "app"
     grace = grace_days(os.environ.get("GRACE_DAYS"))
+    now_raw = os.environ.get("NOW", "").strip()
     today_raw = os.environ.get("TODAY", "").strip()
-    today = (datetime.date.fromisoformat(today_raw) if today_raw
-             else datetime.datetime.now(datetime.timezone.utc).date())
+    if now_raw:
+        now = datetime.datetime.fromisoformat(now_raw.replace("Z", "+00:00"))
+        now = (now if now.tzinfo else now.replace(tzinfo=datetime.timezone.utc)).astimezone(datetime.timezone.utc)
+    elif today_raw:
+        day = datetime.date.fromisoformat(today_raw)
+        now = datetime.datetime(day.year, day.month, day.day, 12, tzinfo=datetime.timezone.utc)
+    else:
+        now = datetime.datetime.now(datetime.timezone.utc)
+    today = now.date()
 
     path = (os.environ.get("IGNORE_FILE") or "").strip()
     if not path and os.path.isfile(".trivyignore"):
@@ -265,7 +281,7 @@ def main():
             annotate("warning", f"Could not read {path}: {result['error']}. The TTL check did not run.",
                      title="trivyignore TTL")
         for e in entries:
-            status, days = classify(e, today, grace)
+            status, days = classify(e, now, grace)
             e["status"] = status if status != "invalid" else "overdue"
             e["invalid_date"] = status == "invalid"
             e["days_overdue"] = days
