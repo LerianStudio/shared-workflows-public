@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.33.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.33.0)
+
+🔄 Behavior changes:
+- Pull requests targeting `maintenance/*` no longer fail on filesystem and image vulnerabilities or unmet health policies. These findings are now reported without blocking the merge, for every caller, including callers of `go-pr-validation.yml`. Secrets, scan errors, CodeQL, pre-release pins and TTL still block, and direct callers of `pr-security-scan.yml` can restore the old behavior with `advisory_branch_patterns: ''`. (#117, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.32.2...v1.33.0)
+
+---
+
 ## [1.32.2](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.32.2)
 
 🛠️ Fixes:
