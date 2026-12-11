@@ -51,6 +51,16 @@ inputs:
     description: 'Fail the step with exit code 1 when security findings are detected (true/false)'
     required: false
     default: "false"
+  findings-advisory:
+    description: >-
+      Report vulnerability findings (filesystem and image) and unmet Docker Hub health score
+      policies as advisory: they stay in the comment, marked "No (advisory)", and neither
+      block the verdict nor fail the gate (true/false). Secrets found by the filesystem scan
+      always block, and scan errors keep following fail-on-findings. pr-security-scan.yml sets
+      it for pull requests whose target branch matches advisory_branch_patterns
+      (maintenance lines by default).
+    required: false
+    default: 'false'
 
 outputs:
   has-findings:
@@ -76,6 +86,7 @@ runs:
         TTL_FINDINGS_FILE: ${{ inputs.trivyignore-ttl-file }}
         TTL_REQUIRED: ${{ inputs.trivyignore-ttl-required }}
         PRERELEASE_BLOCK_BRANCHES: ${{ inputs.prerelease-block-branches }}
+        FINDINGS_ADVISORY: ${{ inputs.findings-advisory }}
       with:
         github-token: ${{ inputs.github-token }}
         result-encoding: string
@@ -88,6 +99,28 @@ runs:
           const healthScoreEnabled = process.env.ENABLE_HEALTH_SCORE === 'true';
           const dockerfileHasNonRootUser = process.env.DOCKERFILE_HAS_NON_ROOT_USER === 'true';
           const prereleaseTargetBranch = (process.env.PRERELEASE_TARGET_BRANCH || '').trim();
+          // On an advisory target branch (a maintenance line) vulnerability findings are
+          // shown but do not block: a legacy line takes a dependency bump only when it must.
+          // Secrets never become advisory.
+          const findingsAdvisory = process.env.FINDINGS_ADVISORY === 'true';
+          const advisoryReason = prereleaseTargetBranch !== ''
+            ? `advisory on \`${prereleaseTargetBranch}\``
+            : 'advisory on this target branch';
+          let advisoryFindings = 0;
+          // Secrets are not in trivy-fs-vuln-<app>.json (trivy-fs-scan runs it with
+          // `scanners: vuln`): they are in trivy-secret-scan-<app>.sarif. Read there, so a
+          // secret keeps the filesystem stage blocking on an advisory branch. An unreadable
+          // SARIF counts as a secret: fail closed.
+          function countSecretScanResults() {
+            const file = `trivy-secret-scan-${appName}.sarif`;
+            if (!fs.existsSync(file)) return 0;
+            try {
+              const sarif = JSON.parse(fs.readFileSync(file, 'utf8'));
+              return (sarif.runs || []).reduce((n, run) => n + (run.results || []).length, 0);
+            } catch (e) {
+              return 1;
+            }
+          }
           const prereleaseBlockBranches = (process.env.PRERELEASE_BLOCK_BRANCHES || '')
             .split(',').map(s => s.trim()).filter(Boolean);
           const prereleaseIsBlockingBranch =
@@ -129,6 +162,7 @@ runs:
 
               const data = JSON.parse(fs.readFileSync(file, 'utf8'));
               const vulns = [];
+              let secretCount = 0;
 
               for (const result of (data.Results || [])) {
                 for (const v of (result.Vulnerabilities || [])) {
@@ -142,6 +176,7 @@ runs:
                   });
                 }
                 for (const s of (result.Secrets || [])) {
+                  secretCount += 1;
                   vulns.push({
                     library: s.RuleID || 'Secret',
                     id: s.Category || 'SECRET',
@@ -153,13 +188,26 @@ runs:
                 }
               }
 
-              if (vulns.length === 0) {
+              // Before the clean return: a secret with no vulnerability next to it is still a
+              // secret, and its SARIF is the only place the reporter can see it.
+              if (findingsAdvisory) secretCount += countSecretScanResults();
+
+              if (vulns.length === 0 && secretCount === 0) {
                 recordStage('Filesystem Scan', 'clean', 0, false);
                 return `#### Filesystem Scan\n\n✅ No vulnerabilities or secrets found.\n\n`;
               }
 
-              hasFindings = true;
-              recordStage('Filesystem Scan', 'findings', vulns.length, true);
+              if (vulns.length === 0) {
+                hasFindings = true;
+                recordStage('Filesystem Scan', 'findings', secretCount, true, { reason: 'secrets always block' });
+                return `#### Filesystem Scan\n\n🚫 **${secretCount} secret finding(s)** reported by the Trivy secret scan (\`trivy-secret-scan-${appName}.sarif\`). Remove and rotate them; see the Trivy Secret Scan step for where.\n\n`;
+              }
+
+              // A secret blocks even on an advisory branch: it is a leak, not a stale dependency.
+              const fsBlocking = !findingsAdvisory || secretCount > 0;
+              if (fsBlocking) hasFindings = true; else advisoryFindings += vulns.length;
+              recordStage('Filesystem Scan', 'findings', vulns.length, fsBlocking,
+                findingsAdvisory ? { reason: secretCount > 0 ? 'secrets always block' : advisoryReason } : {});
               sortBySeverity(vulns);
 
               const MAX = 50;
@@ -198,12 +246,17 @@ runs:
 
               const sarif = JSON.parse(fs.readFileSync(file, 'utf8'));
               const vulns = [];
+              let imageSecrets = 0;
               const severityMap = { error: 'CRITICAL/HIGH', warning: 'MEDIUM' };
 
               for (const run of (sarif.runs || [])) {
                 for (const result of (run.results || [])) {
                   if (Array.isArray(result.suppressions) && result.suppressions.length > 0) continue;
                   const rule = (run.tool?.driver?.rules || []).find(r => r.id === result.ruleId);
+                  // The image scan runs Trivy with its default scanners, vuln and secret, so a
+                  // secret baked into the image lands in this SARIF too. It never becomes advisory.
+                  const tags = rule?.properties?.tags || [];
+                  if (tags.includes('secret') || rule?.name === 'Secret') imageSecrets += 1;
                   vulns.push({
                     id: result.ruleId || 'N/A',
                     severity: severityMap[result.level] || 'LOW',
@@ -217,8 +270,10 @@ runs:
                 return `#### Docker Image Scan\n\n✅ No vulnerabilities found.\n\n`;
               }
 
-              hasFindings = true;
-              recordStage('Docker Image Scan', 'findings', vulns.length, true);
+              const imageBlocking = !findingsAdvisory || imageSecrets > 0;
+              if (imageBlocking) hasFindings = true; else advisoryFindings += vulns.length;
+              recordStage('Docker Image Scan', 'findings', vulns.length, imageBlocking,
+                findingsAdvisory ? { reason: imageSecrets > 0 ? 'secrets always block' : advisoryReason } : {});
               const dockerOrder = { 'CRITICAL/HIGH': 0, CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, UNKNOWN: 4 };
               sortBySeverity(vulns, 'severity', dockerOrder);
 
@@ -331,8 +386,9 @@ runs:
             out += '\n';
 
             if (failCount > 0) {
-              hasFindings = true;
-              recordStage('Docker Hub Health Score', 'findings', failCount, true);
+              if (findingsAdvisory) advisoryFindings += failCount; else hasFindings = true;
+              recordStage('Docker Hub Health Score', 'findings', failCount, !findingsAdvisory,
+                findingsAdvisory ? { reason: advisoryReason } : {});
               out += `> ⚠️ **Some Docker Hub health score policies are not met. Review the table above.**\n\n`;
             } else {
               recordStage('Docker Hub Health Score', 'clean', 0, false);
@@ -562,7 +618,13 @@ runs:
           }
 
           // ── Outputs (return JSON for next step to parse) ──
-          return JSON.stringify({ has_findings: hasFindings, has_errors: hasScanErrors });
+          // `advisory_findings` only when there are some, so the outputs of every other run are
+          // exactly what they were.
+          return JSON.stringify({
+            has_findings: hasFindings,
+            has_errors: hasScanErrors,
+            ...(advisoryFindings > 0 ? { advisory_findings: advisoryFindings } : {}),
+          });
 
     - name: Parse outputs
       id: parse-outputs
@@ -594,6 +656,12 @@ runs:
         echo "has_findings=$HAS_FINDINGS" >> "$GITHUB_OUTPUT"
         echo "has_errors=$HAS_ERRORS" >> "$GITHUB_OUTPUT"
         echo "Parsed outputs: has_findings=$HAS_FINDINGS, has_errors=$HAS_ERRORS"
+
+        # Findings left advisory by findings-advisory: visible in the run, not a failure.
+        ADVISORY=$(echo "$RESULT" | jq -r '.advisory_findings // 0')
+        if [ "$ADVISORY" != "0" ]; then
+          echo "::warning title=Security findings are advisory on this branch::${ADVISORY} vulnerability finding(s) reported but not blocking (findings-advisory). Check the PR comment for details."
+        fi
 
     # ----------------- Security Gate -----------------
     - name: Gate - Fail on Security Findings

@@ -429,6 +429,30 @@ Every chart README must include a short `## Chart Contract` block with these fie
 
 Keep the block concise. Detailed operational notes can live elsewhere in the README, but these fields are the minimum public contract that CI validates.
 
+## Unit Tests
+
+The chart bump bot rewrites `appVersion` and each component's `<key>.image.tag` on every release. A `helm unittest` assertion that reads either value from `Chart.yaml` or `values.yaml` breaks on the next bump, as LerianStudio/helm#3458 did when system-facts moved from `1.2.0-beta.4` to `1.2.0`. The bump itself was correct.
+
+So a test that asserts the image of one of the chart's own components pins, in the test itself, the version it expects:
+
+- To check that an explicit tag is rendered, set it in the test (`set: worker.image.tag: 1.2.0`).
+- To check that an empty tag falls back to `appVersion`, pin both: `chart: {appVersion: "1.2.0-beta.4"}` and `set: worker.image.tag: ""`.
+
+```yaml
+  - it: defaults the image tag to the chart appVersion
+    template: templates/worker-deployment.yaml
+    chart:
+      appVersion: "1.2.0-beta.4"
+    set:
+      worker.image.tag: ""
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/lerianstudio/system-facts-worker:1.2.0-beta.4
+```
+
+A suite-level `set:`, `chart:` or `values:` file pins it for every test in the file. A default the bot never rewrites, such as a helper image or a component pinned on purpose to another product's release, may still be asserted as it stands in `values.yaml`.
+
 ## Validation
 
 The [`src/lint/helm-chart-standard`](../src/lint/helm-chart-standard/) composite validates every chart under `<root>/charts`. Its README has the inputs, a caller example and the config file format.

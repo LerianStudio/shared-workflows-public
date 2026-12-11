@@ -32,7 +32,7 @@ hashicorp/*,github.com/hashicorp/*,left-pad
 | `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml` | Resolved npm versions; an npm alias (`npm:<pkg>@<range>`, a lock entry's `name`) counts as the package it installs |
 | `requirements*.txt` | Python packages with their whole specifier set, or a direct reference's URL |
 | `*.tf` | `required_providers` entries and `module` sources (registry and git), with `version` or `?ref=` |
-| `.terraform.lock.hcl` | Locked provider versions |
+| `.terraform.lock.hcl` | Locked provider versions, read only in the exact format `terraform init` (or `tofu init`) writes. A lock in any other format (comments past the header, other blocks, templates, escapes) is a finding, since no reading short of Terraform's own can be trusted not to miss a provider in it |
 | `Dockerfile*`, `Containerfile*`, `*.dockerfile` (not `.yml`, `.yaml`, `.md`, `.json`, `.txt` or `.dockerignore`) | `FROM` images, build stages excluded |
 | `*.yml`, `*.yaml` | `image:`, a key that extends it with an image reference (`imageK8S:`, `imageConsulDataplane:`, `imageName:`), and `repository:` + `tag:` (Compose, Kubernetes, Helm values), `chart:` + `version:` (Helmfile), `Chart.yaml` dependencies, and `uses:` in workflows and `action.yml` |
 
@@ -46,6 +46,7 @@ A file that does not parse is skipped with a warning. Any other file is ignored.
 | A denied dependency's version changes (constraint, tag, digest, ref, lock version) | ❌ finding |
 | A denied dependency keeps the version the base pins | ✅ passes |
 | A denied dependency is removed | ✅ passes |
+| A changed `.terraform.lock.hcl` is not in the format `terraform init` writes | ❌ finding |
 | No denied dependency in the changed files | ✅ passes |
 
 ## Inputs
