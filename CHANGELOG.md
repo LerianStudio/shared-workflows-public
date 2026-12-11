@@ -1,5 +1,17 @@
 # Shared-workflows-public Changelog
 
+## [1.33.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.33.1)
+
+🛠️ Fixes:
+- The dependency denylist check now reads every provider block in a `.terraform.lock.hcl`, including a block that follows one closed by an indented brace, and ignores commented-out versions. (#119, @bedatty)
+
+🧰 Maintenance:
+- Docs: `docs/helm-chart-standard.md` has a new Unit Tests section, which recommends that chart unit tests set the image version they expect inside the test instead of reading it from values the chart bump bot rewrites on each release. (#118, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.33.0...v1.33.1)
+
+---
+
 ## [1.33.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.33.0)
 
 🔄 Behavior changes:
