@@ -3,7 +3,7 @@ description: "Reads the CI checks of a pull request and reports one verdict — 
 
 inputs:
   github-token:
-    description: 'Token used to read the checks. Needs `checks: read`, `statuses: read` and `pull-requests: read`.'
+    description: 'Token used to read the checks. Needs `checks: read`, `actions: read`, `statuses: read` and `pull-requests: read`.'
     required: true
   pr-number:
     description: Pull request whose checks are read.

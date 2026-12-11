@@ -65,7 +65,7 @@ A failed step sets no output. The caller treats that the way it treats `failed` 
 
 | Input | Description | Required | Default |
 |-------|-------------|----------|---------|
-| `github-token` | Token that reads the checks. Needs `checks: read`, `statuses: read` and `pull-requests: read`: without `statuses: read`, `gh pr checks` fails in a non-public repository and every read is `pending`. | Yes | — |
+| `github-token` | Token that reads the checks. Needs `checks: read`, `actions: read`, `statuses: read` and `pull-requests: read`: without `actions: read` and `statuses: read`, `gh pr checks` fails in a private or internal repository and every read is `pending`. | Yes | — |
 | `pr-number` | Pull request whose checks are read. | Yes | — |
 | `required-checks` | Newline-separated check names that must exist and pass. | Yes | — |
 | `ignored-checks` | JSON list of check names left out entirely. | No | `[]` |
