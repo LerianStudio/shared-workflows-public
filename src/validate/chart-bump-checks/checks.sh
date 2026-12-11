@@ -31,14 +31,19 @@ if [ -n "${HEAD_SHA:-}" ]; then
   head_before=$(head_oid) || head_before=""
 fi
 
+# gh's stderr is kept, so a read that keeps failing says why (a missing token permission reads
+# exactly like an outage otherwise). Only its last line is reported.
 checks=""
+gh_err=$(mktemp)
+trap 'rm -f "$gh_err"' EXIT
 for _ in 1 2 3; do
-  checks=$(gh pr checks "$PR_NUMBER" --repo "$REPO" --json name,bucket 2>/dev/null) && [ -n "$checks" ] && break
+  checks=$(gh pr checks "$PR_NUMBER" --repo "$REPO" --json name,bucket 2>"$gh_err") && [ -n "$checks" ] && break
   checks=""
   sleep 5
 done
 if [ -z "$checks" ]; then
-  echo "::warning::Could not read the checks of #${PR_NUMBER}"
+  reason=$(grep -v '^[[:space:]]*$' "$gh_err" | tail -n1 | tr -d '\r')
+  echo "::warning::Could not read the checks of #${PR_NUMBER}${reason:+: ${reason}}"
   echo pending
   exit 0
 fi
