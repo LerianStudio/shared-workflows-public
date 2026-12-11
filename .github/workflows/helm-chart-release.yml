@@ -423,7 +423,7 @@ jobs:
       # and only for `latest`, because it cannot install a pinned version.
       - name: Set up Homebrew
         if: steps.setup-helm.outcome == 'failure' && inputs.helm_version == 'latest'
-        uses: Homebrew/actions/setup-homebrew@f119db709c0cd61731df77f0dd22c87511ee9b6a
+        uses: Homebrew/actions/setup-homebrew@b5774e604ae5b43db5b6eb59a831cb604f1ce660
 
       - name: Install Helm from Homebrew
         if: steps.setup-helm.outcome == 'failure'
