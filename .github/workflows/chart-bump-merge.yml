@@ -232,6 +232,9 @@ jobs:
     permissions:
       contents: read
       checks: read
+      # `gh pr checks` reads the commit statuses too, and in a non-public repository that
+      # read fails without statuses: read: every run would read the checks as pending.
+      statuses: read
       issues: write
       pull-requests: write
     steps:

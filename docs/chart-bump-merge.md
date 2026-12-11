@@ -164,7 +164,7 @@ In a dry run the outputs are set the same way: `closed_obsolete` lists the bumps
 
 ## Permissions
 
-The calling job must grant `contents: read`, `checks: read`, `issues: write` and `pull-requests: write` in both modes. In `mode: sweep`, closing an obsolete bump and commenting on it use `pull-requests: write` and `issues: write`; deleting its branch would need `contents: write`, which is why the sweep leaves the branch in place. GitHub checks the permissions of every job of a called workflow against the caller's grant when the run starts, skipped jobs included, so a sweep caller without `checks: read` is refused even though only the merge job uses it.
+The calling job must grant `contents: read`, `checks: read`, `statuses: read`, `issues: write` and `pull-requests: write` in both modes. The merge job reads the checks with `gh pr checks`, which also reads the commit statuses; without `statuses: read` that read fails in a private or internal repository, and every run reads the checks as pending. In `mode: sweep`, closing an obsolete bump and commenting on it use `pull-requests: write` and `issues: write`; deleting its branch would need `contents: write`, which is why the sweep leaves the branch in place. GitHub checks the permissions of every job of a called workflow against the caller's grant when the run starts, skipped jobs included, so a sweep caller without `checks: read` or `statuses: read` is refused even though only the merge job uses them.
 
 The merge itself is made with the push bot app token, not `GITHUB_TOKEN`, scoped to the calling repository and to `contents: write` and `pull-requests: write`.
 
@@ -211,6 +211,7 @@ jobs:
     permissions:
       contents: read
       checks: read
+      statuses: read
       issues: write
       pull-requests: write
     uses: LerianStudio/shared-workflows-public/.github/workflows/chart-bump-merge.yml@tier-1
@@ -240,6 +241,7 @@ jobs:
     permissions:
       contents: read
       checks: read
+      statuses: read
       issues: write
       pull-requests: write
     uses: LerianStudio/shared-workflows-public/.github/workflows/chart-bump-merge.yml@tier-1
@@ -283,6 +285,7 @@ jobs:
     permissions:
       contents: read
       checks: read
+      statuses: read
       issues: write
       pull-requests: write
     uses: LerianStudio/shared-workflows-public/.github/workflows/chart-bump-merge.yml@<branch>

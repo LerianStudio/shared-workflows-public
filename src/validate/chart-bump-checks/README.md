@@ -21,7 +21,7 @@ gate, so every doubtful case comes out `pending` rather than `green`.
 | A required check is absent, skipped, pending or anything other than passed | `pending` |
 | `head-sha` is set and the latest check run of a required check's name at `head-sha` is anything but completed as `success` (a `skipped` or `neutral` latest run included), even if `gh pr checks` shows it passed | `pending` |
 | A check that is not in `non-blocking-pending` is still pending | `pending` |
-| `gh pr checks` failed or returned nothing three times in a row (5 s apart) | `pending` |
+| `gh pr checks` failed or returned nothing three times in a row (5 s apart); the warning and `detail` carry the last line `gh` printed on stderr | `pending` |
 | `head-sha` is set and the pull request head, read before and after the checks, is not `head-sha` both times | `pending` |
 | `head-sha` is set and a check run at `head-sha` that is not ignored or non-blocking is not completed (a queued re-run included), or the check runs cannot be read | `pending` |
 | Otherwise | `green` |
@@ -65,7 +65,7 @@ A failed step sets no output. The caller treats that the way it treats `failed` 
 
 | Input | Description | Required | Default |
 |-------|-------------|----------|---------|
-| `github-token` | Token that reads the checks. Needs `checks: read`, `pull-requests: read`. | Yes | — |
+| `github-token` | Token that reads the checks. Needs `checks: read`, `statuses: read` and `pull-requests: read`: without `statuses: read`, `gh pr checks` fails in a non-public repository and every read is `pending`. | Yes | — |
 | `pr-number` | Pull request whose checks are read. | Yes | — |
 | `required-checks` | Newline-separated check names that must exist and pass. | Yes | — |
 | `ignored-checks` | JSON list of check names left out entirely. | No | `[]` |
