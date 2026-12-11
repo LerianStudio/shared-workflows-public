@@ -75,7 +75,9 @@ def write_stub(tmp, answers, heads=(SHA,), runs=()):
             'n=$(cat "$dir/$kind.count" 2>/dev/null || echo 0)\n'
             '[ "$n" -gt "$last" ] && n=$last\n'
             'echo $((n + 1)) > "$dir/$kind.count"\n'
-            'a=$(cat "$dir/$kind$n"); [ "$a" = FAIL ] && exit 1; echo "$a"\n'
+            'a=$(cat "$dir/$kind$n")\n'
+            'if [ "$a" = FAIL ]; then echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; fi\n'
+            'echo "$a"\n'
         )
     os.chmod(stub, 0o755)
 
@@ -116,6 +118,7 @@ class ScriptVerdict(unittest.TestCase):
             detail = done.stderr.strip().splitlines()
             calls = Path(tmp, "calls")
             self.calls = calls.read_text().splitlines() if calls.exists() else []
+            self.stdout = done.stdout.strip().splitlines()
             return done.stdout.strip().splitlines()[-1], detail[-1] if detail else ""
 
     def test_all_green(self):
@@ -126,6 +129,15 @@ class ScriptVerdict(unittest.TestCase):
 
     def test_exhausted_reads_are_pending_not_green(self):
         self.assertEqual(self.verdict(None, None, None), "pending")
+
+    def test_exhausted_reads_report_gh_error(self):
+        verdict, detail = self.run_script(None, None, None)
+        self.assertEqual(verdict, "pending")
+        self.assertEqual(
+            self.stdout[-2],
+            "::warning::Could not read the checks of #1: HTTP 403: Resource not accessible by integration",
+        )
+        self.assertEqual(detail, "")
 
     def test_failed_check(self):
         self.assertEqual(self.verdict(GREEN + [{"name": "triage", "bucket": "fail"}]), "failed")
@@ -332,7 +344,10 @@ class CompositeOutputs(unittest.TestCase):
 
     def test_unreadable_checks_are_pending_with_a_reason(self):
         values = self.run_step(None, None, None)
-        self.assertEqual(values, {"verdict": "pending", "detail": "Could not read the checks of #1"})
+        self.assertEqual(values, {
+            "verdict": "pending",
+            "detail": "Could not read the checks of #1: HTTP 403: Resource not accessible by integration",
+        })
 
     def test_defaults_ignore_and_wait_on_nothing(self):
         values = self.run_step(GREEN + [{"name": "Merge routine bump", "bucket": "pending"}],
