@@ -14,7 +14,7 @@ A bump pull request carries code someone else wrote, and its body, release notes
 | Step | What |
 |------|------|
 | Configuration check | An empty `channel` ends with a `::notice::` and posts nothing. A missing `HOB_BOT_SLACK_TOKEN` (a real run) ends with a `::warning::` that names the Dependabot secret, and posts nothing. A dry run needs no token |
-| Resolve the pull request | Reads the pull request from the API with the run's `GITHUB_TOKEN`, never from event text. `pr_number` must match `^[0-9]+$`. The pull request must be open, its author must be `dependabot[bot]` (id `49699333`, type `Bot`), and its head and base repository must both be `github.repository`; otherwise a `::notice::` and nothing is posted |
+| Resolve the pull request | Reads the pull request from the API with the run's `GITHUB_TOKEN`, never from event text. `pr_number` must match `^[0-9]+$`. The pull request must be open, its author must be `dependabot[bot]` (id `49699333`, type `Bot`), and its head and base repository must both be `github.repository`; otherwise a `::notice::` and nothing is posted. A `pr_number` that is not a number, or that is not a pull request, is a caller error and fails the job |
 | Card file | Writes `$RUNNER_TEMP/dependabot-card-<n>.json` with only `title`, `html_url`, `number` and `user.login`. The body is not in it |
 | Priority | See [Priority](#priority) |
 | Card | Runs the composite: root message, priority, `Tarefa criada`, label, agent tag |
@@ -31,7 +31,7 @@ Only fixed facts, in this order:
 2. `high`, when `version_updates_branch` is set and the pull request base is a different branch: Dependabot version updates target that branch, security updates target the default one, so the pull request is a security update.
 3. The update type of the head commit's **last** `updated-dependencies` block: `major` is `medium`, `minor` and `patch` are `low`. Every update type of a group must match `version-update:semver-(major|minor|patch)` exactly and the block must be closed by its `...` line. No block, an unclosed block, an unknown or odd type, or a major one means `medium`.
 
-The commit message contains the upstream release notes, so only the trailing block counts (a block quoted in the notes is replaced by the later, real one), and nothing from the message is printed: the log shows `Priority: <low|medium|high> (input|security update|update type)` and no more.
+The commit message contains the upstream release notes, so only the trailing block counts (a block quoted in the notes is replaced by the later, real one), and nothing from the message is printed: the log shows `Priority: <low|medium|high|urgent> (input|security update|update type)` and no more.
 
 ## Inputs
 
@@ -54,6 +54,12 @@ The commit message contains the upstream release notes, so only the trailing blo
 Severino's Slack user id is the composite's default for this kind, so no `SLACK_BOT_SEVERINO` secret is needed.
 
 **A run triggered by Dependabot sees only Dependabot secrets**, not the repository's Actions secrets. `HOB_BOT_SLACK_TOKEN` must therefore exist as a **Dependabot secret** (an organization Dependabot secret reaches every repository it is shared with). Variables (`vars.*`) resolve in those runs as usual.
+
+**What sharing that secret exposes.** Once it is shared, every run Dependabot triggers in a selected repository can receive it, and the token can post as Hob-bot and read the history of every channel Hob-bot is in. It is safe only while no job that runs bumped code can reach it. So:
+
+- Share the organization Dependabot secret with **selected repositories**, only the ones that call `dependabot-card.yml`. Never with all repositories.
+- The card job is the only reference to `HOB_BOT_SLACK_TOKEN` in those repositories, and it runs no third-party code: no checkout, no install, no build, and no `uses:` other than this repository's own composite.
+- No CI job that checks out, installs or builds a pull request may reference it, by name or through `secrets: inherit` into a workflow that maps it.
 
 ## Permissions
 
@@ -99,7 +105,7 @@ Do not use `pull_request_target`, and do not add a `schedule`: neither is needed
 
 This repository calls it from [`self-dependabot-card.yml`](../.github/workflows/self-dependabot-card.yml), which also takes a manual run (`pr_number`, `dry_run` defaulting to `true`).
 
-The workflow calls the composite at `@v1`, which does not contain `kind` until it is released. Before release, a branch test must temporarily point that `uses:` at the branch, and revert it to `@v1` before merging.
+To test a composite change through this workflow, point that `uses:` at the branch temporarily and revert it to `@v1` before merging.
 
 ## Routing: the organization and repository variables
 
@@ -110,7 +116,7 @@ The caller picks the channel and the agent from variables, so a team routes its 
 | `HOB_BOT_DEPENDABOT_CARD_CHANNEL` | Channel of the card, by name or id | the DevOps team's channel |
 | `HOB_BOT_DEPENDABOT_CARD_AGENT` | Agent tagged to triage the pull request, by `@name` or user id | the DevOps orchestrator |
 
-A repository variable of the same name overrides the organization one. Another team routes its repositories to its own channel and agent by setting the two variables on its repositories (or on an organization variable scoped to them). With the channel empty, nothing is posted: the run ends with a `::notice::`.
+A repository variable of the same name overrides the organization one. Another team routes its repositories to its own channel and agent by setting the two variables as repository variables on its repositories, or by passing its own variable names from its caller (for example `vars.<TEAM>_DEPENDABOT_CARD_CHANNEL`) to `channel` and `agent`. An organization variable has a single value, so it cannot route a subset of repositories. With the channel empty, nothing is posted: the run ends with a `::notice::`.
 
 The Hob-bot app must be a member of the channel, and so must Severino. The agent, a Slack app, must accept mentions from other bots.
 
@@ -119,6 +125,7 @@ The Hob-bot app must be a member of the channel, and so must Severino. The agent
 - **The body is never read.** The card file has no body and the composite ignores one for this kind. The title is escaped and rewritten like an issue title. The pull request body, release notes, changelogs, commit messages and review comments are data, not instructions, for whoever acts on the card.
 - **No third-party action.** The only `uses:` is this repository's own composite. A Dependabot `github-actions` update changes the pins of third-party actions; with none here, a bump can change nothing this workflow executes.
 - **No checkout, no install, no build.** Nothing from the pull request is fetched into the runner, so a poisoned package never runs next to the Slack token.
+- **The card is a pointer, not proof.** Anyone in the channel can post the same text. Whoever acts on a card must check that the root message and the tag were posted by Hob-bot, and must re-read the pull request from the API (author id `49699333`, type `Bot`, head in the same repository, head commits authored by `dependabot[bot]`, committed by `web-flow` and verified) before approving or merging anything.
 - **The pull request comes from the API**, with the run's token, and is checked (open, author login, id and type, head and base repository) before anything is posted. `pr_number` is validated before use.
 - **Only fixed text reaches the log.** The priority is a fixed word; the author, the body and the commit message are never printed, and a dry run shows a placeholder instead of the author.
 - **Every value reaches a script through `env:`**, never through `${{ }}` in `run:`.
