@@ -1345,6 +1345,16 @@ class DependabotCardWorkflowTest(unittest.TestCase):
         cls.job = cls.doc["jobs"]["dependabot_card"]
         cls.steps = {step.get("id", step["name"]): step for step in cls.job["steps"]}
 
+    def test_the_token_secret_description_is_whole(self):
+        # an unquoted ` #channel` would be read as a YAML comment and cut the text
+        secret = self.doc["on"]["workflow_call"]["secrets"]["HOB_BOT_SLACK_TOKEN"]
+        self.assertEqual(
+            secret["description"],
+            "Hob-bot token (chat:write, channels:history, groups:history; channels:read and groups:read "
+            "for a #channel; users:read for an @agent). A Dependabot-triggered run needs it as a Dependabot secret",
+        )
+        self.assertFalse(secret["required"])
+
     def test_the_contract(self):
         call = self.doc["on"]
         self.assertEqual(list(call), ["workflow_call"])  # no workflow_dispatch, no pull_request_target

@@ -64,7 +64,7 @@ on:
         default: false
     secrets:
       HOB_BOT_SLACK_TOKEN:
-        description: Hob-bot token (chat:write, channels:history, groups:history; channels:read and groups:read for a #channel; users:read for an @agent). A Dependabot-triggered run needs it as a Dependabot secret
+        description: 'Hob-bot token (chat:write, channels:history, groups:history; channels:read and groups:read for a #channel; users:read for an @agent). A Dependabot-triggered run needs it as a Dependabot secret'
         required: false
 
 permissions:

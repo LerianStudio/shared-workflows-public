@@ -58,7 +58,7 @@ Severino's Slack user id is the composite's default for this kind, so no `SLACK_
 **What sharing that secret exposes.** Once it is shared, every run Dependabot triggers in a selected repository can receive it, and the token can post as Hob-bot and read the history of every channel Hob-bot is in. It is safe only while no job that runs bumped code can reach it. So:
 
 - Share the organization Dependabot secret with **selected repositories**, only the ones that call `dependabot-card.yml`. Never with all repositories.
-- The card job is the only reference to `HOB_BOT_SLACK_TOKEN` in those repositories, and it runs no third-party code: no checkout, no install, no build, and no `uses:` other than this repository's own composite.
+- In a run Dependabot triggers, the card job is the only job that references `HOB_BOT_SLACK_TOKEN`, and it runs no third-party code: no checkout, no install, no build, and no `uses:` other than this repository's own composite. Any other reference (such as the issue-card routine) must sit in a job that never runs on a Dependabot-triggered event, and never in a job that checks out, installs, builds or runs PR code.
 - No CI job that checks out, installs or builds a pull request may reference it, by name or through `secrets: inherit` into a workflow that maps it.
 
 ## Permissions
@@ -130,4 +130,4 @@ The Hob-bot app must be a member of the channel, and so must Severino. The agent
 - **Only fixed text reaches the log.** The priority is a fixed word; the author, the body and the commit message are never printed, and a dry run shows a placeholder instead of the author.
 - **Every value reaches a script through `env:`**, never through `${{ }}` in `run:`.
 - **Least privilege.** `contents: read` and `pull-requests: read`; the token is passed as an explicit secret, never with `secrets: inherit`.
-- **One run per pull request.** The concurrency group is the repository and the pull request, with no cancellation: runs for one pull request queue instead of overlapping.
+- **One run per pull request.** The concurrency group is the repository and the pull request, with no cancellation: runs for one pull request never overlap; a pending run is replaced by a newer one.
