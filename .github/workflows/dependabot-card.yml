@@ -1,0 +1,232 @@
+name: Dependabot Card
+
+# Opens a Severino task card for a Dependabot pull request (the
+# slack-issue-card composite, kind dependabot-pr) and tags the agent that
+# triages it. The caller runs it on `pull_request: opened` and gates it on the
+# PR author.
+#
+# Security. A bump pull request carries code someone else wrote, and its title,
+# body, release notes and commit message are text someone else chose. So this
+# workflow:
+#   - never checks out, installs, builds or runs anything from the pull request,
+#     and uses no third-party action: the only `uses:` is this repository's own
+#     composite;
+#   - resolves the pull request from the API with the run's own token, never
+#     from event text, and posts only for a pull request that is open, opened
+#     by dependabot[bot] (login, id 49699333 and type Bot) and whose head and
+#     base are this repository;
+#   - never reads the pull request body: the card file holds the title, URL,
+#     number and author login, and the composite ignores the body for this kind;
+#   - takes the priority from fixed facts: the input, the base branch against
+#     version_updates_branch, or the update type of the LAST
+#     `updated-dependencies` block of the head commit message, read with a
+#     strict pattern and never echoed to the log;
+#   - passes every value through `env:`, never into a `run:` script.
+# Dependabot-triggered runs get only Dependabot secrets, so HOB_BOT_SLACK_TOKEN
+# must exist as a Dependabot secret too.
+
+on:
+  workflow_call:
+    inputs:
+      pr_number:
+        description: Number of the Dependabot pull request to post
+        required: true
+        type: string
+      channel:
+        description: Slack channel the card is posted to, by name (#channel) or id. Empty posts nothing
+        required: false
+        type: string
+        default: ''
+      agent:
+        description: Agent tagged in the thread to triage the pull request, by name (@name, needs users:read) or Slack user id. Empty tags nobody
+        required: false
+        type: string
+        default: ''
+      classification:
+        description: Classification label of the card (one of Severino's labels); empty leaves needs-classification
+        required: false
+        type: string
+        default: 'security'
+      priority:
+        description: Priority of the card (low, medium, high, urgent). Empty computes it from the base branch and the update type
+        required: false
+        type: string
+        default: ''
+      version_updates_branch:
+        description: Branch Dependabot version updates target (e.g. develop). When set and the pull request base differs, the pull request is a security update and its priority is high
+        required: false
+        type: string
+        default: ''
+      dry_run:
+        description: Print the resolved values and the messages instead of posting them
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      HOB_BOT_SLACK_TOKEN:
+        description: Hob-bot token (chat:write, channels:history, groups:history; channels:read and groups:read for a #channel; users:read for an @agent). A Dependabot-triggered run needs it as a Dependabot secret
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  dependabot_card:
+    name: Post Dependabot card
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    # Covers the composite's worst case (rate limits on the #channel and @agent
+    # lookups, three 60 s waits for Severino, the 30 s HTTP timeouts), so a run
+    # is not cancelled before it prints the root message-ts.
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    concurrency:
+      group: dependabot-card-${{ github.repository }}-${{ inputs.pr_number }}
+      cancel-in-progress: false
+    steps:
+      # ----------------- Configuration Check -----------------
+      - name: Check the Slack configuration
+        id: config
+        env:
+          SLACK_TOKEN: ${{ secrets.HOB_BOT_SLACK_TOKEN }}
+          CHANNEL: ${{ inputs.channel }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ -z "$CHANNEL" ]; then
+            echo "::notice::No Slack channel is configured (input channel, normally the variable HOB_BOT_DEPENDABOT_CARD_CHANNEL); no Dependabot card is posted."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif [ -z "$SLACK_TOKEN" ] && [ "$DRY_RUN" != "true" ]; then
+            echo "::warning::HOB_BOT_SLACK_TOKEN is not available to this run. A run triggered by Dependabot sees only Dependabot secrets: create it as a Dependabot secret too. No Dependabot card is posted."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # ----------------- Pull Request Gate -----------------
+      # The pull request is read from the API with the run's token, never from
+      # event text. Anything but an open pull request of this repository opened
+      # by dependabot[bot] ends with a notice and posts nothing. The card file
+      # holds the title, URL, number and author login: never the body. Outputs
+      # feed the next step's inputs, which the run log prints, so the file's
+      # path and the fixed-vocabulary priority are the only outputs.
+      - name: Resolve the pull request
+        id: pr
+        if: steps.config.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_NUMBER: ${{ inputs.pr_number }}
+          INPUT_PRIORITY: ${{ inputs.priority }}
+          VERSION_UPDATES_BRANCH: ${{ inputs.version_updates_branch }}
+        run: |
+          set -euo pipefail
+          number="$INPUT_NUMBER"
+          if ! [[ "$number" =~ ^[0-9]+$ ]]; then
+            echo "::error::pr_number must be a number."
+            exit 1
+          fi
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number")
+          ok=$(jq -r --arg repo "$GITHUB_REPOSITORY" '
+            (.state == "open"
+              and .user.login == "dependabot[bot]"
+              and .user.id == 49699333
+              and .user.type == "Bot"
+              and (.head.repo.full_name // "") == $repo
+              and (.base.repo.full_name // "") == $repo) | tostring' <<<"$pr")
+          if [ "$ok" != "true" ]; then
+            echo "::notice::Pull request #$number is not an open Dependabot pull request of this repository (author, state, head or base differ); no Dependabot card is posted."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # ----------------- Priority -----------------
+          # Fixed facts only. The commit message holds upstream release notes,
+          # so only the trailing `updated-dependencies` block counts, and
+          # nothing from the message is printed.
+          priority="$(printf '%s' "$INPUT_PRIORITY" | tr '[:upper:]' '[:lower:]')"
+          source="input"
+          if [ -n "$priority" ]; then
+            case "$priority" in
+              low | medium | high | urgent) ;;
+              *)
+                echo "::error::priority must be one of low, medium, high, urgent."
+                exit 1
+                ;;
+            esac
+          else
+            base_ref=$(jq -r '.base.ref // ""' <<<"$pr")
+            if [ -n "$VERSION_UPDATES_BRANCH" ] && [ "$base_ref" != "$VERSION_UPDATES_BRANCH" ]; then
+              priority="high"
+              source="security update"
+            else
+              head_sha=$(jq -r '.head.sha // ""' <<<"$pr")
+              if ! [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::The pull request read has no valid head commit."
+                exit 1
+              fi
+              message=$(gh api "repos/$GITHUB_REPOSITORY/commits/$head_sha" --jq '.commit.message')
+              priority="medium"
+              source="update type"
+              strict='^[[:space:]]+update-type: version-update:semver-(major|minor|patch)$'
+              in_block=0 closed=0 bad=0 major=0 seen=0
+              while IFS= read -r line; do
+                line="${line%$'\r'}"
+                if [ "$line" = "updated-dependencies:" ]; then
+                  # A later block replaces the one before it: the last one counts.
+                  in_block=1 closed=0 bad=0 major=0 seen=0
+                  continue
+                fi
+                [ "$in_block" = 1 ] || continue
+                if [ "$line" = "..." ]; then
+                  in_block=0 closed=1
+                  continue
+                fi
+                if [[ "$line" =~ ^[[:space:]]+update-type: ]]; then
+                  if [[ "$line" =~ $strict ]]; then
+                    seen=$((seen + 1))
+                    [ "${BASH_REMATCH[1]}" = "major" ] && major=1
+                  else
+                    bad=1
+                  fi
+                fi
+              done <<<"$message"
+              if [ "$closed" = 1 ] && [ "$bad" = 0 ] && [ "$major" = 0 ] && [ "$seen" -gt 0 ]; then
+                priority="low"
+              fi
+            fi
+          fi
+
+          # ----------------- Card file -----------------
+          number=$(jq -r '.number' <<<"$pr")
+          if ! [[ "$number" =~ ^[0-9]+$ ]]; then
+            echo "::error::The pull request read has no valid number."
+            exit 1
+          fi
+          file="$RUNNER_TEMP/dependabot-card-$number.json"
+          jq '{title: (.title // ""), html_url: (.html_url // ""), number: .number, user: {login: (.user.login // "")}}' \
+            <<<"$pr" > "$file"
+          echo "Priority: ${priority} (${source})"
+          {
+            echo "ok=true"
+            echo "number=$number"
+            echo "file=$file"
+            echo "priority=$priority"
+          } >> "$GITHUB_OUTPUT"
+
+      # ----------------- Card -----------------
+      # Severino's id is the composite's default for this kind. The body is
+      # never read: priority and classification come only from the inputs.
+      - name: Open the task card
+        if: steps.config.outputs.skip != 'true' && steps.pr.outputs.ok == 'true'
+        uses: LerianStudio/shared-workflows-public/src/notify/slack-issue-card@v1
+        with:
+          kind: dependabot-pr
+          slack-token: ${{ secrets.HOB_BOT_SLACK_TOKEN }}
+          channel: ${{ inputs.channel }}
+          agent: ${{ inputs.agent }}
+          issue-number: ${{ steps.pr.outputs.number }}
+          issue-file: ${{ steps.pr.outputs.file }}
+          repository: ${{ github.repository }}
+          priority: ${{ steps.pr.outputs.priority }}
+          classification: ${{ inputs.classification }}
+          dry-run: ${{ inputs.dry_run }}

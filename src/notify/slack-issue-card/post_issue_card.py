@@ -18,6 +18,15 @@ The conversation, all in one Slack thread:
        <@AGENT> faça a triagem desta issue de `<repository>` e passe ao agente do domínio: <url> (<MAP-n>)
      without " (<MAP-n>)" when the card key was not found.
 
+A second kind, KIND=dependabot-pr, opens the card of a Dependabot pull request. Its conversation is the
+same; three things differ. The body is never read or parsed (an update's body carries the upstream release
+notes, text someone else chose), so priority and classification come only from PRIORITY and CLASSIFICATION
+(a missing priority is medium, a missing classification skips step 4). The root message labels the link
+"PR #<n>". And the agent is tagged with
+     <@AGENT> faça a triagem deste PR do Dependabot de `<repository>` e passe ao agente do domínio: <url> (<MAP-n>)
+The task bot's id defaults to Severino's, since a Dependabot run sees no organization secret but its own.
+Any other KIND fails before anything is read or posted.
+
 Priority and classification come from the issue form (the `### Priority` and
 `### Classification` sections of the body) unless the inputs set them. A
 missing or invalid priority falls back to medium; a missing or invalid
@@ -29,6 +38,8 @@ The issue itself is best read from ISSUE_FILE, a runner-local JSON file: a
 step's inputs and env are printed in the run log, a file's content is not, so
 the author's login and the body stay out of the log. ISSUE_TITLE, ISSUE_URL,
 ISSUE_AUTHOR and ISSUE_BODY still work for callers that pass them (deprecated):
+
+  KIND              issue (default) | dependabot-pr
 
   ISSUE_FILE        JSON file with title, html_url, author (or user.login) and
                     body; when set it wins over the four variables below
@@ -69,6 +80,12 @@ CLASSIFICATIONS = (
     "sustainability",
 )
 DEFAULT_PRIORITY = "medium"
+KINDS = ("issue", "dependabot-pr")
+DEFAULT_KIND = "issue"
+KIND_PR = "dependabot-pr"
+# Severino's Slack user id, the task bot of kind dependabot-pr when TASK_BOT_USER_ID is empty: a Dependabot run
+# sees no organization secret but its own Dependabot secrets, and a Slack user id is not a secret.
+SEVERINO_USER_ID = "U09L0EGCAGJ"
 # Shown in place of the task bot's user id on a dry run that was not given one.
 DRY_RUN_BOT = "TASKBOT"
 # Shown in place of the author's link on a dry run, so the run log never carries the author's login.
@@ -202,19 +219,22 @@ def author_link(author):
     return escape(neutralise(author))
 
 
-def root_text(bot, author, title, number, url):
+def root_text(bot, author, title, number, url, kind=DEFAULT_KIND):
     """Two lines of mrkdwn: the mention, the title (Severino writes the card title from it, so it comes first) and
     a link to the issue labelled #<n>; then the author linked to its GitHub page. Only the title is cut, never the
-    link. A title Severino would read as a command gets COMMAND_PREFIX."""
+    link. A title Severino would read as a command gets COMMAND_PREFIX. For kind dependabot-pr the link reads
+    PR #<n>."""
     title = truncate(neutralise(title))
     if COMMAND_START.match(title):
         title = truncate(COMMAND_PREFIX + title)
-    return f"<@{bot}> {escape(title)} <{escape(url)}|#{number}>\nOpened by {author_link(author)}"
+    label = f"PR #{number}" if kind == KIND_PR else f"#{number}"
+    return f"<@{bot}> {escape(title)} <{escape(url)}|{label}>\nOpened by {author_link(author)}"
 
 
-def agent_text(mention, repository, url, card_key):
+def agent_text(mention, repository, url, card_key, kind=DEFAULT_KIND):
     """The tag for the triage agent; the card key goes in parentheses at the end, and is left out when unknown."""
-    text = f"{mention} faça a triagem desta issue de `{escape(repository)}` e passe ao agente do domínio: {url}"
+    what = "deste PR do Dependabot" if kind == KIND_PR else "desta issue"
+    text = f"{mention} faça a triagem {what} de `{escape(repository)}` e passe ao agente do domínio: {url}"
     return f"{text} ({card_key})" if card_key else text
 
 
@@ -300,6 +320,9 @@ def read_config(env):
     def get(name):
         return (env.get(name) or "").strip()
 
+    kind = get("KIND") or DEFAULT_KIND
+    if kind not in KINDS:
+        raise CardError(f"kind must be one of {', '.join(KINDS)}.")
     issue_file = get("ISSUE_FILE")
     if issue_file:
         issue = read_issue_file(issue_file)
@@ -310,14 +333,19 @@ def read_config(env):
             "author": get("ISSUE_AUTHOR"),
             "body": env.get("ISSUE_BODY") or "",
         }
-    body = issue["body"]
+    # A pull request's body is never read: it is not parsed for the form, so what it says cannot steer the card.
+    body = "" if kind == KIND_PR else issue["body"]
     priority, priority_from = resolve(get("PRIORITY"), body, "Priority", PRIORITIES, "priority")
     if not priority:
         priority, priority_from = DEFAULT_PRIORITY, f"default, {priority_from}"
     classification, classification_from = resolve(
         get("CLASSIFICATION"), body, "Classification", CLASSIFICATIONS, "classification"
     )
+    if kind == KIND_PR:
+        priority_from = "input" if get("PRIORITY") else "default, not set"
+        classification_from = "input" if classification else "not set"
     cfg = {
+        "kind": kind,
         "token": get("SLACK_TOKEN"),
         "channel": get("CHANNEL"),
         "number": get("ISSUE_NUMBER").lstrip("#"),
@@ -329,7 +357,7 @@ def read_config(env):
         "priority_from": priority_from,
         "classification": classification,
         "classification_from": classification_from,
-        "bot": get("TASK_BOT_USER_ID"),
+        "bot": get("TASK_BOT_USER_ID") or (SEVERINO_USER_ID if kind == KIND_PR else ""),
         "agent": get("AGENT"),
         "wait": get("WAIT_SECONDS") or "60",
         "dry_run": get("DRY_RUN").lower() == "true",
@@ -545,7 +573,7 @@ def resolve_agent(cfg):
 def messages(cfg):
     bot = cfg["bot"]
     sent = [
-        root_text(bot, cfg["author"], cfg["title"], cfg["number"], cfg["url"]),
+        root_text(bot, cfg["author"], cfg["title"], cfg["number"], cfg["url"], cfg["kind"]),
         f"<@{bot}> {cfg['priority']}",
     ]
     if cfg["classification"]:
@@ -579,7 +607,7 @@ def run(env, out=print):
             last = "applies the label" if label_reply else "creates the card"
             out(f"Message {3 + len(label_reply)} (in the thread, after Severino {last}; no answer awaited):")
             # The card key exists only once Severino creates the card.
-            out(agent_text(mention, cfg["repository"], cfg["url"], "MAP-?"))
+            out(agent_text(mention, cfg["repository"], cfg["url"], "MAP-?", cfg["kind"]))
         else:
             out("No agent: the thread ends with Severino's last answer.")
         return {"message-ts": "", "card-key": "", "card-url": ""}
@@ -611,14 +639,16 @@ def run(env, out=print):
 
     if agent_id:
         thread.post(
-            agent_text(f"<@{agent_id}>", cfg["repository"], cfg["url"], thread.card["card-key"]), "the agent tag"
+            agent_text(f"<@{agent_id}>", cfg["repository"], cfg["url"], thread.card["card-key"], cfg["kind"]),
+            "the agent tag",
         )
         out(f"Tagged the agent {cfg['agent']} ({agent_id}) in the thread.")
     else:
         out("No agent configured (input agent is empty); the thread ends without an agent tag.")
 
+    noun = "Pull request" if cfg["kind"] == KIND_PR else "Issue"
     out(
-        f"Issue #{cfg['number']} is card {thread.card['card-key'] or '(key not found)'} "
+        f"{noun} #{cfg['number']} is card {thread.card['card-key'] or '(key not found)'} "
         f"(priority {cfg['priority']}, classification {cfg['classification'] or 'needs-classification'}); "
         f"message-ts {thread.root_ts}."
     )
