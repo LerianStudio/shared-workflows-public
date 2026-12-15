@@ -46,6 +46,10 @@ inputs:
     description: 'The agent tagged to triage and hand over the issue, e.g. the DevOps orchestrator @noro: its user id (U…/W…) or its name (@name, which needs users:read). Empty tags nobody'
     required: false
     default: ''
+  kind:
+    description: 'What the card is for: issue (default) or dependabot-pr. dependabot-pr never reads the body (priority and classification come only from the inputs), labels the link "PR #<n>", tags the agent for a Dependabot pull request, and takes Severino''s own id when task-bot-user-id is empty. Any other value fails before anything is posted'
+    required: false
+    default: 'issue'
   task-bot-user-id:
     description: 'Slack user id of the task bot (Severino), e.g. the secret SLACK_BOT_SEVERINO. Needed to post; a dry run without it shows <@TASKBOT>'
     required: false
@@ -93,6 +97,7 @@ runs:
         REPOSITORY: ${{ inputs.repository }}
         PRIORITY: ${{ inputs.priority }}
         CLASSIFICATION: ${{ inputs.classification }}
+        KIND: ${{ inputs.kind }}
         TASK_BOT_USER_ID: ${{ inputs.task-bot-user-id }}
         AGENT: ${{ inputs.agent }}
         WAIT_SECONDS: ${{ inputs.wait-seconds }}
