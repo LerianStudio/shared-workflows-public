@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.33.2](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.33.2)
+
+⚠️ Breaking changes / action required:
+- Callers of `chart-bump-merge.yml` must grant `actions: read` and `statuses: read` in both the merge and the sweep jobs before this reaches `tier-1`, because GitHub checks every job of a called workflow, skipped ones included, against the caller's grant, and a caller without it fails to start. Once the grant is in place, chart bumps in private and internal repositories merge on their own. (#120, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.33.1...v1.33.2)
+
+---
+
 ## [1.33.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.33.1)
 
 🛠️ Fixes:
