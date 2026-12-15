@@ -508,6 +508,9 @@ jobs:
       - name: Run pull request diff tests
         run: bash tests/changed-paths/test-pr-diff.sh
 
+      - name: Run tag push diff tests
+        run: bash tests/changed-paths/test-tag-diff.sh
+
   # ----------------- Release Notes Cap Tests -----------------
   release-notes-cap-tests:
     name: Release Notes Cap Tests
