@@ -1250,6 +1250,9 @@ class DependabotKindTest(unittest.TestCase):
         self.assertIn(f"{PR_URL}|PR #42>", text)
         self.assertIn(PR_TAG.replace("(MAP-1234)", "(MAP-?)"), text)
         self.assertNotIn("dependabot[bot]", text)
+        self.assertIn(f"Opened by {card.DRY_RUN_PR_AUTHOR}", text)
+        self.assertIn("the pull request author", text)
+        self.assertNotIn("issue author", text)
 
     def test_every_existing_golden_string_of_the_issue_kind_is_unchanged(self):
         fake = FakeSlack([ASK], [CREATED], [labelled("security")])

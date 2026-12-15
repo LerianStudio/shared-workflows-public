@@ -90,6 +90,7 @@ SEVERINO_USER_ID = "U09L0EGCAGJ"
 DRY_RUN_BOT = "TASKBOT"
 # Shown in place of the author's link on a dry run, so the run log never carries the author's login.
 DRY_RUN_AUTHOR = "<the issue author, linked to their GitHub page>"
+DRY_RUN_PR_AUTHOR = "<the pull request author, linked to their GitHub page>"
 TITLE_MAX = 200
 TIMEOUT = 30
 POLL_SECONDS = 3
@@ -595,7 +596,8 @@ def run(env, out=print):
         )
         out(f"Message 1 (channel {cfg['channel'] or '<unset>'}):")
         # The author's login stays out of the run log.
-        out(root.rsplit("\nOpened by ", 1)[0] + f"\nOpened by {DRY_RUN_AUTHOR}")
+        placeholder = DRY_RUN_PR_AUTHOR if cfg["kind"] == KIND_PR else DRY_RUN_AUTHOR
+        out(root.rsplit("\nOpened by ", 1)[0] + f"\nOpened by {placeholder}")
         out("Message 2 (in the thread, after Severino asks for the priority):")
         out(priority_reply)
         if label_reply:
