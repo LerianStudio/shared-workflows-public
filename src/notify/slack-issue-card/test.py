@@ -1377,6 +1377,10 @@ class DependabotCardWorkflowTest(unittest.TestCase):
             self.assertEqual(inputs[name]["required"], required, name)
             if required is False:
                 self.assertEqual(inputs[name]["default"], default, name)
+        outputs = call["workflow_call"]["outputs"]
+        self.assertEqual(set(outputs), {"card_posted"})
+        self.assertEqual(outputs["card_posted"]["value"], "${{ jobs.dependabot_card.outputs.card_posted }}")
+        self.assertEqual(self.job["outputs"]["card_posted"], "${{ steps.card.outputs.message-ts != '' }}")
         secrets = call["workflow_call"]["secrets"]
         self.assertEqual(set(secrets), {"HOB_BOT_SLACK_TOKEN"})
         self.assertIs(secrets["HOB_BOT_SLACK_TOKEN"]["required"], False)
@@ -1402,12 +1406,12 @@ class DependabotCardWorkflowTest(unittest.TestCase):
             self.assertNotIn("${{", step.get("run", ""), step["name"])
 
     def test_the_card_step_asks_for_the_dependabot_kind_and_no_body(self):
-        given = self.steps["Open the task card"]["with"]
+        given = self.steps["card"]["with"]
         self.assertEqual(given["kind"], "dependabot-pr")
         self.assertEqual(given["issue-file"], "${{ steps.pr.outputs.file }}")
         for name in ("issue-title", "issue-url", "issue-author", "issue-body", "task-bot-user-id"):
             self.assertNotIn(name, given)
-        self.assertIn("steps.pr.outputs.ok == 'true'", self.steps["Open the task card"]["if"])
+        self.assertIn("steps.pr.outputs.ok == 'true'", self.steps["card"]["if"])
 
     def bash(self, step_id, env, tmp, **files):
         for name, content in files.items():
@@ -1549,6 +1553,11 @@ class DependabotCardWorkflowTest(unittest.TestCase):
             "an unclosed block": commit_message("patch").replace("...\n", ""),
             "an empty block": "x\n\n---\nupdated-dependencies:\n...\n",
             "an empty message": "",
+            "a group with a digest-only record": commit_message("patch", "patch").replace(
+                "  update-type: version-update:semver-patch\n", "", 1
+            ),
+            "a group whose last record has no type": commit_message("patch", "patch")[::-1]
+            .replace("\n  update-type: version-update:semver-patch"[::-1], "", 1)[::-1],
         }
         for name, message in odd.items():
             proc, out, _ = self.resolve(message=message)

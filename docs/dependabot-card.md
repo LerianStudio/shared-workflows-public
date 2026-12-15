@@ -29,7 +29,7 @@ Only fixed facts, in this order:
 
 1. The `priority` input, when set (`low`, `medium`, `high`, `urgent`; anything else fails the step).
 2. `high`, when `version_updates_branch` is set and the pull request base is a different branch: Dependabot version updates target that branch, security updates target the default one, so the pull request is a security update.
-3. The update type of the head commit's **last** `updated-dependencies` block: `major` is `medium`, `minor` and `patch` are `low`. Every update type of a group must match `version-update:semver-(major|minor|patch)` exactly and the block must be closed by its `...` line. No block, an unclosed block, an unknown or odd type, or a major one means `medium`.
+3. The update type of the head commit's **last** `updated-dependencies` block: `major` is `medium`, `minor` and `patch` are `low`. Every `- dependency-name:` record of the block must carry an update type that matches `version-update:semver-(major|minor|patch)` exactly, and the block must be closed by its `...` line. No block, an unclosed block, a record with no update type (a digest-only update in a group), an unknown or odd type, or a major one means `medium`.
 
 The commit message contains the upstream release notes, so only the trailing block counts (a block quoted in the notes is replaced by the later, real one), and nothing from the message is printed: the log shows `Priority: <low|medium|high|urgent> (input|security update|update type)` and no more.
 
@@ -44,6 +44,12 @@ The commit message contains the upstream release notes, so only the trailing blo
 | `priority` | `string` | No | `''` | `low`, `medium`, `high` or `urgent`. Empty computes it, see [Priority](#priority) |
 | `version_updates_branch` | `string` | No | `''` | Branch Dependabot version updates target. When set and the pull request base differs, the pull request is a security update (`high`) |
 | `dry_run` | `boolean` | No | `false` | Print the resolved values and the messages (the author replaced by a placeholder) instead of posting |
+
+## Outputs
+
+| Output | Description |
+|--------|-------------|
+| `card_posted` | `'true'` when the card's root message was posted, `'false'` when nothing was posted (no channel, no token, not a Dependabot pull request, or a dry run) |
 
 ## Secrets
 
@@ -127,7 +133,7 @@ The Hob-bot app must be a member of the channel, and so must Severino. The agent
 - **No checkout, no install, no build.** Nothing from the pull request is fetched into the runner, so a poisoned package never runs next to the Slack token.
 - **The card is a pointer, not proof.** Anyone in the channel can post the same text. Whoever acts on a card must check that the root message and the tag were posted by Hob-bot, and must re-read the pull request from the API (author id `49699333`, type `Bot`, head in the same repository, head commits authored by `dependabot[bot]`, committed by `web-flow` and verified) before approving or merging anything.
 - **The pull request comes from the API**, with the run's token, and is checked (open, author login, id and type, head and base repository) before anything is posted. `pr_number` is validated before use.
-- **Only fixed text reaches the log.** The priority is a fixed word; the author, the body and the commit message are never printed, and a dry run shows a placeholder instead of the author.
+- **Little reaches the log.** A real run prints fixed text only: the priority is a fixed word. A dry run also prints the card's title and URL, which are the pull request's own and appear in the message it would post; the author is replaced by a placeholder. The body and the commit message are never printed.
 - **Every value reaches a script through `env:`**, never through `${{ }}` in `run:`.
 - **Least privilege.** `contents: read` and `pull-requests: read`; the token is passed as an explicit secret, never with `secrets: inherit`.
 - **One run at a time per pull request.** The concurrency group is the repository and the pull request, and a run in progress is never cancelled (`cancel-in-progress: false`). While one runs, a newer run for the same pull request waits, and GitHub cancels a run that was already waiting when a newer one arrives, so at most one runs and one waits. The run GitHub cancels can be a real pending card, so a manual dispatch for the same pull request waits while a card is pending, and can run again after the first finishes.

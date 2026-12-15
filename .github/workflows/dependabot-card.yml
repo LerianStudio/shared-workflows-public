@@ -62,6 +62,10 @@ on:
         required: false
         type: boolean
         default: false
+    outputs:
+      card_posted:
+        description: 'Whether the card was posted (true/false); false when nothing was posted, a dry run included'
+        value: ${{ jobs.dependabot_card.outputs.card_posted }}
     secrets:
       HOB_BOT_SLACK_TOKEN:
         description: 'Hob-bot token (chat:write, channels:history, groups:history; channels:read and groups:read for a #channel; users:read for an @agent). A Dependabot-triggered run needs it as a Dependabot secret'
@@ -73,6 +77,8 @@ permissions:
 jobs:
   dependabot_card:
     name: Post Dependabot card
+    outputs:
+      card_posted: ${{ steps.card.outputs.message-ts != '' }}
     runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
     # Covers the composite's worst case (rate limits on the #channel and @agent
     # lookups, three 60 s waits for Severino, the 30 s HTTP timeouts), so a run
@@ -168,18 +174,21 @@ jobs:
               priority="medium"
               source="update type"
               strict='^[[:space:]]+update-type: version-update:semver-(major|minor|patch)$'
-              in_block=0 closed=0 bad=0 major=0 seen=0
+              in_block=0 closed=0 bad=0 major=0 seen=0 records=0
               while IFS= read -r line; do
                 line="${line%$'\r'}"
                 if [ "$line" = "updated-dependencies:" ]; then
                   # A later block replaces the one before it: the last one counts.
-                  in_block=1 closed=0 bad=0 major=0 seen=0
+                  in_block=1 closed=0 bad=0 major=0 seen=0 records=0
                   continue
                 fi
                 [ "$in_block" = 1 ] || continue
                 if [ "$line" = "..." ]; then
                   in_block=0 closed=1
                   continue
+                fi
+                if [[ "$line" =~ ^-[[:space:]]+dependency-name: ]]; then
+                  records=$((records + 1))
                 fi
                 if [[ "$line" =~ ^[[:space:]]+update-type: ]]; then
                   if [[ "$line" =~ $strict ]]; then
@@ -190,7 +199,8 @@ jobs:
                   fi
                 fi
               done <<<"$message"
-              if [ "$closed" = 1 ] && [ "$bad" = 0 ] && [ "$major" = 0 ] && [ "$seen" -gt 0 ]; then
+              if [ "$closed" = 1 ] && [ "$bad" = 0 ] && [ "$major" = 0 ] \
+                && [ "$seen" -gt 0 ] && [ "$seen" -eq "$records" ]; then
                 priority="low"
               fi
             fi
@@ -217,6 +227,7 @@ jobs:
       # Severino's id is the composite's default for this kind. The body is
       # never read: priority and classification come only from the inputs.
       - name: Open the task card
+        id: card
         if: steps.config.outputs.skip != 'true' && steps.pr.outputs.ok == 'true'
         uses: LerianStudio/shared-workflows-public/src/notify/slack-issue-card@v1
         with:
