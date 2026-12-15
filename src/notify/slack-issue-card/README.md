@@ -5,7 +5,7 @@
   </tr>
 </table>
 
-Opens a task card for a GitHub issue by holding Severino's normal conversation in a Slack thread, with the priority and the classification the author chose in the issue form.
+Opens a task card for a GitHub issue by holding Severino's normal conversation in a Slack thread, with the priority and the classification the author chose in the issue form. With `kind: dependabot-pr` it opens the card of a Dependabot pull request instead, see [Kind `dependabot-pr`](#kind-dependabot-pr).
 
 ```
 @Severino pr-validation: size guard ignores the label #1259       ← root message (#1259 links to the issue)
@@ -51,6 +51,16 @@ Priority and classification come from the issue form, as the `### Priority` and 
 
 Every value reaches `post_issue_card.py` through `env:`, never through `run:`.
 
+## Kind `dependabot-pr`
+
+`kind: dependabot-pr` opens the card of a pull request Dependabot opened, in the same conversation (root message, priority, `Tarefa criada`, label, agent tag). Three things differ, and nothing else does:
+
+- **The body is never read.** A Dependabot body carries the upstream release notes, text someone else chose. The `### Priority` and `### Classification` sections are not parsed, whether the body comes from `issue-file`, from `issue-body` or from nowhere. Priority and classification come only from the `priority` and `classification` inputs; a missing priority is `medium`, and a missing classification skips the label step, so the card keeps `needs-classification`.
+- **The root message** keeps its two lines, but the link label is `PR #<n>` instead of `#<n>`: `<@SEVERINO> <title> <<pull request url>|PR #<number>>`, then `Opened by <https://github.com/apps/dependabot|dependabot[bot]>`. Every escaping and rewrite rule of the issue kind applies to the title.
+- **The agent tag** reads ``@<agent> faça a triagem deste PR do Dependabot de `<owner/repo>` e passe ao agente do domínio: <pull request url> (<MAP-n>)``, with the same rules for the card key and for a `@name`.
+
+The file given in `issue-file` needs `title`, `html_url` and `user.login` (or `author`); a body in it is ignored. With `task-bot-user-id` empty, the posts mention Severino's own id: a run Dependabot triggers sees only Dependabot secrets, and a Slack user id is not a secret. Any `kind` other than `issue` and `dependabot-pr` fails with `::error::kind must be one of issue, dependabot-pr.` before any file is read or any Slack call is made. The value reaches the script through `env:` like every other. The reusable workflow around it is [`dependabot-card.yml`](../../../docs/dependabot-card.md).
+
 ## Slack app
 
 The bot of `slack-token` (Hob-bot) needs these scopes:
@@ -82,7 +92,8 @@ The bot must be a member of the channel, and so must Severino. Adding a scope ta
 | `priority` | `low`, `medium`, `high` or `urgent`. Empty reads the form, then falls back to `medium` | No | `''` |
 | `classification` | One of Severino's labels. Empty reads the form; none leaves `needs-classification` | No | `''` |
 | `agent` | The agent tagged in the thread after Severino's last answer to triage and hand over the issue, e.g. the DevOps orchestrator `@noro`: its name (`@name`, resolved with `users.list`, which needs `users:read`) or its user id (`U…`/`W…`, used as is). Empty tags nobody | No | `''` |
-| `task-bot-user-id` | Slack user id of Severino, e.g. the organization secret `SLACK_BOT_SEVERINO`. Needed to post; a dry run without it shows `<@TASKBOT>` | No | `''` |
+| `kind` | What the card is for: `issue` or `dependabot-pr`, see [Kind `dependabot-pr`](#kind-dependabot-pr). Any other value fails before anything is read or posted | No | `issue` |
+| `task-bot-user-id` | Slack user id of Severino, e.g. the organization secret `SLACK_BOT_SEVERINO`. Needed to post; a dry run without it shows `<@TASKBOT>`. With `kind: dependabot-pr`, empty means Severino's own id | No | `''` |
 | `wait-seconds` | How long each wait for Severino lasts before failing | No | `60` |
 | `dry-run` | Print the plan instead of posting; the root message shows a placeholder instead of the author | No | `false` |
 
@@ -175,5 +186,7 @@ permissions:
 - the agent tag: its text with the repository and the card key (and without the parenthesis when the key is missing), after `classificada como`, or after `Tarefa criada` without a classification, and none without an agent; an id used without listing, a bot user's `@name` resolved across pages before posting, an unknown or ambiguous name and a missing `users:read` failing before posting
 - the two-line root message (the issue and author links, the example above), with unfurling off; the author link for logins, bots and other shapes; a long title cut without cutting the link
 - dry run (with a placeholder when the task bot's id is not set), the 200-character cut, escaping, and rewriting of the Helm phrase, task references and titles Severino reads as commands
+- kind `dependabot-pr`: the PR link label, the body ignored (in the environment and in the file), priority and classification only from the inputs, Severino's id as the default, the agent tag, the dry run, an invalid kind failing before any call, and the issue kind's strings unchanged
+- the [`dependabot-card.yml`](../../../docs/dependabot-card.md) workflow: its contract, permissions, no third-party action or checkout, and its resolve step run against a fake `gh` (the author, id, type, state, head and base gate, the card file without the body, and the priority from the input, the base branch or the last `updated-dependencies` block with nothing of the message in the log); and the self caller's triggers and gate
 - the composite passing values only through `env:`, and the issue forms offering exactly the values the script accepts
 - the routine's author gate: the `issue_card` job's `if:` on the issues event, and its resolve step run against a fake `gh` (the issue event, a manual run with each `author_association`, a bad issue number), which never puts issue text in `run:`
