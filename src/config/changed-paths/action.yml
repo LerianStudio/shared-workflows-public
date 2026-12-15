@@ -113,11 +113,15 @@ runs:
             fi
 
             # Find previous tag of the same channel to avoid cross-channel false negatives
-            # (e.g. rc.1 vs beta.N where beta is a parent commit → empty diff)
+            # (e.g. rc.1 vs beta.N where beta is a parent commit → empty diff).
+            # Only tags on strict ancestors of HEAD count: --merged drops tags on other
+            # branches or on later commits, --no-contains drops tags on HEAD itself.
+            # Without them, a newer tag of the channel (a later release tagged before this
+            # build ran, or a re-run) becomes the base and the diff lists its changes.
             if [[ "$CHANNEL" == "release" ]]; then
-              PREV_TAG=$(git tag --sort=-v:refname | grep -v "^${CURRENT_TAG}$" | grep -v -- "-beta" | grep -v -- "-rc" | head -1 || true)
+              PREV_TAG=$(git tag --merged HEAD --no-contains HEAD --sort=-v:refname | grep -v "^${CURRENT_TAG}$" | grep -v -- "-beta" | grep -v -- "-rc" | head -1 || true)
             else
-              PREV_TAG=$(git tag --sort=-v:refname | grep -v "^${CURRENT_TAG}$" | grep -- "-${CHANNEL}" | head -1 || true)
+              PREV_TAG=$(git tag --merged HEAD --no-contains HEAD --sort=-v:refname | grep -v "^${CURRENT_TAG}$" | grep -- "-${CHANNEL}" | head -1 || true)
             fi
 
             if [[ -n "$PREV_TAG" ]]; then
