@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.34.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.34.0)
+
+✨ Features:
+- A new reusable workflow `dependabot-card.yml` and a `kind: dependabot-pr` option on the `slack-issue-card` composite open a Severino card in Slack and tag a triage agent for each Dependabot pull request. To use it, `HOB_BOT_SLACK_TOKEN` must also exist as a Dependabot secret; existing callers are unaffected. (#124, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.33.2...v1.34.0)
+
+---
+
 ## [1.33.2](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.33.2)
 
 ⚠️ Breaking changes / action required:

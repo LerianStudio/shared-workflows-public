@@ -212,7 +212,8 @@ Changed file `components/app/cmd/main.go` with `filter-paths: '["components/app"
 |---|---|
 | `pull_request` / `pull_request_target` | Three-dot: `refs/remotes/origin/<base_ref>...<PR head>`, the pull request's own changes as **Files changed** shows them. Falls back to `base.sha` vs HEAD when the head is not in the clone (a fork's head under `pull_request_target`) |
 | `push` | `before` SHA vs `sha` |
-| Tag / first commit | `HEAD^` vs HEAD (fallback: `ls-tree`) |
+| Tag push | Newest tag of the same channel (release, `-beta`, `-rc`) on an ancestor of HEAD vs HEAD (fallback: `ls-tree`) |
+| Push without a `before` SHA | `HEAD^` vs HEAD (fallback: `ls-tree`) |
 
 The pull request diff does not use `base.sha` vs HEAD: HEAD is the merge ref, built on the base branch's current tip, and the event's `base.sha` can be an older base commit, so that diff would also list what the base branch gained in between.
 
