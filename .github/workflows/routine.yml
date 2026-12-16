@@ -397,11 +397,12 @@ jobs:
   # Posts a Dependabot pull request to Slack through dependabot-card.yml, which
   # opens a task card with Severino and tags the triage agent. Runs only when
   # the caller names it (`routine: dependabot-card`), never as part of `all`,
-  # and only on a manual run or on a pull_request event whose author is
-  # dependabot[bot]: for any other author the job never starts, so the Slack
-  # token never reaches a runner. Without HOB_BOT_SLACK_TOKEN or
-  # dependabot_card_channel the called workflow ends with a notice or warning
-  # and posts nothing.
+  # and only on a manual run or on a pull_request `opened` event whose author
+  # is dependabot[bot]: for any other action or author the job never starts,
+  # so the Slack token never reaches a runner. Only `opened` posts a card, so
+  # a caller that maps more pull_request types does not repost. Without
+  # HOB_BOT_SLACK_TOKEN or dependabot_card_channel the called workflow ends
+  # with a notice or warning and posts nothing.
   #
   # Security: this job checks out nothing and runs nothing from the pull
   # request, holds read-only permissions and receives the one Slack secret by
@@ -412,13 +413,15 @@ jobs:
   # no permissions; the inputs reach the script through env, never through the
   # script text. On a pull_request event the list is the event's number only
   # and the input is ignored. Anything but digits, or more than 20 numbers,
-  # fails the run here, before any Slack call.
+  # (or a number of more than 9 digits, or 0) fails the run here, before any
+  # Slack call.
   dependabot_card_prs:
     name: Parse Dependabot pull requests
     if: >-
       inputs.routine == 'dependabot-card'
       && (github.event_name == 'workflow_dispatch'
         || (github.event_name == 'pull_request'
+          && github.event.action == 'opened'
           && github.event.pull_request.user.login == 'dependabot[bot]'))
     permissions: {}
     runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
@@ -448,7 +451,15 @@ jobs:
               echo "::error::pr_numbers must be pull request numbers separated by commas or spaces."
               exit 1
             fi
+            if [ "${#item}" -gt 9 ]; then
+              echo "::error::pr_numbers must be pull request numbers of at most 9 digits."
+              exit 1
+            fi
             item=$((10#$item))
+            if [ "$item" -eq 0 ]; then
+              echo "::error::pr_numbers must be pull request numbers greater than 0."
+              exit 1
+            fi
             if [ -z "${seen[$item]:-}" ]; then
               seen[$item]=1
               numbers+=("$item")
@@ -474,6 +485,7 @@ jobs:
       inputs.routine == 'dependabot-card'
       && (github.event_name == 'workflow_dispatch'
         || (github.event_name == 'pull_request'
+          && github.event.action == 'opened'
           && github.event.pull_request.user.login == 'dependabot[bot]'))
     permissions:
       contents: read

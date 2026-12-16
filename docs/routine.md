@@ -21,7 +21,8 @@ This is an aggregator — it does not contain logic itself, but dispatches to th
 | `workflow_runs_cleanup` | `schedule` or dispatch with `routine: all\|workflow-runs-cleanup` | `workflow-runs-cleanup.yml` |
 | `issue_card` | `routine: issue-card` only, never `all`; on the `issues` event, only for an author whose `author_association` is `MEMBER`, `OWNER` or `COLLABORATOR`, bots skipped | [`slack-issue-card`](../src/notify/slack-issue-card/README.md) composite |
 | `issue_card_skipped` | `routine: issue-card` on the `issues` event for any other human author | Prints a `::notice::`; holds no token |
-| `dependabot_card` | `routine: dependabot-card` only, never `all`; on a manual run, or on the `pull_request` event only when the author is `dependabot[bot]` | [`dependabot-card.yml`](dependabot-card.md) |
+| `dependabot_card_prs` | Same gate as `dependabot_card` | Parses `pr_numbers` into the matrix; holds no token, no permissions, no checkout |
+| `dependabot_card` | `routine: dependabot-card` only, never `all`; on a manual run, or on the `pull_request` event only for the `opened` action and when the author is `dependabot[bot]` | [`dependabot-card.yml`](dependabot-card.md), once per number |
 
 The caller controls the triggers (schedule cron, push paths, pull_request types, workflow_dispatch inputs). `routine.yml` decides which jobs run based on `github.event_name` and the `routine` input.
 
@@ -252,7 +253,7 @@ The routine calls the composite at `@v1`, which does not contain it until it is 
 
 ## Dependabot card
 
-The `dependabot_card` job calls [`dependabot-card.yml`](dependabot-card.md), which opens a Severino task card for a pull request Dependabot opened and tags the triage agent. It is off by default: it runs only when the caller passes `routine: dependabot-card`, never as part of `all`, and only on a manual run or on a `pull_request` event whose author is `dependabot[bot]`. For any other author the job never starts, so the Slack token never reaches a runner. It holds `contents: read` and `pull-requests: read`, checks out nothing, runs nothing from the pull request, and receives only `HOB_BOT_SLACK_TOKEN`, by name. Without that secret or `dependabot_card_channel` it posts nothing.
+The `dependabot_card` job calls [`dependabot-card.yml`](dependabot-card.md), which opens a Severino task card for a pull request Dependabot opened and tags the triage agent. It is off by default: it runs only when the caller passes `routine: dependabot-card`, never as part of `all`, and only on a manual run or on a `pull_request` `opened` event whose author is `dependabot[bot]`. Only `opened` posts a card, so a caller that maps other `pull_request` types does not repost. A prep job, `dependabot_card_prs`, parses `pr_numbers` first: digits only, each at most 9 digits and greater than 0, at most 20 numbers, otherwise one error before any Slack call. For any other action or author the job never starts, so the Slack token never reaches a runner. It holds `contents: read` and `pull-requests: read`, checks out nothing, runs nothing from the pull request, and receives only `HOB_BOT_SLACK_TOKEN`, by name. Without that secret or `dependabot_card_channel` it posts nothing.
 
 To turn it on, name the routine from the caller for `pull_request: opened`, pass `dependabot_card_channel` and `dependabot_card_agent`, and give the repository the Dependabot secret `HOB_BOT_SLACK_TOKEN`: the full steps, with a caller, are in [Turning it on](dependabot-card.md#turning-it-on). Calling `dependabot-card.yml` directly keeps working.
 

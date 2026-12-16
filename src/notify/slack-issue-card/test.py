@@ -1596,9 +1596,15 @@ class DependabotCardRoutineTest(unittest.TestCase):
         self.assertEqual(
             one_line(self.job["if"]),
             "inputs.routine == 'dependabot-card' && (github.event_name == 'workflow_dispatch' || "
-            "(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'))",
+            "(github.event_name == 'pull_request' && github.event.action == 'opened' && "
+            "github.event.pull_request.user.login == 'dependabot[bot]'))",
         )
         self.assertNotIn("github.actor", self.job["if"])
+
+    def test_a_pull_request_runs_the_card_jobs_only_when_opened(self):
+        gate = "github.event.action == 'opened'"
+        for name in ("dependabot_card_prs", "dependabot_card"):
+            self.assertIn(gate, one_line(self.routine["jobs"][name]["if"]), name)
 
     def test_all_never_runs_the_dependabot_card(self):
         # `all` is a dispatch with routine == 'all'; schedule, push and issues events never name the routine.
@@ -1751,11 +1757,22 @@ class DependabotCardMatrixTests(unittest.TestCase):
         self.assertEqual(out, 'numbers=["5","3","9"]')
 
     def test_junk_or_empty_fails_with_one_error(self):
-        for raw in ("", "  ,, ", "12x", "#12", "-1", "1;2", "../1", "$(id)", "1 two"):
+        for raw in ("", "  ,, ", "12x", "#12", "-1", "1;2", "../1", "$(id)", "1 two",
+                    "0", "0 5", "000", "18446744073709553039", "1234567890", "0000000001"):
             proc, out = self.parse(raw)
             self.assertEqual(proc.returncode, 1, repr(raw))
             self.assertEqual(out, "", repr(raw))
             self.assertEqual(proc.stdout.count("::error::"), 1, repr(raw))
+
+    def test_nine_digits_pass_and_longer_numbers_or_zero_fail(self):
+        proc, out = self.parse("123456789")
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertEqual(out, 'numbers=["123456789"]')
+        for raw in ("0", "18446744073709553039", "1234567890"):
+            proc, out = self.parse(raw)
+            self.assertEqual(proc.returncode, 1, raw)
+            self.assertEqual(proc.stdout.count("::error::"), 1, raw)
+            self.assertEqual(out, "", raw)
 
     def test_more_than_twenty_fails_and_twenty_passes(self):
         proc, out = self.parse(" ".join(str(n) for n in range(1, 21)))

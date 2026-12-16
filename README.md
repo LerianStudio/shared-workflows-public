@@ -126,7 +126,7 @@ The minimum-runs floor protects rarely-triggered workflows (e.g. release backmer
 Posts an issue to the DevOps Slack channel so Severino opens a task card for it — see [Issue Cards](#issue-cards). Triggers: an issue opened here (bots excluded), or a dispatch with `routine: issue-card` and `issue_number`. Only issues opened by a member or owner of the organization or a collaborator of this repository are posted; anything else ends with a notice. It never runs on the schedule, on a push, or as part of `all`.
 
 #### Dependabot card (`dependabot_card`)
-Posts a pull request opened by Dependabot to the DevOps Slack channel so Severino opens a task card for it. Triggers: a pull request opened by `dependabot[bot]`, or a dispatch with `routine: dependabot-card` and `pr_numbers`. It never runs on the schedule, on a push, or as part of `all`. See [Dependabot Cards](#dependabot-cards).
+Posts a pull request opened by Dependabot to the DevOps Slack channel so Severino opens a task card for it. A prep job, `dependabot_card_prs`, parses `pr_numbers` first (digits only, each at most 9 digits and greater than 0, at most 20 numbers, otherwise one error before any Slack call). Triggers: a pull request opened by `dependabot[bot]` (only the `opened` action posts a card, so mapping other `pull_request` types does not repost), or a dispatch with `routine: dependabot-card` and `pr_numbers`. It never runs on the schedule, on a push, or as part of `all`. See [Dependabot Cards](#dependabot-cards).
 
 ### Effective windows
 

@@ -121,7 +121,7 @@ jobs:
       HOB_BOT_SLACK_TOKEN: ${{ secrets.HOB_BOT_SLACK_TOKEN }}   # a Dependabot secret for runs Dependabot triggers
 ```
 
-To post one or more pull requests by hand, numbers separated by commas and/or spaces (at most 20, any other value fails the run before Slack is called): in this repository, `gh workflow run self-routine.yml --ref <branch> -f routine=dependabot-card -f pr_numbers="1423 1424" -f dry_run=false`; in a caller that also maps `workflow_dispatch`, `gh workflow run <caller-workflow>.yml ...` with the same inputs. The cards are posted one at a time, each with the checks of `dependabot-card.yml`. This repository does exactly that through [`self-routine.yml`](../.github/workflows/self-routine.yml), which defaults a manual run to a dry run.
+To post one or more pull requests by hand, numbers separated by commas and/or spaces (at most 20, each at most 9 digits and greater than 0, any other value fails the run before Slack is called): in this repository, `gh workflow run self-routine.yml --ref <branch> -f routine=dependabot-card -f pr_numbers="1423 1424" -f dry_run=false`; in a caller that also maps `workflow_dispatch`, `gh workflow run <caller-workflow>.yml ...` with the same inputs. The cards are posted one at a time, each with the checks of `dependabot-card.yml`. This repository does exactly that through [`self-routine.yml`](../.github/workflows/self-routine.yml), which defaults a manual run to a dry run.
 
 ## Calling it directly
 
