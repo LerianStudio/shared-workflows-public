@@ -5,7 +5,7 @@
   </tr>
 </table>
 
-Reusable workflow that orchestrates standard repository maintenance routines: branch cleanup (stale and post-merge), stale PR/issue triage, label synchronization, workflow runs cleanup, and the issue card (`issue-card`), which posts an issue to Slack as a task card through Severino. The issue card runs only when the caller names it in the `routine` input, and only for issues opened by members, owners and collaborators. `all` never includes it.
+Reusable workflow that orchestrates standard repository maintenance routines: branch cleanup (stale and post-merge), stale PR/issue triage, label synchronization, workflow runs cleanup, the issue card (`issue-card`), which posts an issue to Slack as a task card through Severino, and the Dependabot card (`dependabot-card`), which does the same for a pull request Dependabot opened. The issue card runs only when the caller names it in the `routine` input, and only for issues opened by members, owners and collaborators. The Dependabot card runs only when named, and only for a pull request opened by `dependabot[bot]`. `all` never includes either.
 
 This is an aggregator — it does not contain logic itself, but dispatches to the underlying reusable workflows based on the caller event and the `routine` input. Use it as the single integration point in consumer repositories instead of wiring each routine workflow individually.
 
@@ -21,6 +21,8 @@ This is an aggregator — it does not contain logic itself, but dispatches to th
 | `workflow_runs_cleanup` | `schedule` or dispatch with `routine: all\|workflow-runs-cleanup` | `workflow-runs-cleanup.yml` |
 | `issue_card` | `routine: issue-card` only, never `all`; on the `issues` event, only for an author whose `author_association` is `MEMBER`, `OWNER` or `COLLABORATOR`, bots skipped | [`slack-issue-card`](../src/notify/slack-issue-card/README.md) composite |
 | `issue_card_skipped` | `routine: issue-card` on the `issues` event for any other human author | Prints a `::notice::`; holds no token |
+| `dependabot_card_prs` | Same gate as `dependabot_card` | Parses `pr_numbers` into the matrix; holds no token, no permissions, no checkout |
+| `dependabot_card` | `routine: dependabot-card` only, never `all`; on a manual run, or on the `pull_request` event only for the `opened` action and when the author is `dependabot[bot]` | [`dependabot-card.yml`](dependabot-card.md), once per number |
 
 The caller controls the triggers (schedule cron, push paths, pull_request types, workflow_dispatch inputs). `routine.yml` decides which jobs run based on `github.event_name` and the `routine` input.
 
@@ -28,7 +30,7 @@ The caller controls the triggers (schedule cron, push paths, pull_request types,
 
 | Input | Type | Required | Default | Description |
 |---|---|:---:|---|---|
-| `routine` | `string` | No | `all` | Routine to run: `all`, `branch-cleanup-stale`, `stale-pr`, `stale-issue`, `labels-sync`, `workflow-runs-cleanup`, `issue-card` (only when named; `all` never includes it) |
+| `routine` | `string` | No | `all` | Routine to run: `all`, `branch-cleanup-stale`, `stale-pr`, `stale-issue`, `labels-sync`, `workflow-runs-cleanup`, `issue-card`, `dependabot-card` (the last two only when named; `all` never includes them) |
 | `dry_run` | `boolean` | No | `false` | Preview changes without applying them |
 | `merged_branch` | `string` | No | `""` | Branch to delete in merged-PR mode — typically `${{ github.head_ref }}` |
 | `branch_stale_days` | `number` | No | `20` | Days without commits before a branch is stale |
@@ -44,6 +46,10 @@ The caller controls the triggers (schedule cron, push paths, pull_request types,
 | `issue_number` | `string` | No | `""` | Issue the `issue-card` routine posts; empty reads the number from the caller's `issues` event |
 | `issue_card_channel` | `string` | No | `""` | Slack channel the `issue-card` routine posts to: its name (`#channel`) or its id. Empty posts nothing |
 | `issue_card_agent` | `string` | No | `""` | Agent the `issue-card` routine tags in the thread after Severino's last answer to triage and hand over the issue (e.g. the DevOps orchestrator `@noro`): its name (`@name`, needs `users:read`) or its Slack user id. Empty tags nobody |
+| `pr_numbers` | `string` | No | `""` | Pull requests the `dependabot-card` routine posts: one or more numbers separated by commas and/or spaces, at most 20, each 1 to 9 digits and not 0, each posted in turn (one at a time, a failure does not stop the others). Ignored on a `pull_request` event, which uses its own number |
+| `dependabot_card_channel` | `string` | No | `""` | Slack channel the `dependabot-card` routine posts to: its name (`#channel`) or its id. Empty posts nothing |
+| `dependabot_card_agent` | `string` | No | `""` | Agent the `dependabot-card` routine tags in the thread to triage the pull request (e.g. `@noro`): its name (`@name`, needs `users:read`) or its Slack user id. Empty tags nobody |
+| `dependabot_card_version_updates_branch` | `string` | No | `""` | Branch Dependabot version updates target (e.g. `develop`); a pull request with another base is a security update (priority `high`). Empty means one branch |
 
 ## Secrets
 
@@ -53,7 +59,7 @@ the `workflow_call` contract, so a caller can pass them by name and nothing else
 ```yaml
     secrets:
       MANAGE_TOKEN: ${{ secrets.MANAGE_TOKEN }}
-      HOB_BOT_SLACK_TOKEN: ${{ secrets.HOB_BOT_SLACK_TOKEN }}   # issue-card only
+      HOB_BOT_SLACK_TOKEN: ${{ secrets.HOB_BOT_SLACK_TOKEN }}   # issue-card and dependabot-card only
       SLACK_BOT_SEVERINO: ${{ secrets.SLACK_BOT_SEVERINO }}     # issue-card only
 ```
 
@@ -67,7 +73,7 @@ valid too — the routines then run on `GITHUB_TOKEN`.
 |---|---|---|
 | `GITHUB_TOKEN` | No | Auto-injected; covers branch cleanup, label sync, workflow runs cleanup |
 | `MANAGE_TOKEN` | No | Preferred for stale PR/issue scans so the bot identity attributes the labels and comments. Falls back to `GITHUB_TOKEN` when absent. Only the stale routines receive it. |
-| `HOB_BOT_SLACK_TOKEN` | No | Slack bot token (Hob-bot, an organization secret) the issue card posts with. Only the issue card's steps use it; without it the job prints a `::notice::` and posts nothing. |
+| `HOB_BOT_SLACK_TOKEN` | No | Slack bot token (Hob-bot, an organization secret) the issue card and the Dependabot card post with. Only those jobs use it; without it they post nothing. A run Dependabot triggers needs it as a Dependabot secret. |
 | `SLACK_BOT_SEVERINO` | No | Slack user id of Severino (an organization secret), the task bot the issue card talks to. Only the issue card's steps use it; without it the job prints a `::notice::` and posts nothing. |
 
 ## Permissions
@@ -245,8 +251,14 @@ The Hob-bot app must be a member of the channel, and so must Severino. A channel
 
 The routine calls the composite at `@v1`, which does not contain it until it is released. Before release, a branch test must temporarily point that `uses:` at the branch, and revert it to `@v1` before merging.
 
+## Dependabot card
+
+The `dependabot_card` job calls [`dependabot-card.yml`](dependabot-card.md), which opens a Severino task card for a pull request Dependabot opened and tags the triage agent. It is off by default: it runs only when the caller passes `routine: dependabot-card`, never as part of `all`, and only on a manual run or on a `pull_request` `opened` event whose author is `dependabot[bot]`. Only `opened` posts a card, so a caller that maps other `pull_request` types does not repost. For any other action or author the job never starts, so the Slack token never reaches a runner. The card job holds `contents: read` and `pull-requests: read`, checks out nothing, runs nothing from the pull request, and receives only `HOB_BOT_SLACK_TOKEN`, by name. Without that secret or `dependabot_card_channel` it posts nothing. A prep job, `dependabot_card_prs`, parses `pr_numbers` first (no permissions, no checkout, no secret): digits only, each at most 9 digits and greater than 0, at most 20 numbers, otherwise one error before any Slack call.
+
+To turn it on, name the routine from the caller for `pull_request: opened`, pass `dependabot_card_channel` and `dependabot_card_agent`, and give the repository the Dependabot secret `HOB_BOT_SLACK_TOKEN`: the full steps, with a caller, are in [Turning it on](dependabot-card.md#turning-it-on). Calling `dependabot-card.yml` directly keeps working.
+
 ## Notes
 
-- The `pull_request` trigger must include `types: [closed]`. The merged-branch job filters for `github.event.pull_request.merged == true` internally.
+- The `pull_request` trigger must include `types: [closed]`, and `opened` for the dependabot-card routine. The merged-branch job filters for `github.event.pull_request.merged == true` internally.
 - The `push` trigger is intended for `branches: [main]` with `paths: [.github/labels.yml]`. Pushes to other branches do not trigger label sync.
 - Sub-workflows are referenced by major-version tag (`@v1`) so patch and minor updates flow automatically. To freeze, fork the entrypoint and pin to a specific `@vX.Y.Z`.
