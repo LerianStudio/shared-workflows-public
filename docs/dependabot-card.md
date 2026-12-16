@@ -121,7 +121,7 @@ jobs:
       HOB_BOT_SLACK_TOKEN: ${{ secrets.HOB_BOT_SLACK_TOKEN }}   # a Dependabot secret for runs Dependabot triggers
 ```
 
-To post one pull request by hand, in this repository or in a caller that also maps `workflow_dispatch`: `gh workflow run self-routine.yml --ref <branch> -f routine=dependabot-card -f pr_number=<n> -f dry_run=false`. This repository does exactly that through [`self-routine.yml`](../.github/workflows/self-routine.yml), which defaults a manual run to a dry run.
+To post one or more pull requests by hand, numbers separated by commas and/or spaces (at most 20, any other value fails the run before Slack is called): in this repository, `gh workflow run self-routine.yml --ref <branch> -f routine=dependabot-card -f pr_numbers="1423 1424" -f dry_run=false`; in a caller that also maps `workflow_dispatch`, `gh workflow run <caller-workflow>.yml ...` with the same inputs. The cards are posted one at a time, each with the checks of `dependabot-card.yml`. This repository does exactly that through [`self-routine.yml`](../.github/workflows/self-routine.yml), which defaults a manual run to a dry run.
 
 ## Calling it directly
 
@@ -155,7 +155,7 @@ jobs:
 
 Do not use `pull_request_target`, and do not add a `schedule`: neither is needed, and `pull_request_target` would run with the repository's secrets next to a pull request's content.
 
-This repository does not call it directly: it uses the routine, from [`self-routine.yml`](../.github/workflows/self-routine.yml), which also takes a manual run (`routine: dependabot-card`, `pr_number`, `dry_run` defaulting to `true`).
+This repository does not call it directly: it uses the routine, from [`self-routine.yml`](../.github/workflows/self-routine.yml), which also takes a manual run (`routine: dependabot-card`, `pr_numbers`, `dry_run` defaulting to `true`).
 
 To test a composite change through this workflow, point that `uses:` at the branch temporarily and revert it to `@v1` before merging. To test a change to `dependabot-card.yml` here, point the `uses:` of `routine.yml`'s `dependabot_card` job at the branch the same way, then revert it to `@v1`.
 

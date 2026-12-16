@@ -57,8 +57,8 @@ on:
         description: Issue to post (routine issue-card only)
         type: string
         default: ""
-      pr_number:
-        description: Dependabot pull request to post (routine dependabot-card only)
+      pr_numbers:
+        description: Dependabot pull requests to post, numbers separated by commas or spaces (routine dependabot-card only)
         type: string
         default: ""
       protected_branches:
@@ -94,7 +94,7 @@ jobs:
       issue_number: ${{ github.event_name == 'issues' && format('{0}', github.event.issue.number) || inputs.issue_number || '' }}
       issue_card_channel: ${{ vars.HOB_BOT_ISSUE_CARD_CHANNEL }}
       issue_card_agent: ${{ vars.HOB_BOT_ISSUE_CARD_AGENT }}
-      pr_number: ${{ inputs.pr_number || '' }}
+      pr_numbers: ${{ inputs.pr_numbers || '' }}
       dependabot_card_channel: ${{ vars.HOB_BOT_DEPENDABOT_CARD_CHANNEL }}
       dependabot_card_agent: ${{ vars.HOB_BOT_DEPENDABOT_CARD_AGENT }}
       dependabot_card_version_updates_branch: ""

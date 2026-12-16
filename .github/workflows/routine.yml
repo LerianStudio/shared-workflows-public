@@ -88,8 +88,8 @@ on:
         required: false
         type: string
         default: ""
-      pr_number:
-        description: Pull request the dependabot-card routine posts; empty reads the number from the caller's pull_request event
+      pr_numbers:
+        description: Pull requests the dependabot-card routine posts, one or more numbers separated by commas and/or spaces (at most 20); ignored on a pull_request event, which uses its own number
         required: false
         type: string
         default: ""
@@ -408,8 +408,68 @@ jobs:
   # name, never `inherit`. A run Dependabot triggers sees only Dependabot
   # secrets, so HOB_BOT_SLACK_TOKEN must exist as a Dependabot secret too.
 
+  # Prep: turns the pull request list into a matrix. No checkout, no secret and
+  # no permissions; the inputs reach the script through env, never through the
+  # script text. On a pull_request event the list is the event's number only
+  # and the input is ignored. Anything but digits, or more than 20 numbers,
+  # fails the run here, before any Slack call.
+  dependabot_card_prs:
+    name: Parse Dependabot pull requests
+    if: >-
+      inputs.routine == 'dependabot-card'
+      && (github.event_name == 'workflow_dispatch'
+        || (github.event_name == 'pull_request'
+          && github.event.pull_request.user.login == 'dependabot[bot]'))
+    permissions: {}
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    timeout-minutes: 2
+    outputs:
+      numbers: ${{ steps.parse.outputs.numbers }}
+    steps:
+      - name: Parse pull request numbers
+        id: parse
+        env:
+          INPUT: ${{ inputs.pr_numbers }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            raw="$EVENT_NUMBER"
+          else
+            raw="$INPUT"
+          fi
+          numbers=()
+          declare -A seen=()
+          IFS=', ' read -r -a items <<< "${raw//[$'\t\r\n']/ }"
+          for item in "${items[@]}"; do
+            [ -n "$item" ] || continue
+            if ! [[ "$item" =~ ^[0-9]+$ ]]; then
+              echo "::error::pr_numbers must be pull request numbers separated by commas or spaces."
+              exit 1
+            fi
+            item=$((10#$item))
+            if [ -z "${seen[$item]:-}" ]; then
+              seen[$item]=1
+              numbers+=("$item")
+            fi
+          done
+          if [ "${#numbers[@]}" -eq 0 ]; then
+            echo "::error::pr_numbers is empty: name at least one pull request number."
+            exit 1
+          fi
+          if [ "${#numbers[@]}" -gt 20 ]; then
+            echo "::error::pr_numbers has ${#numbers[@]} numbers; the limit is 20."
+            exit 1
+          fi
+          json="["
+          for n in "${numbers[@]}"; do json+="\"$n\","; done
+          json="${json%,}]"
+          echo "numbers=$json" >> "$GITHUB_OUTPUT"
+
   dependabot_card:
-    name: Post Dependabot card
+    name: Post Dependabot card ${{ matrix.pr_number }}
+    needs: dependabot_card_prs
     if: >-
       inputs.routine == 'dependabot-card'
       && (github.event_name == 'workflow_dispatch'
@@ -418,9 +478,14 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        pr_number: ${{ fromJSON(needs.dependabot_card_prs.outputs.numbers) }}
     uses: LerianStudio/shared-workflows-public/.github/workflows/dependabot-card.yml@v1
     with:
-      pr_number: ${{ inputs.pr_number || format('{0}', github.event.pull_request.number) }}
+      pr_number: ${{ matrix.pr_number }}
       channel: ${{ inputs.dependabot_card_channel }}
       agent: ${{ inputs.dependabot_card_agent }}
       version_updates_branch: ${{ inputs.dependabot_card_version_updates_branch }}

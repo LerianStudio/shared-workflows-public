@@ -45,7 +45,7 @@ The caller controls the triggers (schedule cron, push paths, pull_request types,
 | `issue_number` | `string` | No | `""` | Issue the `issue-card` routine posts; empty reads the number from the caller's `issues` event |
 | `issue_card_channel` | `string` | No | `""` | Slack channel the `issue-card` routine posts to: its name (`#channel`) or its id. Empty posts nothing |
 | `issue_card_agent` | `string` | No | `""` | Agent the `issue-card` routine tags in the thread after Severino's last answer to triage and hand over the issue (e.g. the DevOps orchestrator `@noro`): its name (`@name`, needs `users:read`) or its Slack user id. Empty tags nobody |
-| `pr_number` | `string` | No | `""` | Pull request the `dependabot-card` routine posts; empty reads the number from the caller's `pull_request` event |
+| `pr_numbers` | `string` | No | `""` | Pull requests the `dependabot-card` routine posts: one or more numbers separated by commas and/or spaces, at most 20, each posted in turn (one at a time, a failure does not stop the others). Ignored on a `pull_request` event, which uses its own number |
 | `dependabot_card_channel` | `string` | No | `""` | Slack channel the `dependabot-card` routine posts to: its name (`#channel`) or its id. Empty posts nothing |
 | `dependabot_card_agent` | `string` | No | `""` | Agent the `dependabot-card` routine tags in the thread to triage the pull request (e.g. `@noro`): its name (`@name`, needs `users:read`) or its Slack user id. Empty tags nobody |
 | `dependabot_card_version_updates_branch` | `string` | No | `""` | Branch Dependabot version updates target (e.g. `develop`); a pull request with another base is a security update (priority `high`). Empty means one branch |

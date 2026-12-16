@@ -1622,14 +1622,13 @@ class DependabotCardRoutineTest(unittest.TestCase):
         self.assertEqual(given["version_updates_branch"], "${{ inputs.dependabot_card_version_updates_branch }}")
         self.assertEqual(given["dry_run"], "${{ inputs.dry_run }}")
         expr = given["pr_number"]
-        self.assertIn("inputs.pr_number", expr)
-        self.assertIn("github.event.pull_request.number", expr)
+        self.assertEqual(expr, "${{ matrix.pr_number }}")
         self.assertNotIn("title", str(given))
         self.assertNotIn("body", str(given))
 
     def test_the_new_inputs_are_optional_strings_and_the_secret_is_still_optional(self):
         inputs = self.routine["on"]["workflow_call"]["inputs"]
-        for name in ("pr_number", "dependabot_card_channel", "dependabot_card_agent", "dependabot_card_version_updates_branch"):
+        for name in ("pr_numbers", "dependabot_card_channel", "dependabot_card_agent", "dependabot_card_version_updates_branch"):
             self.assertEqual((inputs[name]["type"], inputs[name]["required"], inputs[name]["default"]), ("string", False, ""), name)
         self.assertIn("dependabot-card", inputs["routine"]["description"])
         self.assertFalse(self.routine["on"]["workflow_call"]["secrets"]["HOB_BOT_SLACK_TOKEN"]["required"])
@@ -1651,7 +1650,8 @@ class DependabotCardRoutineTest(unittest.TestCase):
         self.assertEqual(triggers["pull_request"], {"types": ["opened", "closed"]})
         inputs = triggers["workflow_dispatch"]["inputs"]
         self.assertIn("dependabot-card", inputs["routine"]["options"])
-        self.assertEqual((inputs["pr_number"]["type"], inputs["pr_number"]["default"]), ("string", ""))
+        self.assertEqual((inputs["pr_numbers"]["type"], inputs["pr_numbers"]["default"]), ("string", ""))
+        self.assertNotIn("pr_number", inputs)
         self.assertEqual((inputs["dry_run"]["type"], inputs["dry_run"]["default"]), ("boolean", True))
 
     def test_a_pull_request_opened_by_anyone_but_dependabot_runs_no_job(self):
@@ -1672,7 +1672,8 @@ class DependabotCardRoutineTest(unittest.TestCase):
             "inputs.routine || 'all' }}",
         )
         self.assertEqual(given["dry_run"], "${{ inputs.dry_run || false }}")
-        self.assertEqual(given["pr_number"], "${{ inputs.pr_number || '' }}")
+        self.assertEqual(given["pr_numbers"], "${{ inputs.pr_numbers || '' }}")
+        self.assertNotIn("pr_number", given)
         self.assertEqual(given["dependabot_card_channel"], "${{ vars.HOB_BOT_DEPENDABOT_CARD_CHANNEL }}")
         self.assertEqual(given["dependabot_card_agent"], "${{ vars.HOB_BOT_DEPENDABOT_CARD_AGENT }}")
         self.assertEqual(given["dependabot_card_version_updates_branch"], "")  # this repository has only main
@@ -1694,6 +1695,83 @@ class DependabotCardRoutineTest(unittest.TestCase):
         for path in (ROUTINE, SELF_ROUTINE, DEPENDABOT_CARD):
             self.assertNotIn("pull_request_target:", path.read_text(), path.name)
         self.assertNotEqual(self.job.get("secrets"), "inherit")
+
+
+class DependabotCardMatrixTests(unittest.TestCase):
+    """The prep job of routine.yml parses pr_numbers into a matrix; dependabot_card runs once per number."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.routine = load_workflow(ROUTINE)
+        cls.prep = cls.routine["jobs"]["dependabot_card_prs"]
+        cls.job = cls.routine["jobs"]["dependabot_card"]
+
+    def parse(self, raw="", event="workflow_dispatch", number=""):
+        step = self.prep["steps"][0]
+        self.assertEqual(step["id"], "parse")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            out.touch()
+            env = {"PATH": os.environ["PATH"], "INPUT": raw, "EVENT_NAME": event, "EVENT_NUMBER": number,
+                   "GITHUB_OUTPUT": str(out)}
+            proc = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
+            return proc, out.read_text().strip()
+
+    def test_the_prep_job_has_no_permissions_secret_or_checkout(self):
+        self.assertEqual(self.prep["permissions"], {})
+        self.assertEqual(self.prep["if"], self.job["if"])
+        text = str(self.prep)
+        self.assertNotIn("secrets.", text)
+        self.assertNotIn("checkout", text)
+        self.assertEqual(len(self.prep["steps"]), 1)
+        env = self.prep["steps"][0]["env"]
+        self.assertEqual(env["INPUT"], "${{ inputs.pr_numbers }}")
+        self.assertEqual(env["EVENT_NAME"], "${{ github.event_name }}")
+        self.assertEqual(env["EVENT_NUMBER"], "${{ github.event.pull_request.number }}")
+        self.assertNotIn("${{", self.prep["steps"][0]["run"])  # values reach the script through env only
+
+    def test_the_card_job_is_a_serial_matrix_over_the_prep_output(self):
+        self.assertEqual(self.job["needs"], "dependabot_card_prs")
+        strategy = self.job["strategy"]
+        self.assertIs(strategy["fail-fast"], False)
+        self.assertEqual(strategy["max-parallel"], 1)
+        self.assertEqual(strategy["matrix"], {"pr_number": "${{ fromJSON(needs.dependabot_card_prs.outputs.numbers) }}"})
+        self.assertEqual(self.prep["outputs"]["numbers"], "${{ steps.parse.outputs.numbers }}")
+
+    def test_one_or_several_numbers_become_a_json_array(self):
+        for raw, want in (("1423", '["1423"]'), ("1423, 1424 1425", '["1423","1424","1425"]'),
+                          ("  7,,8 ", '["7","8"]'), ("1\n2", '["1","2"]')):
+            proc, out = self.parse(raw)
+            self.assertEqual(proc.returncode, 0, f"{raw!r}: {proc.stdout}")
+            self.assertEqual(out, "numbers=" + want, raw)
+
+    def test_duplicates_are_dropped_in_order(self):
+        proc, out = self.parse("5 3 5, 3 9 005")
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(out, 'numbers=["5","3","9"]')
+
+    def test_junk_or_empty_fails_with_one_error(self):
+        for raw in ("", "  ,, ", "12x", "#12", "-1", "1;2", "../1", "$(id)", "1 two"):
+            proc, out = self.parse(raw)
+            self.assertEqual(proc.returncode, 1, repr(raw))
+            self.assertEqual(out, "", repr(raw))
+            self.assertEqual(proc.stdout.count("::error::"), 1, repr(raw))
+
+    def test_more_than_twenty_fails_and_twenty_passes(self):
+        proc, out = self.parse(" ".join(str(n) for n in range(1, 21)))
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertEqual(out.count('"'), 40)
+        proc, out = self.parse(" ".join(str(n) for n in range(1, 22)))
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(proc.stdout.count("::error::"), 1)
+        self.assertIn("limit is 20", proc.stdout)
+        proc, out = self.parse("1 1 1 " + " ".join(str(n) for n in range(1, 21)))  # duplicates do not count
+        self.assertEqual(proc.returncode, 0)
+
+    def test_a_pull_request_event_uses_only_its_own_number(self):
+        proc, out = self.parse("7 8 junk", event="pull_request", number="42")
+        self.assertEqual(proc.returncode, 0, proc.stdout)
+        self.assertEqual(out, 'numbers=["42"]')
 
 
 if __name__ == "__main__":
