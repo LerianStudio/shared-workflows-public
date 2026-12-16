@@ -1634,12 +1634,16 @@ class DependabotCardRoutineTest(unittest.TestCase):
         self.assertIn("dependabot-card", inputs["routine"]["description"])
         self.assertFalse(self.routine["on"]["workflow_call"]["secrets"]["HOB_BOT_SLACK_TOKEN"]["required"])
 
-    def test_the_slack_token_reaches_only_the_two_card_jobs(self):
+    def test_no_other_job_names_the_slack_token_and_inheriting_jobs_never_run_on_a_pull_request(self):
         for name, job in self.routine["jobs"].items():
             text = str(job)
             if name in ("dependabot_card", "issue_card"):
                 continue
             self.assertNotIn("HOB_BOT_SLACK_TOKEN", text, name)
+            if job.get("secrets") == "inherit":
+                cond = one_line(job["if"])
+                self.assertNotIn("pull_request", cond, name)
+                self.assertIn("github.event_name == 'schedule'", cond, name)
 
     def test_the_self_caller_triggers(self):
         triggers = self.self["on"]
@@ -1689,7 +1693,7 @@ class DependabotCardRoutineTest(unittest.TestCase):
         self.assertFalse((HERE.parents[2] / ".github" / "workflows" / "self-dependabot-card.yml").exists())
         for path in (ROUTINE, SELF_ROUTINE, DEPENDABOT_CARD):
             self.assertNotIn("pull_request_target:", path.read_text(), path.name)
-        self.assertNotIn("secrets: inherit", str(self.job))
+        self.assertNotEqual(self.job.get("secrets"), "inherit")
 
 
 if __name__ == "__main__":

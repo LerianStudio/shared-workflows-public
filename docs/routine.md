@@ -258,6 +258,6 @@ To turn it on, name the routine from the caller for `pull_request: opened`, pass
 
 ## Notes
 
-- The `pull_request` trigger must include `types: [closed]`. The merged-branch job filters for `github.event.pull_request.merged == true` internally.
+- The `pull_request` trigger must include `types: [closed]`, and `opened` for the dependabot-card routine. The merged-branch job filters for `github.event.pull_request.merged == true` internally.
 - The `push` trigger is intended for `branches: [main]` with `paths: [.github/labels.yml]`. Pushes to other branches do not trigger label sync.
 - Sub-workflows are referenced by major-version tag (`@v1`) so patch and minor updates flow automatically. To freeze, fork the entrypoint and pin to a specific `@vX.Y.Z`.

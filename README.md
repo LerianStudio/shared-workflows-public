@@ -125,6 +125,9 @@ The minimum-runs floor protects rarely-triggered workflows (e.g. release backmer
 #### Issue card (`issue_card`)
 Posts an issue to the DevOps Slack channel so Severino opens a task card for it — see [Issue Cards](#issue-cards). Triggers: an issue opened here (bots excluded), or a dispatch with `routine: issue-card` and `issue_number`. Only issues opened by a member or owner of the organization or a collaborator of this repository are posted; anything else ends with a notice. It never runs on the schedule, on a push, or as part of `all`.
 
+#### Dependabot card (`dependabot_card`)
+Posts a pull request opened by Dependabot to the DevOps Slack channel so Severino opens a task card for it. Triggers: a pull request opened by `dependabot[bot]`, or a dispatch with `routine: dependabot-card` and `pr_number`. It never runs on the schedule, on a push, or as part of `all`. See [Dependabot Cards](#dependabot-cards).
+
 ### Effective windows
 
 Because the cron runs weekly, items pass through the windows with up to one cron cycle of jitter. The 7-day close window aligns with the cron cadence so items are reliably picked up on the next run.
