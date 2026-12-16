@@ -1292,7 +1292,7 @@ class DependabotKindTest(unittest.TestCase):
 # ----------------- Dependabot card workflow -----------------
 
 DEPENDABOT_CARD = HERE.parents[2] / ".github" / "workflows" / "dependabot-card.yml"
-SELF_DEPENDABOT_CARD = HERE.parents[2] / ".github" / "workflows" / "self-dependabot-card.yml"
+SELF_ROUTINE = HERE.parents[2] / ".github" / "workflows" / "self-routine.yml"
 FAKE_GH_PR = """#!/bin/sh
 echo "$*" >> "$FAKE_GH_LOG"
 case "$2" in
@@ -1582,45 +1582,114 @@ class DependabotCardWorkflowTest(unittest.TestCase):
         self.assertIn("Priority: low (update type)", proc.stdout)
 
 
-class SelfDependabotCardTest(unittest.TestCase):
-    """The self caller: pull_request opened and a manual run only, gated on the PR author, explicit secret."""
+class DependabotCardRoutineTest(unittest.TestCase):
+    """The dependabot-card routine of routine.yml and its self caller: off by default, author-gated, one explicit secret."""
 
     @classmethod
     def setUpClass(cls):
-        cls.doc = load_workflow(SELF_DEPENDABOT_CARD)
-        cls.job = cls.doc["jobs"]["card"]
+        cls.routine = load_workflow(ROUTINE)
+        cls.job = cls.routine["jobs"]["dependabot_card"]
+        cls.self = load_workflow(SELF_ROUTINE)
+        cls.caller = cls.self["jobs"]["routine"]
 
-    def test_triggers_are_opened_and_dispatch_only(self):
-        triggers = self.doc["on"]
-        self.assertEqual(set(triggers), {"pull_request", "workflow_dispatch"})  # no schedule, no pull_request_target
-        self.assertEqual(triggers["pull_request"], {"types": ["opened"]})
+    def test_the_routine_job_runs_only_when_named_and_for_dependabot(self):
+        self.assertEqual(
+            one_line(self.job["if"]),
+            "inputs.routine == 'dependabot-card' && (github.event_name == 'workflow_dispatch' || "
+            "(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'))",
+        )
+        self.assertNotIn("github.actor", self.job["if"])
+
+    def test_all_never_runs_the_dependabot_card(self):
+        # `all` is a dispatch with routine == 'all'; schedule, push and issues events never name the routine.
+        cond = one_line(self.job["if"])
+        self.assertTrue(cond.startswith("inputs.routine == 'dependabot-card' && "), cond)
+        self.assertNotIn("'all'", cond)
+        self.assertNotIn("schedule", cond)
+        self.assertNotIn("'push'", cond)
+
+    def test_the_routine_job_is_read_only_with_one_explicit_secret(self):
+        self.assertEqual(
+            self.job["uses"],
+            "LerianStudio/shared-workflows-public/.github/workflows/dependabot-card.yml@v1",
+        )
+        self.assertEqual(self.job["permissions"], {"contents": "read", "pull-requests": "read"})
+        self.assertEqual(self.job["secrets"], {"HOB_BOT_SLACK_TOKEN": "${{ secrets.HOB_BOT_SLACK_TOKEN }}"})
+        self.assertNotIn("steps", self.job)  # nothing is checked out or run in it
+        given = self.job["with"]
+        self.assertEqual(given["channel"], "${{ inputs.dependabot_card_channel }}")
+        self.assertEqual(given["agent"], "${{ inputs.dependabot_card_agent }}")
+        self.assertEqual(given["version_updates_branch"], "${{ inputs.dependabot_card_version_updates_branch }}")
+        self.assertEqual(given["dry_run"], "${{ inputs.dry_run }}")
+        expr = given["pr_number"]
+        self.assertIn("inputs.pr_number", expr)
+        self.assertIn("github.event.pull_request.number", expr)
+        self.assertNotIn("title", str(given))
+        self.assertNotIn("body", str(given))
+
+    def test_the_new_inputs_are_optional_strings_and_the_secret_is_still_optional(self):
+        inputs = self.routine["on"]["workflow_call"]["inputs"]
+        for name in ("pr_number", "dependabot_card_channel", "dependabot_card_agent", "dependabot_card_version_updates_branch"):
+            self.assertEqual((inputs[name]["type"], inputs[name]["required"], inputs[name]["default"]), ("string", False, ""), name)
+        self.assertIn("dependabot-card", inputs["routine"]["description"])
+        self.assertFalse(self.routine["on"]["workflow_call"]["secrets"]["HOB_BOT_SLACK_TOKEN"]["required"])
+
+    def test_the_slack_token_reaches_only_the_two_card_jobs(self):
+        for name, job in self.routine["jobs"].items():
+            text = str(job)
+            if name in ("dependabot_card", "issue_card"):
+                continue
+            self.assertNotIn("HOB_BOT_SLACK_TOKEN", text, name)
+
+    def test_the_self_caller_triggers(self):
+        triggers = self.self["on"]
+        self.assertNotIn("pull_request_target", triggers)
+        self.assertEqual(triggers["pull_request"], {"types": ["opened", "closed"]})
         inputs = triggers["workflow_dispatch"]["inputs"]
-        self.assertEqual((inputs["pr_number"]["type"], inputs["pr_number"]["required"]), ("string", True))
+        self.assertIn("dependabot-card", inputs["routine"]["options"])
+        self.assertEqual((inputs["pr_number"]["type"], inputs["pr_number"]["default"]), ("string", ""))
         self.assertEqual((inputs["dry_run"]["type"], inputs["dry_run"]["default"]), ("boolean", True))
 
-    def test_the_gate_is_the_pull_request_author_not_the_actor(self):
-        cond = one_line(self.job["if"])
+    def test_a_pull_request_opened_by_anyone_but_dependabot_runs_no_job(self):
+        cond = one_line(self.caller["if"])
         self.assertEqual(
             cond,
-            "github.event_name == 'workflow_dispatch' || github.event.pull_request.user.login == 'dependabot[bot]'",
+            "github.event_name != 'pull_request' || github.event.action == 'closed' || "
+            "github.event.pull_request.user.login == 'dependabot[bot]'",
         )
         self.assertNotIn("github.actor", cond)
 
-    def test_the_call_passes_the_variables_and_one_explicit_secret(self):
-        self.assertEqual(self.job["uses"], "./.github/workflows/dependabot-card.yml")
-        given = self.job["with"]
-        self.assertEqual(given["channel"], "${{ vars.HOB_BOT_DEPENDABOT_CARD_CHANNEL }}")
-        self.assertEqual(given["agent"], "${{ vars.HOB_BOT_DEPENDABOT_CARD_AGENT }}")
-        self.assertEqual(self.job["secrets"], {"HOB_BOT_SLACK_TOKEN": "${{ secrets.HOB_BOT_SLACK_TOKEN }}"})
-        self.assertEqual(self.job["permissions"], {"contents": "read", "pull-requests": "read"})
-        self.assertEqual(self.doc["permissions"], {"contents": "read"})
+    def test_the_self_caller_maps_the_events_to_routines(self):
+        given = self.caller["with"]
+        self.assertEqual(
+            one_line(given["routine"]),
+            "${{ github.event_name == 'issues' && 'issue-card' || "
+            "(github.event_name == 'pull_request' && github.event.action == 'opened') && 'dependabot-card' || "
+            "inputs.routine || 'all' }}",
+        )
+        self.assertEqual(given["dry_run"], "${{ inputs.dry_run || false }}")
+        self.assertEqual(given["pr_number"], "${{ inputs.pr_number || '' }}")
+        self.assertEqual(given["dependabot_card_channel"], "${{ vars.HOB_BOT_DEPENDABOT_CARD_CHANNEL }}")
+        self.assertEqual(given["dependabot_card_agent"], "${{ vars.HOB_BOT_DEPENDABOT_CARD_AGENT }}")
+        self.assertEqual(given["dependabot_card_version_updates_branch"], "")  # this repository has only main
 
-    def test_the_pr_number_comes_from_the_event_or_the_dispatch_input_only(self):
-        expr = self.job["with"]["pr_number"]
-        self.assertIn("github.event.pull_request.number", expr)
-        self.assertIn("inputs.pr_number", expr)
-        self.assertNotIn("title", str(self.job["with"]))
-        self.assertNotIn("body", str(self.job["with"]))
+    def test_the_self_caller_passes_secrets_by_name_never_inherit(self):
+        self.assertEqual(self.caller["uses"], "./.github/workflows/routine.yml")
+        self.assertIsInstance(self.caller["secrets"], dict)
+        self.assertEqual(
+            self.caller["secrets"],
+            {
+                "MANAGE_TOKEN": "${{ secrets.MANAGE_TOKEN }}",
+                "HOB_BOT_SLACK_TOKEN": "${{ secrets.HOB_BOT_SLACK_TOKEN }}",
+                "SLACK_BOT_SEVERINO": "${{ secrets.SLACK_BOT_SEVERINO }}",
+            },
+        )
+
+    def test_the_old_self_workflow_is_gone_and_no_workflow_uses_pull_request_target_or_inherit_for_the_card(self):
+        self.assertFalse((HERE.parents[2] / ".github" / "workflows" / "self-dependabot-card.yml").exists())
+        for path in (ROUTINE, SELF_ROUTINE, DEPENDABOT_CARD):
+            self.assertNotIn("pull_request_target:", path.read_text(), path.name)
+        self.assertNotIn("secrets: inherit", str(self.job))
 
 
 if __name__ == "__main__":

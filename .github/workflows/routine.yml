@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       routine:
-        description: Routine to run (all, branch-cleanup-stale, stale-pr, stale-issue, labels-sync, workflow-runs-cleanup, issue-card); issue-card runs only when named, never as part of all
+        description: Routine to run (all, branch-cleanup-stale, stale-pr, stale-issue, labels-sync, workflow-runs-cleanup, issue-card, dependabot-card); the last two run only when named, never in all
         required: false
         type: string
         default: all
@@ -88,6 +88,26 @@ on:
         required: false
         type: string
         default: ""
+      pr_number:
+        description: Pull request the dependabot-card routine posts; empty reads the number from the caller's pull_request event
+        required: false
+        type: string
+        default: ""
+      dependabot_card_channel:
+        description: Slack channel the dependabot-card routine posts to, its name (#channel) or its id; empty posts nothing
+        required: false
+        type: string
+        default: ""
+      dependabot_card_agent:
+        description: Agent the dependabot-card routine tags in the thread to triage the pull request (e.g. @noro), its name or Slack user id; empty tags nobody
+        required: false
+        type: string
+        default: ""
+      dependabot_card_version_updates_branch:
+        description: Branch Dependabot version updates target (e.g. develop); a pull request with another base is a security update. Empty means the repository has one branch
+        required: false
+        type: string
+        default: ""
 
     secrets:
       MANAGE_TOKEN:
@@ -101,9 +121,10 @@ on:
         required: false
       HOB_BOT_SLACK_TOKEN:
         description: >-
-          Slack bot token (Hob-bot) the issue-card routine posts with. Only
-          that routine's steps use it. Optional — without it the routine ends
-          with a notice and posts nothing.
+          Slack bot token (Hob-bot) the issue-card and dependabot-card
+          routines post with. Only those routines' jobs use it. Optional —
+          without it the routine ends with a notice or warning and posts
+          nothing.
         required: false
       SLACK_BOT_SEVERINO:
         description: >-
@@ -371,3 +392,38 @@ jobs:
         run: |
           [[ "$ASSOCIATION" =~ ^[A-Z_]+$ ]] || ASSOCIATION="unknown"
           echo "::notice::Issue #$NUMBER was opened by an author whose association is $ASSOCIATION, not MEMBER, OWNER or COLLABORATOR; no issue card is posted."
+
+  # ----------------- Dependabot Card -----------------
+  # Posts a Dependabot pull request to Slack through dependabot-card.yml, which
+  # opens a task card with Severino and tags the triage agent. Runs only when
+  # the caller names it (`routine: dependabot-card`), never as part of `all`,
+  # and only on a manual run or on a pull_request event whose author is
+  # dependabot[bot]: for any other author the job never starts, so the Slack
+  # token never reaches a runner. Without HOB_BOT_SLACK_TOKEN or
+  # dependabot_card_channel the called workflow ends with a notice or warning
+  # and posts nothing.
+  #
+  # Security: this job checks out nothing and runs nothing from the pull
+  # request, holds read-only permissions and receives the one Slack secret by
+  # name, never `inherit`. A run Dependabot triggers sees only Dependabot
+  # secrets, so HOB_BOT_SLACK_TOKEN must exist as a Dependabot secret too.
+
+  dependabot_card:
+    name: Post Dependabot card
+    if: >-
+      inputs.routine == 'dependabot-card'
+      && (github.event_name == 'workflow_dispatch'
+        || (github.event_name == 'pull_request'
+          && github.event.pull_request.user.login == 'dependabot[bot]'))
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: LerianStudio/shared-workflows-public/.github/workflows/dependabot-card.yml@v1
+    with:
+      pr_number: ${{ inputs.pr_number || format('{0}', github.event.pull_request.number) }}
+      channel: ${{ inputs.dependabot_card_channel }}
+      agent: ${{ inputs.dependabot_card_agent }}
+      version_updates_branch: ${{ inputs.dependabot_card_version_updates_branch }}
+      dry_run: ${{ inputs.dry_run }}
+    secrets:
+      HOB_BOT_SLACK_TOKEN: ${{ secrets.HOB_BOT_SLACK_TOKEN }}
