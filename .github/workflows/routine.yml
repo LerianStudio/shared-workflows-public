@@ -425,7 +425,7 @@ jobs:
           && github.event.pull_request.user.login == 'dependabot[bot]'))
     permissions: {}
     runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
-    timeout-minutes: 2
+    timeout-minutes: 5
     outputs:
       numbers: ${{ steps.parse.outputs.numbers }}
     steps:
