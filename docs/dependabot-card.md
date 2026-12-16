@@ -87,7 +87,7 @@ The routine is off by default: a caller that does not name it never runs it, and
 2. Provide the secret `HOB_BOT_SLACK_TOKEN` as a **Dependabot secret** and pass it by name to `routine.yml`.
 3. Set the variables `HOB_BOT_DEPENDABOT_CARD_CHANNEL` (the channel, `#name` or id) and, optionally, `HOB_BOT_DEPENDABOT_CARD_AGENT` (`@name` or user id), and pass them as `dependabot_card_channel` and `dependabot_card_agent`.
 
-Without the secret or the channel the routine posts nothing: it ends with a `::warning::` or a `::notice::`. The job runs only for a pull request whose author is `dependabot[bot]` (or on a manual run), so a pull request opened by anyone else starts no job and the token never reaches a runner.
+Without the secret or the channel the routine posts nothing: it ends with a `::warning::` or a `::notice::`. The job runs only on a manual run or on a `pull_request` `opened` event whose author is `dependabot[bot]`; only `opened` posts a card, so mapping other `pull_request` types does not repost, and a pull request opened by anyone else starts no job, so the token never reaches a runner.
 
 ```yaml
 on:

@@ -89,7 +89,7 @@ on:
         type: string
         default: ""
       pr_numbers:
-        description: Pull requests the dependabot-card routine posts, one or more numbers separated by commas and/or spaces (at most 20); ignored on a pull_request event, which uses its own number
+        description: Pull requests the dependabot-card routine posts, one or more numbers separated by commas and/or spaces (at most 20, each 1 to 9 digits and not 0); ignored on a pull_request event, which uses its own number
         required: false
         type: string
         default: ""
@@ -412,9 +412,9 @@ jobs:
   # Prep: turns the pull request list into a matrix. No checkout, no secret and
   # no permissions; the inputs reach the script through env, never through the
   # script text. On a pull_request event the list is the event's number only
-  # and the input is ignored. Anything but digits, or more than 20 numbers,
-  # (or a number of more than 9 digits, or 0) fails the run here, before any
-  # Slack call.
+  # and the input is ignored. Anything but digits, a number of more than 9
+  # digits, 0, or more than 20 numbers fails the run here, before any Slack
+  # call.
   dependabot_card_prs:
     name: Parse Dependabot pull requests
     if: >-
