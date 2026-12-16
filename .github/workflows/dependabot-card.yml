@@ -2,8 +2,10 @@ name: Dependabot Card
 
 # Opens a Severino task card for a Dependabot pull request (the
 # slack-issue-card composite, kind dependabot-pr) and tags the agent that
-# triages it. The caller runs it on `pull_request: opened` and gates it on the
-# PR author.
+# triages it. The recommended entry is the `dependabot-card` routine of
+# routine.yml, which runs it only when named and only for a pull request
+# Dependabot opened; this workflow stays callable directly, and a direct caller
+# runs it on `pull_request: opened` and gates it on the PR author.
 #
 # Security. A bump pull request carries code someone else wrote, and its title,
 # body, release notes and commit message are text someone else chose. So this

@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       routine:
-        description: Routine to run (all, branch-cleanup-stale, stale-pr, stale-issue, labels-sync, workflow-runs-cleanup, issue-card); issue-card runs only when named, never as part of all
+        description: Routine to run (all, branch-cleanup-stale, stale-pr, stale-issue, labels-sync, workflow-runs-cleanup, issue-card, dependabot-card); the last two run only when named, never in all
         required: false
         type: string
         default: all
@@ -88,6 +88,26 @@ on:
         required: false
         type: string
         default: ""
+      pr_numbers:
+        description: Pull requests the dependabot-card routine posts, one or more numbers separated by commas and/or spaces (at most 20, each 1 to 9 digits and not 0); ignored on a pull_request event, which uses its own number
+        required: false
+        type: string
+        default: ""
+      dependabot_card_channel:
+        description: Slack channel the dependabot-card routine posts to, its name (#channel) or its id; empty posts nothing
+        required: false
+        type: string
+        default: ""
+      dependabot_card_agent:
+        description: Agent the dependabot-card routine tags in the thread to triage the pull request (e.g. @noro), its name or Slack user id; empty tags nobody
+        required: false
+        type: string
+        default: ""
+      dependabot_card_version_updates_branch:
+        description: Branch Dependabot version updates target (e.g. develop); a pull request with another base is a security update. Empty means the repository has one branch
+        required: false
+        type: string
+        default: ""
 
     secrets:
       MANAGE_TOKEN:
@@ -101,9 +121,10 @@ on:
         required: false
       HOB_BOT_SLACK_TOKEN:
         description: >-
-          Slack bot token (Hob-bot) the issue-card routine posts with. Only
-          that routine's steps use it. Optional — without it the routine ends
-          with a notice and posts nothing.
+          Slack bot token (Hob-bot) the issue-card and dependabot-card
+          routines post with. Only those routines' jobs use it. Optional —
+          without it the routine ends with a notice or warning and posts
+          nothing.
         required: false
       SLACK_BOT_SEVERINO:
         description: >-
@@ -371,3 +392,115 @@ jobs:
         run: |
           [[ "$ASSOCIATION" =~ ^[A-Z_]+$ ]] || ASSOCIATION="unknown"
           echo "::notice::Issue #$NUMBER was opened by an author whose association is $ASSOCIATION, not MEMBER, OWNER or COLLABORATOR; no issue card is posted."
+
+  # ----------------- Dependabot Card -----------------
+  # Posts a Dependabot pull request to Slack through dependabot-card.yml, which
+  # opens a task card with Severino and tags the triage agent. Runs only when
+  # the caller names it (`routine: dependabot-card`), never as part of `all`,
+  # and only on a manual run or on a pull_request `opened` event whose author
+  # is dependabot[bot]: for any other action or author the job never starts,
+  # so the Slack token never reaches a runner. Only `opened` posts a card, so
+  # a caller that maps more pull_request types does not repost. Without
+  # HOB_BOT_SLACK_TOKEN or dependabot_card_channel the called workflow ends
+  # with a notice or warning and posts nothing.
+  #
+  # Security: this job checks out nothing and runs nothing from the pull
+  # request, holds read-only permissions and receives the one Slack secret by
+  # name, never `inherit`. A run Dependabot triggers sees only Dependabot
+  # secrets, so HOB_BOT_SLACK_TOKEN must exist as a Dependabot secret too.
+
+  # Prep: turns the pull request list into a matrix. No checkout, no secret and
+  # no permissions; the inputs reach the script through env, never through the
+  # script text. On a pull_request event the list is the event's number only
+  # and the input is ignored. Anything but digits, a number of more than 9
+  # digits, 0, or more than 20 numbers fails the run here, before any Slack
+  # call.
+  dependabot_card_prs:
+    name: Parse Dependabot pull requests
+    if: >-
+      inputs.routine == 'dependabot-card'
+      && (github.event_name == 'workflow_dispatch'
+        || (github.event_name == 'pull_request'
+          && github.event.action == 'opened'
+          && github.event.pull_request.user.login == 'dependabot[bot]'))
+    permissions: {}
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    timeout-minutes: 5
+    outputs:
+      numbers: ${{ steps.parse.outputs.numbers }}
+    steps:
+      - name: Parse pull request numbers
+        id: parse
+        env:
+          INPUT: ${{ inputs.pr_numbers }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            raw="$EVENT_NUMBER"
+          else
+            raw="$INPUT"
+          fi
+          numbers=()
+          declare -A seen=()
+          IFS=', ' read -r -a items <<< "${raw//[$'\t\r\n']/ }"
+          for item in "${items[@]}"; do
+            [ -n "$item" ] || continue
+            if ! [[ "$item" =~ ^[0-9]+$ ]]; then
+              echo "::error::pr_numbers must be pull request numbers separated by commas or spaces."
+              exit 1
+            fi
+            if [ "${#item}" -gt 9 ]; then
+              echo "::error::pr_numbers must be pull request numbers of at most 9 digits."
+              exit 1
+            fi
+            item=$((10#$item))
+            if [ "$item" -eq 0 ]; then
+              echo "::error::pr_numbers must be pull request numbers greater than 0."
+              exit 1
+            fi
+            if [ -z "${seen[$item]:-}" ]; then
+              seen[$item]=1
+              numbers+=("$item")
+            fi
+          done
+          if [ "${#numbers[@]}" -eq 0 ]; then
+            echo "::error::pr_numbers is empty: name at least one pull request number."
+            exit 1
+          fi
+          if [ "${#numbers[@]}" -gt 20 ]; then
+            echo "::error::pr_numbers has ${#numbers[@]} numbers; the limit is 20."
+            exit 1
+          fi
+          json="["
+          for n in "${numbers[@]}"; do json+="\"$n\","; done
+          json="${json%,}]"
+          echo "numbers=$json" >> "$GITHUB_OUTPUT"
+
+  dependabot_card:
+    name: Post Dependabot card ${{ matrix.pr_number }}
+    needs: dependabot_card_prs
+    if: >-
+      inputs.routine == 'dependabot-card'
+      && (github.event_name == 'workflow_dispatch'
+        || (github.event_name == 'pull_request'
+          && github.event.action == 'opened'
+          && github.event.pull_request.user.login == 'dependabot[bot]'))
+    permissions:
+      contents: read
+      pull-requests: read
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        pr_number: ${{ fromJSON(needs.dependabot_card_prs.outputs.numbers) }}
+    uses: LerianStudio/shared-workflows-public/.github/workflows/dependabot-card.yml@v1
+    with:
+      pr_number: ${{ matrix.pr_number }}
+      channel: ${{ inputs.dependabot_card_channel }}
+      agent: ${{ inputs.dependabot_card_agent }}
+      version_updates_branch: ${{ inputs.dependabot_card_version_updates_branch }}
+      dry_run: ${{ inputs.dry_run }}
+    secrets:
+      HOB_BOT_SLACK_TOKEN: ${{ secrets.HOB_BOT_SLACK_TOKEN }}
