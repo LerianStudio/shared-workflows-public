@@ -1079,10 +1079,10 @@ jobs:
             tmp=$(mktemp)
             if jq --indent 2 --arg vk "$1" --arg key "$2" '
                 def addkey($k): if any(.[]; . == $k) then . elif . == sort then (. + [$k] | sort) else . + [$k] end;
-                ([($vk | split(".")[]) | ("properties", .)] + ["properties", "configmap", "propertyNames"]) as $pn
-                | if getpath($pn + ["enum"]) != null
-                  then setpath($pn + ["enum"]; getpath($pn + ["enum"]) | addkey($key))
-                  else setpath($pn + ["anyOf"]; getpath($pn + ["anyOf"]) | map(if has("enum") then .enum |= addkey($key) else . end))
+                ([($vk | split(".")[]) | ("properties", .)] + ["properties", "configmap", "propertyNames"]) as $names_path
+                | if getpath($names_path + ["enum"]) != null
+                  then setpath($names_path + ["enum"]; getpath($names_path + ["enum"]) | addkey($key))
+                  else setpath($names_path + ["anyOf"]; getpath($names_path + ["anyOf"]) | map(if has("enum") then .enum |= addkey($key) else . end))
                   end' "${SCHEMA_FILE}" > "$tmp" && [ -s "$tmp" ]; then
               cat "$tmp" > "${SCHEMA_FILE}"
               rm -f "$tmp"

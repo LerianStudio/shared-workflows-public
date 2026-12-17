@@ -178,8 +178,8 @@ check "a with on a variable bound to the component and a range over .configmap c
 # 4. schema_state / schema_allow
 SCHEMA_FILE="${WORK}/schema.json"
 write_schema() { # <values key> <propertyNames json>
-  jq -n --arg vk "$1" --argjson pn "$2" \
-    '{"$schema": "http://json-schema.org/draft-07/schema#", type: "object", properties: {($vk): {type: "object", properties: {image: {type: "object"}, configmap: {type: "object", description: "env", propertyNames: $pn, additionalProperties: {type: "string"}}}}, global: {type: "object"}}}' \
+  jq -n --arg vk "$1" --argjson property_names "$2" \
+    '{"$schema": "http://json-schema.org/draft-07/schema#", type: "object", properties: {($vk): {type: "object", properties: {image: {type: "object"}, configmap: {type: "object", description: "env", propertyNames: $property_names, additionalProperties: {type: "string"}}}}, global: {type: "object"}}}' \
     | jq --indent 2 . > "${SCHEMA_FILE}"
 }
 rm -f "${SCHEMA_FILE}"
