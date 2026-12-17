@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.36.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.0)
+
+✨ Features:
+- The `helm-update-chart` workflow now wires new env vars into charts that keep a marked ConfigMap at `templates/configmap.yaml`, including hyphenated values keys. Charts whose root ConfigMap passes `<key>.configmap` through a range, and directory-layout charts that already have a `values.schema.json`, also get the key added to that schema's allowlist. (#129, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.35.1...v1.36.0)
+
+---
+
 ## [1.35.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.35.1)
 
 🛠️ Fixes:
