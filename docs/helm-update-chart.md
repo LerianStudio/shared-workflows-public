@@ -51,7 +51,7 @@ A new variable the chart does not render and the run could not write is skipped 
 
 A skipped variable is still new to the chart, so it keeps the `feat` commit type and title and the `Attention` note: chart-bump-automerge does not treat the PR as a routine bump, and a person wires the variables in that PR before the merge. A sensitive variable is never written into a ConfigMap, and no `secret.yaml` is generated for a chart that keeps its manifests at the templates root (that directory would switch the next run to the `dir` scope).
 
-A new key renders from `<values_key>.configmap`. One an operator also sets through `<values_key>.extraEnvVars` renders twice (strict YAML rejects the duplicate); move it to `<values_key>.configmap`. The PR body carries that note whenever a variable was added.
+A new key renders from `<values_key>.configmap`. One an operator also sets through `<values_key>.extraEnvVars` renders twice (strict YAML rejects the duplicate); move it to `<values_key>.configmap`. The PR body carries that note whenever the run wrote a ConfigMap template line; a Secret line or a name only allowlisted in `values.schema.json` does not get it.
 
 **For chart authors.** To let this workflow wire a root ConfigMap, either keep one `  # Extra Env Vars` marker line in `templates/configmap.yaml`, read the component as `.Values.<key>` or `index .Values "<key>"`, and declare `<key>.configmap: {}` in `values.yaml`; or render `<key>.configmap` through a `range $key, $value := ...` that emits `{{ $key }}:`, with a `values.schema.json` that lists the allowed keys in `propertyNames.enum` in the `jq --indent 2` form. Do both and a marker line would duplicate the range, so use one.
 

@@ -810,12 +810,20 @@ if grep -qF "Added to the chart" <<< "${CARD}"; then flunk "card: passthrough va
 check "summary: the passthrough vars have their own line" grep -qF 'Settable through `streamingHub.configmap`' <<< "${SUMMARY}"
 check "summary: the table does not list them as new env vars" grep -qF '| streaming-hub | 1.1.0 | - |' <<< "${SUMMARY}"
 check "body: the table does not list them as new env vars" grep -qF '| streaming-hub | 1.1.0 | - |' <<< "${body}"
-check "body: the extraEnvVars note" grep -qF 'renders twice; move it to `<values key>.configmap`' <<< "${body}"
+if grep -qF 'renders twice' <<< "${body}"; then flunk "body: no extraEnvVars note for passthrough-only vars"; else pass "body: no extraEnvVars note for passthrough-only vars"; fi
 flowker_chart
 run_steps flowker '[{"name":"flowker","version":"1.1.0","values_key":"flowker","env_vars":{"NEW_FLAG":"on"}}]'
 run_reports flowker
+# shellcheck disable=SC2016 # the backticks are literal Markdown
+check "body: the extraEnvVars note for a ConfigMap template line" grep -qF 'renders twice; move it to `<values key>.configmap`' <<< "$(pr_body)"
 check "card: a template line is listed as added" grep -qF '*Added to the chart:* NEW_FLAG' <<< "${CARD}"
 if grep -qF "Settable through" <<< "${CARD}"; then flunk "card: no passthrough line without passthrough vars"; else pass "card: no passthrough line without passthrough vars"; fi
+hyphen_dir_chart
+printf '%s\n' 'apiVersion: v1' 'kind: Secret' 'metadata:' '  name: bc' 'data:' '  # Extra Secret Vars' > "${CH}/templates/bc-correios/secret.yaml"
+run_steps plugin-bc-correios '[{"name":"plugin-bc-correios","version":"1.1.0","values_key":"bc-correios","env_vars":{"API_TOKEN":"x"}}]'
+expect "secret-only: written to the Secret template" API_TOKEN "$(env_keys plugin-bc-correios)"
+check "secret-only: the Secret line is there" grep -qF 'API_TOKEN: {{ (index .Values "bc-correios").secrets.API_TOKEN' "${CH}/templates/bc-correios/secret.yaml"
+if grep -qF 'renders twice' <<< "$(pr_body)"; then flunk "body: no extraEnvVars note for a secret-only run"; else pass "body: no extraEnvVars note for a secret-only run"; fi
 
 # ---------------------------------------------------------------------------------------------
 # Renders (helm on PATH): the new key reaches the ConfigMap exactly once.

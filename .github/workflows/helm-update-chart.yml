@@ -1498,6 +1498,8 @@ jobs:
             # The vars of NEW_ENV_VARS this run made settable by allowing their name in
             # values.schema.json while the chart's ConfigMap template stayed as it was
             PASSTHROUGH_VARS="[]"
+            # The vars of NEW_ENV_VARS this run wrote into the component's Secret template
+            SECRET_VARS="[]"
             if [ "$COMP_ENV_VARS" != "{}" ] && [ "$COMP_ENV_VARS" != "null" ]; then
               # Template paths use VALUES_KEY (directory structure matches values.yaml keys)
               # Values references also use VALUES_KEY (values.yaml structure)
@@ -1536,6 +1538,7 @@ jobs:
                     if [ -f "${SECRET_FILE}" ] && [ -n "${REF}" ] && grep -q "# Extra Secret Vars" "${SECRET_FILE}"; then
                       sed -i "/# Extra Secret Vars/i\\  ${key}: {{ ${REF}.secrets.${key} | default \"${escaped_value}\" | b64enc | quote }}" "${SECRET_FILE}"
                       NEW_ENV_VARS=$(jq -c --arg k "$key" --arg v "$value" '. + {($k): $v}' <<< "$NEW_ENV_VARS")
+                      SECRET_VARS=$(jq -c --arg k "$key" '. + [$k]' <<< "$SECRET_VARS")
                     else
                       echo "::warning::Secret template not found or missing '# Extra Secret Vars' marker: ${SECRET_FILE} — skipping var ${key}"
                       SKIPPED_ENV_VARS=$(jq -c --arg k "$key" '. + {($k): "secret"}' <<< "$SKIPPED_ENV_VARS")
@@ -1560,7 +1563,8 @@ jobs:
               done < <(echo "$COMP_ENV_VARS" | jq -r 'to_entries[] | "\(.key)=\(.value)"')
             fi
             CHART_COMPONENTS=$(jq -c --argjson row "$row" --argjson env "$NEW_ENV_VARS" --argjson skipped "$SKIPPED_ENV_VARS" --argjson passthrough "$PASSTHROUGH_VARS" \
-              '. + [$row + {env_vars: $env, skipped_env_vars: $skipped, passthrough_env_vars: $passthrough}]' <<< "$CHART_COMPONENTS")
+              --argjson secret "$SECRET_VARS" \
+              '. + [$row + {env_vars: $env, skipped_env_vars: $skipped, passthrough_env_vars: $passthrough, secret_env_vars: $secret}]' <<< "$CHART_COMPONENTS")
 
             # Build updated components list for commit message
             if [ -n "$UPDATED_COMPONENTS" ]; then
@@ -1796,10 +1800,11 @@ jobs:
             .[] | select((.passthrough_env_vars // []) | length > 0)
             | "Settable through `\(.values_key // .name).configmap` (added to the values.schema.json allowlist; no chart default, rendered only when set): \(.passthrough_env_vars | join(", "))"
           ')
-          # Every new key is rendered from <key>.configmap: one that is also set through
-          # <key>.extraEnvVars would be rendered by both.
+          # A key written as a ConfigMap template line always renders from <key>.configmap:
+          # one that is also set through <key>.extraEnvVars would be rendered by both. Secret
+          # lines and allowlisted (passthrough) names render no such duplicate.
           EXTRA_ENV_NOTE=""
-          if [ "$(jq -r 'any(.[]; .env_vars != {})' <<< "${COMPONENTS}")" = "true" ]; then
+          if [ "$(jq -r 'any(.[]; ((.passthrough_env_vars // []) + (.secret_env_vars // [])) as $x | .env_vars | del(.[$x[]]) != {})' <<< "${COMPONENTS}")" = "true" ]; then
             EXTRA_ENV_NOTE="A new key that is also set through \`<values key>.extraEnvVars\` renders twice; move it to \`<values key>.configmap\`."
           fi
 
