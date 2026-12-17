@@ -1,5 +1,23 @@
 # Shared-workflows-public Changelog
 
+## [1.35.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.35.1)
+
+🛠️ Fixes:
+- When a newer chart update pull request supersedes an older one, the older one is no longer closed if it is a `feat(` change or has extra commits. It stays open with a comment, and the new pull request carries an Attention note so it is reviewed instead of auto-merged. (#128, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.35.0...v1.35.1)
+
+---
+
+## [1.35.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.35.0)
+
+✨ Features:
+- New optional `dependabot-card` routine in `routine.yml`, off by default. It runs only when named, and only on a manual run or for pull requests opened by `dependabot[bot]`. `dependabot-card.yml` can still be called directly, and callers that do not name the routine see no change. (#127, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.34.1...v1.35.0)
+
+---
+
 ## [1.34.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.34.0)
 
 ✨ Features:
