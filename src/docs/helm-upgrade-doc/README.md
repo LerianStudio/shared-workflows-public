@@ -5,7 +5,15 @@
   </tr>
 </table>
 
-Generates an `UPGRADE-X.Y.md` guide for any Helm chart release using OpenRouter or Anthropic AI and opens a PR. Detects the version bump type (patch, minor, major) from the release tag, builds a structured diff of `values.yaml` and templates, uses existing upgrade docs as few-shot examples, and opens a signed PR with the generated file. Skips generation when the doc already exists — safe to re-run on subsequent pushes.
+Generates an `UPGRADE-X.Y.md` guide for any Helm chart release using OpenRouter or Anthropic AI and opens a PR. Detects the version bump type (patch, minor, major) from the release tag, builds a structured diff of `values.yaml`, templates and `values.schema.json` (with a computed summary of what the schema change lets an operator set), uses existing upgrade docs as few-shot examples, and opens a signed PR with the generated file. Skips generation when the doc already exists — safe to re-run on subsequent pushes.
+
+## Schema changes
+
+Helm validates release values against `values.schema.json` on every install and upgrade, so a release that changes only the schema still changes what an operator can set. `scripts/schema-changes.sh OLD NEW` prints one bullet per change: names added to or removed from a `propertyNames` enum or pattern (a `propertyNames` rule whose names cannot be read is reported as changed, with a pointer to the raw diff), a key restriction introduced or lifted, `additionalProperties: false` added or removed on a block both schemas have, declared keys added or removed, value enums that changed or were added to an existing key, keys added to an unconditional `required` list of a block the old schema already had (not under if/then/else, not, anyOf or oneOf), and the schema file added or removed. Values under `default`, `examples`, `const` and `enum` are data and are never read as rules.
+
+The prompt carries that summary and the raw schema diff (first 300 lines). With the summary it says how to read the paths (`<any>` is an `additionalProperties` entry, `[]` an array item) and that the list covers only key-level changes: type, default, min/max and description changes are not listed, so the model reads them in the raw diff. When the diff is not empty but the summary is, the prompt says it was not summarised and points to the raw diff. The `values.yaml` at the new version (first 400 lines) is sent only when a key became required, so the model can tell whether the chart already sets it.
+
+After generation, a guard looks up the last path segment of every key in the summary, and every value in a "now allows" or "no longer allows" line, in the guide (not the full path and not the sentence around it). When a segment is missing it inserts a `## Values Schema Changes` section before `## Preview changes before upgrading` and emits a `::warning::`. The prompt forbids calling the upgrade a no-op when the schema diff is not empty; if the guide still says "no-op", "no configuration changes", "no new configuration" or "no config changes", a `::warning::` flags it for review and the text is left as the model wrote it. The prompt and the request body are passed to the model client through temporary files, so a large diff does not hit the Linux limit on the size of one command-line argument.
 
 ## Inputs
 

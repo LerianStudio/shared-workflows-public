@@ -1,0 +1,198 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Usage: schema-changes.sh OLD_SCHEMA NEW_SCHEMA
+#
+# Prints one markdown bullet per change in what a chart's values.schema.json lets an
+# operator set, or nothing when that did not change. A missing or empty file stands for
+# "no schema". Helm validates release values against this file on every install and
+# upgrade, so a release that changes only the schema still changes the chart's contract.
+#
+# Reported, per values path (schema `properties` nesting, `[]` for array items):
+#   - names added to or removed from a `propertyNames` enum, also inside anyOf/oneOf
+#   - `propertyNames` patterns added or removed (anyOf/oneOf alternatives)
+#   - a `propertyNames` restriction introduced or lifted; a `propertyNames` rule whose names and
+#     patterns cannot be read (maxLength, format, $ref, not...) is reported only as changed
+#   - `additionalProperties: false` added to or removed from a block both schemas have
+#   - keys declared under `properties` added or removed (outermost path only)
+#   - values added to or removed from an `enum` of allowed values, or an `enum` added to a key
+#     the old schema already had
+#   - keys added to a `required` array of a block the old schema already had: a release fails
+#     `helm upgrade` only if neither the chart values.yaml nor the release values set them
+# Rules under if/then/else, not, anyOf/oneOf, contains or dependencies are conditional or negated,
+# so `required` and value enums there are not reported (propertyNames alternatives inside are).
+# Values under default, examples, const and enum are data, not schema, and are never read as rules.
+# Everything else in the schema reaches the guide only through its raw diff.
+# Valid JSON never makes this script fail: a node that cannot be indexed reads as absent.
+
+old_file=${1:?old schema file}
+new_file=${2:?new schema file}
+
+read_schema() {
+  if [ -s "$1" ]; then cat "$1"; else echo 'null'; fi
+}
+
+jq -rn \
+  --argjson cap 40 \
+  --slurpfile o <(read_schema "$old_file") \
+  --slurpfile n <(read_schema "$new_file") '
+  # Schema path -> values path: properties.a.properties.b -> a.b, items -> [],
+  # additionalProperties -> <any>; anyOf/oneOf/allOf (and their index), if/then/else are transparent.
+  def vpath:
+    reduce .[] as $s ({out: [], take: false, skip: false};
+      if .take then .out += [$s | tostring] | .take = false
+      elif .skip then .skip = false
+      elif $s == "properties" or $s == "patternProperties" then .take = true
+      elif $s == "anyOf" or $s == "oneOf" or $s == "allOf" then .skip = true
+      elif $s == "items" then
+        (if (.out | length) > 0 then .out[(.out | length) - 1] += "[]" else .out = ["[]"] end)
+      elif $s == "additionalProperties" then .out += ["<any>"]
+      elif $s == "definitions" or $s == "$defs" then .out = ["#" + $s] | .take = true
+      else . end)
+    | .out | join(".");
+
+  # True when a schema path goes through a keyword that makes what it holds conditional or negated
+  # (if/then/else, not, anyOf/oneOf, contains, dependencies): a `required` or `enum` there is not an
+  # unconditional rule on the values, so it is not reported.
+  def conditional:
+    (reduce .[] as $s ({take: false, skip: false, c: false};
+      if .take then .take = false
+      elif .skip then .skip = false
+      elif $s == "properties" or $s == "patternProperties" or $s == "definitions" or $s == "$defs" then .take = true
+      elif $s == "dependentSchemas" or $s == "dependencies" then .c = true | .take = true
+      elif $s == "anyOf" or $s == "oneOf" then .c = true | .skip = true
+      elif $s == "allOf" then .skip = true
+      elif $s == "if" or $s == "then" or $s == "else" or $s == "not" or $s == "contains" then .c = true
+      else . end)) | .c;
+
+  # True when a schema path goes through a keyword that holds data (default, examples, const, enum):
+  # what is under it is a value, not a rule. A property named "default" is still schema.
+  def in_data:
+    (reduce .[] as $s ({take: false, d: false};
+      if .d then .
+      elif .take then .take = false
+      elif $s == "properties" or $s == "patternProperties" or $s == "definitions" or $s == "$defs" or $s == "dependentSchemas" or $s == "dependencies" then .take = true
+      elif $s == "default" or $s == "examples" or $s == "const" or $s == "enum" then .d = true
+      else . end)) | .d;
+
+  # getpath that reads null when an intermediate node is a boolean, string, number or array that
+  # cannot take the key.
+  def sget($p): try getpath($p) catch null;
+
+  # True when the last element of a schema path is a property (or definition) name, not a keyword:
+  # a property literally named "properties" or "additionalProperties" is a name.
+  def is_name:
+    (reduce .[] as $s ({take: false, skip: false, name: false};
+      if .take then .take = false | .name = true
+      elif .skip then .skip = false | .name = false
+      elif $s == "properties" or $s == "patternProperties" or $s == "definitions" or $s == "$defs" or $s == "dependentSchemas" or $s == "dependencies" then .take = true | .name = false
+      elif $s == "anyOf" or $s == "oneOf" or $s == "allOf" then .skip = true | .name = false
+      else .name = false end)) | .name;
+
+  def under_property_names: any(.[]; . == "propertyNames");
+
+  # Paths under definitions/$defs are not values paths: their changes reach the guide through the raw diff.
+  def visible: startswith("#") | not;
+
+  # Object nodes whose path ends in the keyword $kw (not a property that happens to carry that name).
+  def keyword_paths($kw):
+    [paths(objects) | select(length > 0 and .[-1] == $kw and (is_name | not))];
+
+  # { "<values path>": {names: [...], patterns: [...], nodes: [...]} } for every propertyNames node.
+  def accepted:
+    . as $root
+    | reduce (keyword_paths("propertyNames") | map(select((conditional | not) and (in_data | not)))[]) as $p ({};
+        ($root | getpath($p)) as $pnode
+        | ($p[:-1] | vpath) as $k
+        | if ($k | visible) and $pnode != {} then
+            .[$k].names += [($pnode.enum[]?), ($pnode.anyOf, $pnode.oneOf | .[]? | objects | .enum[]?) | tostring]
+            | .[$k].patterns += [($pnode.pattern?), ($pnode.anyOf, $pnode.oneOf | .[]? | objects | .pattern?) | strings]
+            | .[$k].nodes += [$pnode]
+          else . end);
+
+  # No name and no pattern could be read from the propertyNames rule.
+  def unreadable: (.names | length) == 0 and (.patterns | length) == 0;
+
+  # Every values path that has a schema node (a block the schema describes).
+  def vnodes: [""] + [paths(objects) | select(in_data | not) | vpath | select(visible)] | unique;
+
+  # { "<values path>": true } for every block that sets additionalProperties to false.
+  def strict:
+    . as $root
+    | reduce ([paths(. == false) | select(length > 0 and .[-1] == "additionalProperties" and (is_name | not) and (conditional | not) and (in_data | not))][]) as $p ({};
+        ($p[:-1] | vpath) as $k
+        | if ($k | visible) then .[$k] = true else . end);
+
+  # Values paths declared under `properties`.
+  def declared:
+    [paths(objects) | select(length > 1 and .[-2] == "properties" and (under_property_names | not) and (in_data | not)) | vpath | select(visible)] | unique;
+
+  # { "<values path>": [allowed values] } for every value enum outside propertyNames.
+  def allowed:
+    . as $root
+    | reduce ([paths(arrays) | select(length > 0 and .[-1] == "enum" and (under_property_names | not) and (conditional | not) and (.[:-1] | in_data | not))][]) as $p ({};
+        ($p[:-1] | vpath) as $k
+        | if ($k | visible) then .[$k] += [$root | getpath($p)[] | tojson] else . end);
+
+  # Drop paths whose parent is in the same list: a new block is reported once, not per leaf.
+  def outermost: . as $all | map(select(. as $x | any($all[]; . as $p | $p != $x and ($x | startswith($p + ".") or startswith($p + "["))) | not));
+
+  def shown: if . == "" then "(root)" else . end;
+
+  def fmt: map("`\(.)`") | (if length > $cap then .[:$cap] + ["and \(length - $cap) more"] else . end) | join(", ");
+
+  ($o[0]) as $old | ($n[0]) as $new
+  | if $old == null and $new == null then empty
+    elif $old == null then "- The chart now ships a values.schema.json file: Helm validates release values against it on install and upgrade"
+    elif $new == null then "- The chart no longer ships a values.schema.json file: Helm stops validating release values"
+    else
+      ($old | accepted) as $oa | ($new | accepted) as $na
+      | ($old | vnodes) as $on | ($new | vnodes) as $nn
+      | ([$oa, $na | keys[]] | unique) as $keys
+      # A name a propertyNames line already reports is not repeated as a declared key.
+      | [$keys[] as $k | (($na[$k].names // []) - ($oa[$k].names // []))[] | (if $k == "" then "" else "\($k)." end) + .] as $acc_new
+      | [$keys[] as $k | (($oa[$k].names // []) - ($na[$k].names // []))[] | (if $k == "" then "" else "\($k)." end) + .] as $acc_gone
+      | ( $keys[] as $key
+          | $oa[$key] as $ob | $na[$key] as $nb | ($key | shown) as $k
+          | "- `\($k)` changed the rule for which key names it accepts (see the raw diff)" as $neutral
+          | if $nb == null then
+              (if any($nn[]; . == $key) then "- `\($k)` no longer restricts which keys it accepts" else empty end)
+            elif $ob == null or ($ob | unreadable) then
+              if ($nb | unreadable) then
+                (if $ob == null or $ob.nodes != $nb.nodes then $neutral else empty end)
+              elif ($nb.names | length) == 0 then
+                "- `\($k)` now accepts only keys matching: \($nb.patterns | fmt); any other key fails validation"
+              else
+                "- `\($k)` now accepts only the keys its schema lists (\($nb.names | length) \(if ($nb.names | length) == 1 then "name" else "names" end)\(if ($nb.patterns | length) > 0 then ", plus keys matching \($nb.patterns | fmt)" else "" end)); any other key fails validation"
+              end
+            elif ($nb | unreadable) then $neutral
+            else
+              (($nb.names - $ob.names) | select(length > 0) | "- `\($k)` now accepts: \(fmt)"),
+              (($ob.names - $nb.names) | select(length > 0) | "- `\($k)` no longer accepts: \(fmt) (values that still set them fail validation)"),
+              (($nb.patterns - $ob.patterns) | select(length > 0) | "- `\($k)` now accepts keys matching: \(fmt)"),
+              (($ob.patterns - $nb.patterns) | select(length > 0) | "- `\($k)` no longer accepts keys matching: \(fmt)")
+            end ),
+        ( ($old | strict) as $os | ($new | strict) as $ns
+          | ([$os, $ns | keys[]] | unique)[] as $key
+          | select(any($on[]; . == $key) and any($nn[]; . == $key))
+          | ($key | shown) as $k
+          | (if ($ns[$key] // false) and (($os[$key] // false) | not) then "- `\($k)` now rejects keys its schema does not declare"
+             elif ($os[$key] // false) and (($ns[$key] // false) | not) then "- `\($k)` now accepts keys its schema does not declare"
+             else empty end) ),
+        ( (($new | declared) - ($old | declared) - $acc_new) | outermost | select(length > 0) | "- Keys the schema now declares: \(fmt)" ),
+        ( (($old | declared) - ($new | declared) - $acc_gone) | outermost | select(length > 0) | "- Keys the schema no longer declares: \(fmt)" ),
+        ( ($new | paths(arrays) | select(length > 0 and .[-1] == "required" and (under_property_names | not) and (conditional | not) and (in_data | not))) as $p
+          | select(($old | sget($p[:-1]) | type) == "object")
+          | ($p[:-1] | vpath) as $k
+          | select($k | visible)
+          | ($old | sget($p)) as $oreq
+          | (($new | getpath($p) | map(tostring)) - (if ($oreq | type) == "array" then ($oreq | map(tostring)) else [] end)) as $add
+          | select($add | length > 0)
+          | "- `\($k | shown)` now requires: \($add | fmt) (a release fails validation only if neither the chart values.yaml nor the release values set them)" ),
+        ( ($old | allowed) as $oe | ($new | allowed) as $ne
+          | ([$oe, $ne | keys[]] | unique)[] as $key
+          | select($ne[$key] != null and ($oe[$key] != null or any($on[]; . == $key)))
+          | ($key | shown) as $l
+          | (($ne[$key] - ($oe[$key] // [])) | select(length > 0) | "- `\($l)` now allows: \(fmt)"),
+            ((($oe[$key] // []) - $ne[$key]) | select(length > 0) | "- `\($l)` no longer allows: \(fmt) (values that still use them fail validation)") )
+    end'

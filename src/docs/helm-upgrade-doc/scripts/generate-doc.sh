@@ -23,10 +23,49 @@ if [ -f "$DOC_FILE" ]; then
   exit 0
 fi
 
+# Scratch files: the prompt and the request body can pass 128 KiB, the most one argument may hold
+# on Linux (E2BIG), so they travel through files, never through argv.
+WORK_TMP=$(mktemp -d)
+trap 'rm -rf "$WORK_TMP"' EXIT
+
 # Diff between previous tag and current tag
 CHART_DIFF=$(git diff "${PREV_TAG}".."${CURRENT_TAG}" -- "${CHART_PATH}/Chart.yaml" 2>/dev/null || true)
 VALUES_DIFF=$(git diff "${PREV_TAG}".."${CURRENT_TAG}" -- "${CHART_PATH}/values.yaml" 2>/dev/null | head -400 || true)
 TEMPLATE_DIFF=$(git diff "${PREV_TAG}".."${CURRENT_TAG}" -- "${CHART_PATH}/templates/" 2>/dev/null | head -300 || true)
+SCHEMA_FILE="${CHART_PATH}/values.schema.json"
+SCHEMA_DIFF=$(git diff "${PREV_TAG}".."${CURRENT_TAG}" -- "$SCHEMA_FILE" 2>/dev/null | head -300 || true)
+
+# Helm validates release values against values.schema.json on every install and upgrade, so a
+# release that changes only the schema (a key added to a propertyNames allowlist, say) still
+# changes what an operator can set. The model gets the raw diff plus this computed summary,
+# and the guard after generation adds any line of the summary the guide left out.
+SCHEMA_CHANGES=""
+if [ -n "$SCHEMA_DIFF" ]; then
+  SCHEMA_TMP="${WORK_TMP}/schema"
+  mkdir -p "$SCHEMA_TMP"
+  git show "${PREV_TAG}:${SCHEMA_FILE}" > "${SCHEMA_TMP}/old.json" 2>/dev/null || : > "${SCHEMA_TMP}/old.json"
+  git show "${CURRENT_TAG}:${SCHEMA_FILE}" > "${SCHEMA_TMP}/new.json" 2>/dev/null || : > "${SCHEMA_TMP}/new.json"
+  if ! SCHEMA_CHANGES=$(bash "$(dirname "${BASH_SOURCE[0]}")/schema-changes.sh" "${SCHEMA_TMP}/old.json" "${SCHEMA_TMP}/new.json"); then
+    echo "::warning::Could not parse ${SCHEMA_FILE} at ${PREV_TAG} or ${CURRENT_TAG}; the guide gets its raw diff only"
+    SCHEMA_CHANGES=""
+  fi
+  if [ -n "$SCHEMA_CHANGES" ]; then
+    printf '📐 values.schema.json changes:\n%s\n' "$SCHEMA_CHANGES"
+  fi
+fi
+
+# What the model is told about the summary: the lines themselves with how to read them and what
+# they leave out, "None." only when the schema did not change, and a pointer to the raw diff when
+# it changed in ways the summary does not list.
+if [ -n "$SCHEMA_CHANGES" ]; then
+  # shellcheck disable=SC2016  # literal backticks, nothing to expand
+  SCHEMA_NOTE='Reading the paths: `<any>` is an additionalProperties entry (any key the parent accepts), `[]` is an array item. This list covers only key-level changes (keys accepted, declared, required or allowed, and restrictions on them). Type, default, min/max and description changes are not listed: read the raw diff above for them.'
+  SCHEMA_SUMMARY="${SCHEMA_CHANGES}"$'\n\n'"${SCHEMA_NOTE}"
+elif [ -n "$SCHEMA_DIFF" ]; then
+  SCHEMA_SUMMARY="Not summarised: read the raw diff above (type, min/max, default and description changes are not listed here)"
+else
+  SCHEMA_SUMMARY="None."
+fi
 
 # Liquid guard: charts.lerian.studio is built by GitHub Pages (Jekyll 3.10), which runs
 # Liquid over every .md, so Helm template snippets ({{ ... }}) in a guide warn or, when
@@ -66,6 +105,17 @@ if [ "$CHART_NAME" = "plugin-access-manager" ] || [ "$CHART_NAME" = "otel-collec
 else
   PACKAGE_NAME="${CHART_NAME}-helm"
 fi
+
+# The values.yaml at the new version is sent only when a key became required: that is the one
+# case where the model must know whether the chart already sets the key. Every other prompt
+# stays as it was.
+NEW_VALUES_SECTION=""
+if grep -q 'now requires' <<< "$SCHEMA_CHANGES"; then
+  NEW_VALUES=$(git show "${CURRENT_TAG}:${CHART_PATH}/values.yaml" 2>/dev/null | head -400 || true)
+  NEW_VALUES_SECTION=$(printf 'VALUES.YAML AT v%s (first 400 lines, sent because a key became required):\n%s' "$NEW_VERSION" "$NEW_VALUES")
+  # Added outside the substitution, which would strip the blank line that ends the section.
+  NEW_VALUES_SECTION+=$'\n\n'
+fi
 UPGRADE_CMD="helm upgrade ${CHART_NAME} oci://registry-1.docker.io/lerianstudio/${PACKAGE_NAME} --version ${NEW_VERSION} -n ${CHART_NAME}"
 DIFF_CMD="helm diff upgrade ${CHART_NAME} oci://registry-1.docker.io/lerianstudio/${PACKAGE_NAME} --version ${NEW_VERSION} -n ${CHART_NAME}"
 
@@ -82,16 +132,29 @@ if [ -n "$README_ARGS" ]; then
   DIFF_CMD="helm diff upgrade ${README_ARGS} --version ${NEW_VERSION}"
 fi
 
-# Build the full prompt via jq to handle special characters safely
-PROMPT=$(jq -rn \
+# Build the full prompt via jq to handle special characters safely. The large pieces go in as
+# files (printf is a builtin, so no argument limit applies), byte for byte what the variables hold.
+printf '%s' "$CHART_DIFF"         > "${WORK_TMP}/CHART_DIFF.txt"
+printf '%s' "$VALUES_DIFF"        > "${WORK_TMP}/VALUES_DIFF.txt"
+printf '%s' "$TEMPLATE_DIFF"      > "${WORK_TMP}/TEMPLATE_DIFF.txt"
+printf '%s' "$SCHEMA_DIFF"        > "${WORK_TMP}/SCHEMA_DIFF.txt"
+printf '%s' "$SCHEMA_SUMMARY"     > "${WORK_TMP}/SCHEMA_SUMMARY.txt"
+printf '%s' "$NEW_VALUES_SECTION" > "${WORK_TMP}/NEW_VALUES_SECTION.txt"
+printf '%s' "$EXAMPLES"           > "${WORK_TMP}/EXAMPLES.txt"
+PROMPT_FILE="${WORK_TMP}/prompt.txt"
+REQUEST_FILE="${WORK_TMP}/request.json"
+jq -jn \
   --arg cn    "$CHART_NAME" \
   --arg bv    "$BASE_VERSION" \
   --arg nv    "$NEW_VERSION" \
   --arg bt    "$BUMP_TYPE" \
-  --arg cdiff "$CHART_DIFF" \
-  --arg vdiff "$VALUES_DIFF" \
-  --arg tdiff "$TEMPLATE_DIFF" \
-  --arg ex    "$EXAMPLES" \
+  --rawfile cdiff "${WORK_TMP}/CHART_DIFF.txt" \
+  --rawfile vdiff "${WORK_TMP}/VALUES_DIFF.txt" \
+  --rawfile tdiff "${WORK_TMP}/TEMPLATE_DIFF.txt" \
+  --rawfile sdiff "${WORK_TMP}/SCHEMA_DIFF.txt" \
+  --rawfile schg  "${WORK_TMP}/SCHEMA_SUMMARY.txt" \
+  --rawfile nvals "${WORK_TMP}/NEW_VALUES_SECTION.txt" \
+  --rawfile ex    "${WORK_TMP}/EXAMPLES.txt" \
   --arg tl    "$TITLE_LINE" \
   --arg sh    "$SECTION_HINT" \
   --arg cmd   "$UPGRADE_CMD" \
@@ -102,6 +165,9 @@ PROMPT=$(jq -rn \
    "CHART.YAML DIFF:\n\($cdiff)\n\n" +
    "VALUES.YAML DIFF (first 400 lines):\n\($vdiff)\n\n" +
    "TEMPLATE FILE CHANGES:\n\($tdiff)\n\n" +
+   "VALUES.SCHEMA.JSON DIFF (first 300 lines):\n\($sdiff)\n\n" +
+   "VALUES.SCHEMA.JSON CHANGES (computed from the schema at both versions):\n\($schg)\n\n" +
+   "\($nvals)" +
    "EXISTING UPGRADE DOCS (mandatory reference for format, depth, and writing style):\n\($ex)\n\n" +
    "INSTRUCTIONS:\n" +
    "1. The first line must be exactly: \($tl)\n" +
@@ -119,6 +185,7 @@ PROMPT=$(jq -rn \
    "   - Every bash, helm, or kubectl command (including examples, migration steps, and suggestions) must be inside a ```bash code block — never inline as plain text\n" +
    "   - Every YAML snippet (values overrides, configmap data, secret data, resource specs) must be inside a ```yaml code block — never inline as plain text\n" +
    "   - For every new environment variable added (in values.yaml, ConfigMap, or Deployment templates): list it with its key, default value, and a brief description of what it controls\n" +
+   "   - Helm validates values against values.schema.json on every install and upgrade, so each line of VALUES.SCHEMA.JSON CHANGES is a configuration change even when values.yaml and the templates did not change: cover every line in a ## Configuration Reference section, naming every key exactly as listed. A key from a \"now accepts\" line that appears only in the schema changes (not in the values.yaml or template diffs) has no value set by the chart: say so and show where to set it. A key from a \"Keys the schema now declares\" line may already be set in values.yaml: do not state a default or call it new unless the values.yaml diff shows it. Never invent a default or a description. A \"now requires\" key fails an upgrade only when neither the values.yaml at v\($nv) nor the release values set it: if that values.yaml sets it, say no action is needed; otherwise tell the operator to set it. A \"rejects keys its schema does not declare\" line means a key the schema does not list now fails validation: tell the operator to check the release values for such keys. A \"changed the rule for which key names it accepts\" line has no key list: read the rule in the raw diff\n" +
    "4. The second-to-last section must always be:\n## Preview changes before upgrading\n```bash\n\($diff)\n```\n> **Note:** Requires the [helm-diff plugin](https://github.com/databus23/helm-diff). Install with: `helm plugin install https://github.com/databus23/helm-diff`\n\n" +
    "5. The final section must always be:\n## Command to upgrade\n```bash\n\($cmd)\n```\n" +
    "6. Heading and ToC rules:\n" +
@@ -128,14 +195,14 @@ PROMPT=$(jq -rn \
    "   - Group related changes under one ## section with ### subsections instead of creating a separate ## per field\n" +
    "7. This is a Helm chart upgrade guide — all operator instructions must use Helm (values overrides, helm upgrade flags). Never suggest kubectl commands to apply, patch, or create resources directly. If a new secret or config value is required, instruct the operator to set it via values.yaml or --set, not via kubectl.\n" +
    "8. The entire document must be written in English — no exceptions.\n" +
-   "9. Base content ONLY on what the diffs show. Do not invent changes not in the diff.\n" +
-   "10. Output ONLY the markdown content. Do not wrap output in code fences."')
+   "9. Base content ONLY on what the diffs show. Do not invent changes not in the diff. Never call the upgrade a no-op, or say it has no configuration changes, when VALUES.SCHEMA.JSON DIFF is not empty.\n" +
+   "10. Output ONLY the markdown content. Do not wrap output in code fences."' > "$PROMPT_FILE"
 
 if [ -n "${ANTHROPIC_API_KEY:-}" ]; then
   echo "🤖 Using Anthropic API (claude-sonnet-4-6)"
-  REQUEST_BODY=$(jq -n \
-    --arg prompt "$PROMPT" \
-    '{model: "claude-sonnet-4-6", max_tokens: 8000, messages: [{role: "user", content: $prompt}]}')
+  jq -n \
+    --rawfile prompt "$PROMPT_FILE" \
+    '{model: "claude-sonnet-4-6", max_tokens: 8000, messages: [{role: "user", content: $prompt}]}' > "$REQUEST_FILE"
 
   HTTP_CODE=$(curl -s -w "%{http_code}" --max-time 180 --connect-timeout 10 \
     -o /tmp/upgrade_doc_response.json \
@@ -143,17 +210,17 @@ if [ -n "${ANTHROPIC_API_KEY:-}" ]; then
     -H "content-type: application/json" \
     -H "x-api-key: $ANTHROPIC_API_KEY" \
     -H "anthropic-version: 2023-06-01" \
-    -d "$REQUEST_BODY")
+    --data-binary "@${REQUEST_FILE}")
 
   PROVIDER="Anthropic"
   CONTENT_EXPR='.content[0].text // empty'
 
 elif [ -n "${OPENROUTER_API_KEY:-}" ]; then
   echo "🤖 Using OpenRouter ($OPENAI_MODEL)"
-  REQUEST_BODY=$(jq -n \
+  jq -n \
     --arg model  "$OPENAI_MODEL" \
-    --arg prompt "$PROMPT" \
-    '{model: $model, messages: [{role: "user", content: $prompt}], temperature: 0.3, max_tokens: 8000}')
+    --rawfile prompt "$PROMPT_FILE" \
+    '{model: $model, messages: [{role: "user", content: $prompt}], temperature: 0.3, max_tokens: 8000}' > "$REQUEST_FILE"
 
   HTTP_CODE=$(curl -s -w "%{http_code}" --max-time 180 --connect-timeout 10 \
     -o /tmp/upgrade_doc_response.json \
@@ -162,7 +229,7 @@ elif [ -n "${OPENROUTER_API_KEY:-}" ]; then
     -H "Authorization: Bearer $OPENROUTER_API_KEY" \
     -H "HTTP-Referer: https://github.com/${GITHUB_REPOSITORY}" \
     -H "X-Title: Helm Upgrade Doc" \
-    -d "$REQUEST_BODY")
+    --data-binary "@${REQUEST_FILE}")
 
   PROVIDER="OpenRouter"
   CONTENT_EXPR='.choices[0].message.content // empty'
@@ -193,6 +260,47 @@ if echo "$FIRST_LINE" | grep -q '^```'; then
 fi
 
 CONTENT=$(printf '%s\n' "$CONTENT" | strip_liquid_raw)
+
+# Schema guard: a values.schema.json change the guide left out is added in a section written
+# here, above the preview section. Each backticked key in the summary is looked up by its last
+# dotted segment, so a path the model wrote as YAML (streamingHub:/configmap:) still counts.
+# Regex patterns and the (root) marker are not keys and are skipped.
+if [ -n "$SCHEMA_CHANGES" ]; then
+  SCHEMA_MISSING=false
+  # shellcheck disable=SC2016  # literal backticks, nothing to expand
+  SCHEMA_NAMES=$({ grep -oE '`[^`]+`' <<< "$SCHEMA_CHANGES" || true; } | tr -d '`"' | sort -u)
+  while IFS= read -r name; do
+    name=${name//\[\]/}
+    if [ -z "$name" ] || [ "$name" = "(root)" ]; then continue; fi
+    if grep -qE '[][^$\\()*+?|{}]' <<< "$name"; then continue; fi
+    segment=${name##*.}
+    if [ "$segment" = "<any>" ] && [ "$name" != "$segment" ]; then
+      name=${name%.*}
+      segment=${name##*.}
+    fi
+    if ! grep -qF -- "$segment" <<< "$CONTENT"; then
+      SCHEMA_MISSING=true
+      break
+    fi
+  done <<< "$SCHEMA_NAMES"
+  if [ "$SCHEMA_MISSING" = true ]; then
+    echo "::warning::The generated guide left out values.schema.json changes; adding them"
+    # shellcheck disable=SC2016  # literal backticks, nothing to expand
+    SCHEMA_SECTION=$(printf '## Values Schema Changes\n\nHelm validates release values against `values.schema.json` on every install and upgrade. Between v%s and v%s it changed:\n\n%s' "$BASE_VERSION" "$NEW_VERSION" "$SCHEMA_CHANGES")
+    CONTENT=$(SCHEMA_SECTION="$SCHEMA_SECTION" awk '
+      !toc && /^- \*\*\[Preview changes before upgrading\]/ { print "- **[Values Schema Changes](#values-schema-changes)**"; toc = 1 }
+      !done && /^## Preview changes before upgrading/ { print ENVIRON["SCHEMA_SECTION"]; print ""; done = 1 }
+      { print }
+      END { if (!done) { print ""; print ENVIRON["SCHEMA_SECTION"] } }' <<< "$CONTENT")
+  fi
+fi
+
+# The prompt forbids calling a schema change a no-op, but the model can still do it: flag the
+# wording for review, the text itself is left as the model wrote it.
+if [ -n "$SCHEMA_DIFF" ] && grep -qiE 'no-op|no configuration changes|no new configuration|no config changes' <<< "$CONTENT"; then
+  echo "::warning::values.schema.json changed, but the generated guide may describe the upgrade as a no-op or as having no configuration changes; review it before merging"
+fi
+
 if printf '%s' "$CONTENT" | grep -qE '\{\{|\{%'; then
   CONTENT=$(printf '<!-- {%% raw %%} -->\n%s\n<!-- {%% endraw %%} -->' "$CONTENT")
 fi

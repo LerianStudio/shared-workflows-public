@@ -5,7 +5,7 @@
   </tr>
 </table>
 
-Reusable workflow that automatically generates an `UPGRADE-X.Y.md` operator guide after any Helm chart release. Triggered by stable tag pushes (e.g. `midaz-v6.5.0`, `plugin-br-pix-direct-jd-v2.2.9`), it extracts the chart name and version directly from the tag, diffs the chart between the previous stable tag and the current one, generates a structured upgrade guide via AI, and opens a PR for ops team review. Pre-release tags (`-beta`, `-rc`, `-alpha`, `-dev`, `-snapshot`) are automatically skipped.
+Reusable workflow that automatically generates an `UPGRADE-X.Y.md` operator guide after any Helm chart release. Triggered by stable tag pushes (e.g. `midaz-v6.5.0`, `plugin-br-pix-direct-jd-v2.2.9`), it extracts the chart name and version directly from the tag, diffs the chart between the previous stable tag and the current one, generates a structured upgrade guide via AI, and opens a PR with the guide. Pre-release tags (`-beta`, `-rc`, `-alpha`, `-dev`, `-snapshot`) are automatically skipped.
 
 ## Features
 
@@ -13,9 +13,10 @@ Reusable workflow that automatically generates an `UPGRADE-X.Y.md` operator guid
 - **Auto-detection**: Extracts chart name and version from the tag (`plugin-br-pix-direct-jd-v2.2.9` → chart `plugin-br-pix-direct-jd`, version `2.2.9`)
 - **Multi-provider AI**: Supports Anthropic API (`claude-sonnet-4-6`) or OpenRouter with configurable model
 - **Bump-aware content**: Major includes Breaking Changes and Deployment Scenarios; minor includes Features and Configuration Reference; patch includes Fixes only
-- **Rich diffs**: Full `values.yaml` diff (400 lines), full `templates/` diff (300 lines) with before/after YAML blocks
+- **Rich diffs**: `values.yaml` diff (400 lines), `templates/` diff (300 lines) with before/after YAML blocks, and the `values.schema.json` diff (300 lines) with a computed summary of what it changes for the operator
+- **Schema-aware**: Helm validates release values against `values.schema.json` on every install and upgrade, so a release that changes only the schema still changes what an operator can set. The guide gets the schema changes: the prompt carries a computed summary and the raw diff and forbids calling the upgrade a no-op when the schema changed, a dedicated `## Values Schema Changes` section is inserted when the model leaves keys out, and a warning flags no-op wording that remains
 - **Few-shot consistency**: Loads the 2 most recent existing docs as style and format reference
-- **PR with review**: Opens a PR against the default branch — no auto-merge, requires ops team review
+- **PR with review**: Opens a PR against the default branch. The workflow itself does not merge it: it waits for review unless the caller repository runs [chart-bump-merge](chart-bump-merge.md) with `docs_automerge_enabled: true`
 - **Slack notification**: Notifies the ops team in Slack with the PR title and a direct review link
 - **Idempotent**: Skips generation if the target doc already exists
 - **GPG signing**: All commits are signed
@@ -143,9 +144,10 @@ permissions:
 2. **Detect version** — Parses the tag (`<chart-name>-v<version>`) to extract chart name and version; resolves the previous stable tag by scanning git history (skipping pre-release tags); computes bump type (major/minor/patch)
 3. **Skip pre-releases** — Tags matching `-beta`, `-rc`, `-alpha`, `-dev`, or `-snapshot` exit immediately with `bump_type=none`
 4. **Check idempotency** — Skips generation if `UPGRADE-X.Y.md` already exists in `<charts_root>/<chart>/<docs_subdir>/`
-5. **Build diffs** — Runs `git diff <prev_tag>..<current_tag>` for `Chart.yaml` (full), `values.yaml` (first 400 lines), and `templates/` (first 300 lines)
+5. **Build diffs** — Runs `git diff <prev_tag>..<current_tag>` for `Chart.yaml` (full), `values.yaml` (first 400 lines), `templates/` (first 300 lines) and `values.schema.json` (first 300 lines). When the schema changed, `schema-changes.sh` also computes a summary at both tags: names added to or removed from a `propertyNames` enum or pattern (a rule whose names cannot be read is reported as changed), a key restriction introduced or lifted, `additionalProperties: false` added or removed on a block both schemas have, declared keys added or removed, value enums that changed or were added to an existing key, keys added to an unconditional `required` list of a block the old schema already had (not under if/then/else, not, anyOf or oneOf), and the schema file added or removed. Values under `default`, `examples`, `const` and `enum` are data and are not read as rules. The summary lists only key-level changes: type, min/max, default and description changes reach the model through the raw diff only, and the prompt says so; when the schema changed but the summary is empty, the prompt says "Not summarised" and points to the raw diff. When a key was added to a `required` list, the `values.yaml` at the new version (first 400 lines) is also sent so the model can tell whether the chart already sets it; no other prompt carries it
 6. **Load few-shot examples** — Reads the 2 most recent `UPGRADE-*.md` files from the docs directory as format and style reference
-7. **Call AI** — Sends a structured prompt to Anthropic or OpenRouter; parses the response and strips any outer markdown wrapper
+7. **Call AI** — Sends a structured prompt to Anthropic or OpenRouter (the prompt and the request body go through temporary files, so a large diff does not hit the Linux limit on one command-line argument); parses the response and strips any outer markdown wrapper. The prompt explains the summary paths (`<any>` is an `additionalProperties` entry, `[]` an array item), asks for every line of the schema summary to be covered in a Configuration Reference section and forbids calling the upgrade a no-op when the schema diff is not empty
+   After the response, a guard looks up the last path segment of every key in the summary, and every value in a "now allows" or "no longer allows" line, in the guide (not the full path and not the sentence around it). If one segment is missing, it inserts a `## Values Schema Changes` section (and its ToC line) before `## Preview changes before upgrading` and emits a `::warning::`. A second check emits a `::warning::` when the schema diff is not empty and the guide says "no-op", "no configuration changes", "no new configuration" or "no config changes"; it does not edit the text
 8. **Write doc** — Saves the file to `<charts_root>/<chart>/<docs_subdir>/UPGRADE-X.Y.md`, creating the directory if needed
 9. **Open PR** — Commits (GPG-signed) and pushes to a new branch `release/upgrade-doc-<chart>-v<version>`, then opens a PR against the default branch for review
 10. **Notify Slack** — Sends a message to the ops channel with the PR title and a direct review link (skipped if Slack secrets are not set)
