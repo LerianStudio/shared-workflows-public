@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.36.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.1)
+
+🛠️ Fixes:
+- When several components of a chart share a new env var, the components that have no ConfigMap of their own are now always listed under "Env Vars Not Wired". Before, some of them were dropped depending on the order of the payload. (#130, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.36.0...v1.36.1)
+
+---
+
 ## [1.36.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.0)
 
 ✨ Features:
