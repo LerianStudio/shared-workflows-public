@@ -1876,6 +1876,75 @@ jobs:
           SOURCE_REF: ${{ steps.payload.outputs.source_ref }}
         run: |
 
+          # Older open update PRs for the same chart and major version line are looked up
+          # BEFORE the new PR exists, once. Cross-major PRs are left alone: 1.x and 2.x release
+          # lines can be open simultaneously. Fail closed: if a major cannot be derived, or the
+          # listing fails, nothing is closed, no note is added and the PR is still created.
+          # An older PR is kept open when its title starts with feat( or it has more than one
+          # commit: the first means new environment variable work, the second that someone added
+          # work to a bot PR (a bot update PR has exactly one commit). The sender only diffs the
+          # previous stable tag, so the newer update may lack that work: the kept PR is flagged
+          # and the new one gets a note so it does not merge as a routine bump. An older PR for
+          # the very same source ref is a duplicate dispatch and is closed only when the new PR
+          # is also feat( and the older one has a single commit. The repository is GITHUB_REPOSITORY
+          # (the caller, where checkout and gh pr create operate), the listing is one GraphQL call
+          # asking only for what is needed (gh pr list would expand commits and hit the node limit).
+          KEEP_PRS=""
+          CLOSE_PRS=""
+          # shellcheck disable=SC2016 # GraphQL variables, not shell ones
+          LIST_QUERY='query($owner: String!, $name: String!, $base: String!) { repository(owner: $owner, name: $name) { pullRequests(first: 100, states: OPEN, baseRefName: $base, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { number headRefName title commits { totalCount } } } } }'
+          NEW_MAJOR=$(echo "${SOURCE_REF}" | sed -nE 's/^v?([0-9]+)\..*/\1/p')
+          if [ -z "${NEW_MAJOR}" ]; then
+            echo "::warning::Skipping superseded PR cleanup: could not derive major from SOURCE_REF='${SOURCE_REF}'"
+          elif OPEN_PRS_JSON=$(
+            gh api graphql -f owner="${GITHUB_REPOSITORY%%/*}" -f name="${GITHUB_REPOSITORY#*/}" \
+              -f base="${BASE_BRANCH}" -f query="${LIST_QUERY}"
+          ) && [ -n "${OPEN_PRS_JSON}" ] && OPEN_UPDATE_PRS=$(
+            echo "${OPEN_PRS_JSON}" | jq -r '(.data.repository.pullRequests.nodes | if type == "array" then . else error("unexpected listing") end)[] | "\(.number) \(.headRefName) \(if .commits.totalCount > 1 then "keep" elif (.title | startswith("feat(")) then "feat" else "close" end)"'
+          ); then
+            while read -r OLD_NUM OLD_HEAD OLD_KIND; do
+              [ -z "${OLD_NUM}" ] && continue
+              [ "${OLD_HEAD}" = "${BRANCH_NAME}" ] && continue
+              case "${OLD_HEAD}" in
+                "update/${CHART}/"*) ;;
+                *) continue ;;
+              esac
+              OLD_SUFFIX="${OLD_HEAD#"update/${CHART}/"}"
+              OLD_MAJOR=$(echo "${OLD_SUFFIX}" | sed -nE 's/^v?([0-9]+)\..*/\1/p')
+              if [ -z "${OLD_MAJOR}" ] || [ "${OLD_MAJOR}" != "${NEW_MAJOR}" ]; then
+                continue
+              fi
+              # Same source ref re-dispatched: the older single-commit PR is a duplicate, not extra work.
+              # Only when the new PR is itself a feat( one: otherwise the older one may hold env work.
+              if [ "${OLD_KIND}" = "feat" ] && [ "${OLD_SUFFIX%-*}" = "${SOURCE_REF}" ] && [ "${PR_TITLE#feat(}" != "${PR_TITLE}" ]; then
+                OLD_KIND="close"
+              fi
+              if [ "${OLD_KIND}" != "close" ]; then
+                KEEP_PRS="${KEEP_PRS}${OLD_NUM} ${OLD_HEAD}"$'\n'
+              else
+                CLOSE_PRS="${CLOSE_PRS}${OLD_NUM} ${OLD_HEAD}"$'\n'
+              fi
+            done <<< "${OPEN_UPDATE_PRS}"
+          else
+            echo "::warning::Failed to list open PRs for supersession cleanup"
+          fi
+
+          if [ -n "${KEEP_PRS}" ]; then
+            KEEP_REFS=""
+            while read -r OLD_NUM OLD_HEAD; do
+              [ -z "${OLD_NUM}" ] && continue
+              KEEP_REFS="${KEEP_REFS:+${KEEP_REFS}, }#${OLD_NUM}"
+            done <<< "${KEEP_PRS}"
+            KEEP_NOTE="> **Attention** — an older update PR for this chart line is still open: ${KEEP_REFS}. It carries environment variable changes or extra commits that this update may not. "
+            KEEP_NOTE="${KEEP_NOTE}Port them into this PR, or merge in order, before merging this one."
+            # Place the note above the footer separator so it is not missed.
+            awk -v note="${KEEP_NOTE}" '
+              !done && $0 == "---" { print note; print ""; done = 1 }
+              { print }
+              END { if (!done) { print ""; print note } }
+            ' /tmp/pr_body.md > /tmp/pr_body.new && mv /tmp/pr_body.new /tmp/pr_body.md
+          fi
+
           # Push the branch
           git push -u origin "${BRANCH_NAME}"
 
@@ -1889,41 +1958,24 @@ jobs:
           echo "PR created: ${PR_URL}"
           echo "pr_url=${PR_URL}" >> "$GITHUB_OUTPUT"
 
-          # Supersede older open update PRs for the same chart and major version line.
-          # Cross-major PRs are kept: 1.x and 2.x release lines can be open simultaneously.
-          # Fail closed: if a major cannot be derived on either side, nothing is closed.
-          NEW_MAJOR=$(echo "${SOURCE_REF}" | sed -nE 's/^v?([0-9]+)\..*/\1/p')
-          if [ -z "${NEW_MAJOR}" ]; then
-            echo "::warning::Skipping superseded PR cleanup: could not derive major from SOURCE_REF='${SOURCE_REF}'"
-            exit 0
-          fi
-
-          # Best-effort: a transient listing failure must not fail the job after the PR exists.
-          if ! OPEN_UPDATE_PRS=$(
-            gh pr list --base "${BASE_BRANCH}" --state open --limit 100 \
-              --json number,headRefName --jq '.[] | "\(.number) \(.headRefName)"'
-          ); then
-            echo "::warning::Failed to list open PRs for supersession cleanup"
-            exit 0
-          fi
-
+          # Kept PRs stay open with a pointer to the newer one. Best-effort.
           while read -r OLD_NUM OLD_HEAD; do
             [ -z "${OLD_NUM}" ] && continue
-            [ "${OLD_HEAD}" = "${BRANCH_NAME}" ] && continue
-            case "${OLD_HEAD}" in
-              "update/${CHART}/"*) ;;
-              *) continue ;;
-            esac
-            OLD_MAJOR=$(echo "${OLD_HEAD#"update/${CHART}/"}" | sed -nE 's/^v?([0-9]+)\..*/\1/p')
-            if [ -z "${OLD_MAJOR}" ] || [ "${OLD_MAJOR}" != "${NEW_MAJOR}" ]; then
-              continue
-            fi
+            echo "Keeping PR #${OLD_NUM} (${OLD_HEAD}): it carries environment variable changes or extra commits"
+            gh pr comment "${OLD_NUM}" \
+              --body "A newer update for this chart line is ${PR_URL}. This PR stays open because it carries environment variable changes or extra commits the newer update may not. Close it by hand once its changes are on the base branch." \
+              || echo "::warning::Failed to comment on PR #${OLD_NUM}"
+          done <<< "${KEEP_PRS}"
+
+          # Everything else for the same chart and major is superseded.
+          while read -r OLD_NUM OLD_HEAD; do
+            [ -z "${OLD_NUM}" ] && continue
             echo "Closing superseded PR #${OLD_NUM} (${OLD_HEAD})"
             gh pr close "${OLD_NUM}" \
               --comment "Superseded by ${PR_URL}." \
               --delete-branch \
               || echo "::warning::Failed to close superseded PR #${OLD_NUM}"
-          done <<< "${OPEN_UPDATE_PRS}"
+          done <<< "${CLOSE_PRS}"
 
       - name: Summary
         env:
