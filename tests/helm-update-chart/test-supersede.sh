@@ -3,8 +3,8 @@
 # stub `gh` and `git` executables first on PATH, and asserts how older open update PRs
 # are treated: a same-chart, same-major single-commit fix( PR is closed with --delete-branch, a feat(
 # PR or one with extra commits (environment variable work) is commented and kept open while the new PR
-# body gets an Attention note naming it, and cross-major, other-chart PRs, a failed
-# listing and an underivable major leave everything alone. Requires bash, jq and
+# body gets an Attention note naming it, a failed comment on a kept PR only warns, and
+# cross-major, other-chart PRs, a failed listing and an underivable major leave everything alone. Requires bash, jq and
 # mikefarah/yq v4.
 set -euo pipefail
 
@@ -31,6 +31,8 @@ printf '%s\n' \
   '  "api graphql")' \
   '    if [ "${LIST_FAIL:-}" = "1" ]; then exit 1; fi' \
   '    cat "${LISTING}" ;;' \
+  '  "pr comment")' \
+  '    if [ "${COMMENT_FAIL:-}" = "1" ]; then exit 1; fi ;;' \
   '  "pr create")' \
   '    while [ $# -gt 0 ]; do' \
   '      if [ "$1" = "--body-file" ]; then cp "$2" "${CREATED_BODY}"; fi' \
@@ -56,7 +58,7 @@ run_step() {
   : > "${WORK}/output"
   RC=0
   PATH="${WORK}/bin:${PATH}" CALLS="${WORK}/calls" LISTING="${WORK}/listing.json" \
-    CREATED_BODY="${WORK}/created_body.md" LIST_FAIL="${3:-}" GITHUB_OUTPUT="${WORK}/output" \
+    CREATED_BODY="${WORK}/created_body.md" LIST_FAIL="${3:-}" COMMENT_FAIL="${COMMENT_FAIL:-}" GITHUB_OUTPUT="${WORK}/output" \
     GITHUB_REPOSITORY=example/chart-repo CHART=plugin-crm BRANCH_NAME=update/plugin-crm/v2.4.0 BASE_BRANCH=main \
     PR_TITLE="${NEW_TITLE:-fix(plugin-crm): update worker}" SOURCE_REF="$1" \
     bash -e "${WORK}/step.sh" > "${WORK}/stdout" 2>&1 || RC=$?
@@ -185,5 +187,14 @@ if [ "${RC}" = 0 ] && called "gh pr create" && ! called "gh pr close" && ! calle
   && ! grep -q Attention "${WORK}/created_body.md" && grep -q '::warning::' "${WORK}/stdout"; then
   pass "(o) empty listing output is a failed listing and still creates the PR"
 else flunk "(o) empty listing output is a failed listing and still creates the PR"; fi
+
+# (p) commenting on a kept PR fails: only warns, the job stays green, pr_url is set and the
+# fix( PR is still closed
+COMMENT_FAIL=1 run_step v2.4.0 "[${FEAT},${FIX}]"
+if [ "${RC}" = 0 ] && called "gh pr comment 11 " && called "gh pr close 10 " \
+  && grep -q '::warning::Failed to comment on PR #11' "${WORK}/stdout" \
+  && grep -q '^pr_url=https://example.test/pull/99$' "${WORK}/output"; then
+  pass "(p) a failed comment on a kept PR warns and the rest of the step still runs"
+else flunk "(p) a failed comment on a kept PR warns and the rest of the step still runs"; fi
 
 exit "${fail}"
