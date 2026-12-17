@@ -458,6 +458,7 @@ jobs:
           VALUES_FILE="${CHARTS_PATH}/${CHART}/values.yaml"
           CHART_FILE="${CHARTS_PATH}/${CHART}/Chart.yaml"
           TEMPLATES_BASE="${CHARTS_PATH}/${CHART}/templates"
+          SCHEMA_FILE="${CHARTS_PATH}/${CHART}/values.schema.json"
 
           # Debug: show components file content
           echo "DEBUG: Components file content:"
@@ -595,13 +596,34 @@ jobs:
           # no such dir) plus the body of every named template they reach, comments dropped.
           # A helper the component never includes does not count, so a var that only a
           # library chart knows about is still added and flagged.
+          # With $2 = root (the component is wired through a root templates/configmap.yaml) the
+          # files are every template of the chart except those under a subdirectory named after
+          # another component's values key (flowker keeps its worker under templates/worker/):
+          # the component's workloads can live in subdirectories such as templates/all/.
           COMPONENT_RENDERED=$(mktemp)
           COMPONENT_HELPERS=$(mktemp)
           load_component_render() {
-            local dir="${TEMPLATES_BASE}/$1"
+            local dir="${TEMPLATES_BASE}/$1" f rel top
             local files=()
+            local -A other=()
             if [ -d "$dir" ]; then
               mapfile -t files < <(find "$dir" -type f)
+            elif [ "${2:-}" = root ]; then
+              for f in "${TEMPLATES_BASE}"/*/; do
+                [ -d "$f" ] || continue
+                top=$(basename "$f")
+                if is_component_key "$top"; then
+                  other[$top]=1
+                fi
+              done
+              while IFS= read -r f; do
+                rel="${f#"${TEMPLATES_BASE}"/}"
+                top="${rel%%/*}"
+                if [ "$top" != "$rel" ] && [ -n "${other[$top]:-}" ]; then
+                  continue
+                fi
+                files+=("$f")
+              done < <(find "${TEMPLATES_BASE}" -type f ! -name '_*')
             else
               mapfile -t files < <(find "${TEMPLATES_BASE}" -maxdepth 1 -type f ! -name '_*')
             fi
@@ -623,16 +645,726 @@ jobs:
             grep -qE "(^|[^A-Za-z0-9_])$1([^A-Za-z0-9_]|$)" "${COMPONENT_RENDERED}"
           }
 
+          # The template expression that reads values key $1: .Values.<key> for dotted
+          # identifiers, (index .Values "<key>") for a hyphenated one (.Values.<a-b> does not
+          # parse). Returns 1 for a key neither form can reference; call it as
+          # REF=$(values_ref "$KEY" || true).
+          values_ref() {
+            local vk="$1"
+            local plain='^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$'
+            local hyphenated='^[A-Za-z0-9_-]+$'
+            if [[ "$vk" =~ $plain ]]; then
+              printf '.Values.%s' "$vk"
+            elif [[ "$vk" =~ $hyphenated ]]; then
+              printf '(index .Values "%s")' "$vk"
+            else
+              return 1
+            fi
+          }
+
+          # Escapes the characters an extended regex treats as special.
+          re_escape() {
+            printf '%s' "$1" | sed -e 's#[][\.*^$+?(){}|]#\\&#g'
+          }
+
+          # True when var name $1 looks like a credential: the same test the chart-standard lint
+          # applies to a ConfigMap key (isTemplateSecretKey), so a key this workflow writes into
+          # a plain ConfigMap never fails that lint.
+          is_credential_like() {
+            local n
+            n=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -d '_.-')
+            case "$n" in
+              *existingsecret* | *secretname* | *secretkeyref* | *secretkeyname | *passwordkey | automountserviceaccounttoken)
+                return 1 ;;
+            esac
+            case "$n" in
+              *password* | *pass | *privatekey* | *secret* | *apikey* | *accesskey* | *erlang* | *cookie*)
+                return 0 ;;
+              *token)
+                case "$n" in
+                  *refresh* | *lifetime*) return 1 ;;
+                esac
+                return 0 ;;
+            esac
+            return 1
+          }
+
+          # The template text on stdin with every action that spans lines folded onto one line,
+          # so a range clause or condition split over lines is read as one.
+          join_actions() {
+            awk '
+              {
+                buf = (buf == "" ? $0 : buf " " $0)
+                t = buf
+                o = gsub(/[{][{]/, "&", t)
+                t = buf
+                c = gsub(/[}][}]/, "&", t)
+                if (o > c) next
+                print buf
+                buf = ""
+              }
+              END { if (buf != "") print buf }'
+          }
+
+          # What template file $1 does with the ConfigMap values of values key $2, read from its
+          # text without comments. Prints one word per line:
+          #   ranges       the file iterates over or emits the whole <key>.configmap map: a range, a
+          #                toYaml (as an argument or a pipeline stage), or a range / toYaml over the
+          #                dot of a with block bound to it; directly or through a $var bound to an
+          #                expression that names it. Passing the map to include or dict for a
+          #                single-key lookup is not that
+          #   passthrough  such a range has two variables and its body emits "{{ $k }}:" with the
+          #                key variable
+          #   regex        that body matches keys with a regex function
+          #   guard        that body applies a condition to the key variable other than a negated
+          #                hasPrefix / hasSuffix literal or a negated hasKey lookup (positive
+          #                hasPrefix, has, eq, ne, contains, or, an else branch, a derived variable)
+          #   prefix:<s>   (suffix:<s>) a negated hasPrefix (hasSuffix) literal guard on the key
+          #                variable: a key it matches is never rendered
+          configmap_scan() {
+            strip_comments "$1" | join_actions | VK="$2" awk '
+              function esc(s,   i, c, o) {
+                o = ""
+                for (i = 1; i <= length(s); i++) {
+                  c = substr(s, i, 1)
+                  if (index("[]\\.^$*+?(){}|/", c)) o = o "\\" c; else o = o c
+                }
+                return o
+              }
+              function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+              function names_cm(s,   v) {
+                if (s ~ p1 || s ~ p2 || s ~ p3 || s ~ p4 || s ~ p5 || s ~ p6 || s ~ p7 || s ~ p8 || s ~ p9 || s ~ p10) return 1
+                for (v in compvar) if (s ~ ("[$]" v "([.]configmap|[ ]+\"configmap\")([^A-Za-z0-9_]|$)")) return 1
+                for (v in cmvar) if (s ~ ("[$]" v "([^A-Za-z0-9_]|$)")) return 1
+                if ((compdot[depth] || compdotB[depth]) && s ~ /(^|[^A-Za-z0-9_.$)"])[.]configmap([^A-Za-z0-9_.]|$)/) return 1
+                return 0
+              }
+              # True when the parenthesis that opens s closes at its last character.
+              function outer_paren(s,   i, c, d) {
+                if (substr(s, 1, 1) != "(") return 0
+                d = 0
+                for (i = 1; i <= length(s); i++) {
+                  c = substr(s, i, 1)
+                  if (c == "(") d++
+                  else if (c == ")") {
+                    d--
+                    if (d == 0) return i == length(s)
+                  }
+                }
+                return 0
+              }
+              # s without enclosing parentheses and a trailing "| default dict" / "| default (dict)".
+              function norm(s,   prev) {
+                s = trim(s)
+                while (1) {
+                  prev = s
+                  if (outer_paren(s)) s = trim(substr(s, 2, length(s) - 2))
+                  sub(/[ \t]*[|][ \t]*default[ \t]+dict[ \t]*$/, "", s)
+                  sub(/[ \t]*[|][ \t]*default[ \t]+[(]dict[)][ \t]*$/, "", s)
+                  s = trim(s)
+                  if (s == prev) return s
+                }
+              }
+              # True when s is exactly the component: .Values.<key> or index .Values "<key>".
+              function strict_comp(s,   v) {
+                s = norm(s)
+                if (s ~ pcs) return 1
+                for (v in compvarS) if (s == "$" v) return 1
+                return 0
+              }
+              # Sets the dot flags of block depth d from the operand of its with (evaluated in the
+              # scope around the block, where the dot is still the outer one).
+              function set_dot(expr, d,   e, v) {
+                depth = d - 1
+                e = trim(expr)
+                cmdot[d] = is_cm(e) ? 1 : 0
+                cmdotS[d] = strict_cm(e) ? 1 : 0
+                compdot[d] = strict_comp(e) ? 1 : 0
+                compdotB[d] = 0
+                if (e ~ /^[$][A-Za-z_][A-Za-z0-9_]*$/) {
+                  v = substr(e, 2)
+                  if (v in compvar) compdotB[d] = 1
+                }
+                depth = d
+              }
+              # True when s IS the ConfigMap map of the component, not an expression that merely
+              # mentions it: .Values.<key>.configmap, (index .Values "<key>").configmap,
+              # (.Values.<key>).configmap or an index / get of "configmap", a $var bound to one of
+              # those, $comp.configmap, the dot of a with bound to the map, or .configmap with the
+              # dot on the component; each optionally followed by | default dict. A sub-key such as
+              # .configmap.annotations is not the map.
+              function strict_cm(s,   v) {
+                s = norm(s)
+                if (s ~ pcm) return 1
+                for (v in cmvarS) if (s == "$" v) return 1
+                for (v in compvarS) if (s == "$" v ".configmap" || s ~ ("^index +[$]" v " +\"configmap\"$")) return 1
+                if (s == "." && cmdotS[depth]) return 1
+                if (s == ".configmap" && compdot[depth]) return 1
+                return 0
+              }
+              # The first argument of a function call: the text after the function name.
+              function first_arg(t,   i, c, d) {
+                t = trim(t)
+                if (substr(t, 1, 1) == "(") {
+                  d = 0
+                  for (i = 1; i <= length(t); i++) {
+                    c = substr(t, i, 1)
+                    if (c == "(") d++
+                    else if (c == ")") {
+                      d--
+                      if (d == 0) {
+                        i++
+                        while (i <= length(t) && substr(t, i, 1) ~ /[A-Za-z0-9_.]/) i++
+                        return substr(t, 1, i - 1)
+                      }
+                    }
+                  }
+                  return t
+                }
+                match(t, /^[^ \t|)]*/)
+                return substr(t, 1, RLENGTH)
+              }
+              function is_cm(s) { return names_cm(s) || (trim(s) == "." && cmdot[depth]) }
+              function mentions_key(s) { return s ~ kmention }
+              # True when the condition c puts a requirement on the key variable that is not a
+              # negated literal prefix / suffix or a negated hasKey lookup; records the former.
+              function other_condition(c,   t, g, lit) {
+                if (!mentions_key(c)) return 0
+                if (c ~ /(^|[^A-Za-z0-9_])or([^A-Za-z0-9_]|$)/) return 1
+                t = c
+                while (match(t, gprefix)) {
+                  g = substr(t, RSTART, RLENGTH)
+                  t = substr(t, 1, RSTART - 1) " " substr(t, RSTART + RLENGTH)
+                  lit = g
+                  sub(/^[^"]*"/, "", lit)
+                  sub(/".*$/, "", lit)
+                  if (lit == "") return 1
+                  guards[(g ~ /hasPrefix/ ? "prefix:" : "suffix:") lit] = 1
+                }
+                while (match(t, ghaskey)) t = substr(t, 1, RSTART - 1) " " substr(t, RSTART + RLENGTH)
+                if (mentions_key(t)) return 1
+                if (t ~ /(^|[^A-Za-z0-9_])not([^A-Za-z0-9_]|$)/) return 1
+                return 0
+              }
+              BEGIN {
+                e = esc(ENVIRON["VK"])
+                p1 = "[.]Values[.]" e "[.]configmap([^A-Za-z0-9_.]|$)"
+                p2 = "index [.]Values \"" e "\"[)]?[.]configmap([^A-Za-z0-9_.]|$)"
+                p3 = "index [(]?index [.]Values \"" e "\"[)]? +\"configmap\""
+                p4 = "index [.]Values[.]" e " +\"configmap\""
+                p5 = "index [.]Values \"" e "\" +\"configmap\""
+                p6 = "[(][.]Values[.]" e "[)][.]configmap([^A-Za-z0-9_.]|$)"
+                p7 = "dig[ \t]+\"" e "\"[ \t]+\"configmap\""
+                p8 = "dig[ \t]+\"configmap\"[^|}]*[.]Values[.]" e "([^A-Za-z0-9_.]|$)"
+                p9 = "get[ \t]+[(]?(index [.]Values \"" e "\"|[.]Values[.]" e ")[)]?[ \t]+\"configmap\""
+                p10 = "[.]Values[.]" e "[ \t]*[|][ \t]*dig[ \t]+\"configmap\""
+                pcs = "^([.]Values[.]" e "|index [.]Values \"" e "\")$"
+                pcm = "^([.]Values[.]" e "[.]configmap|[(]index [.]Values \"" e "\"[)][.]configmap|[(][.]Values[.]" e "[)][.]configmap"
+                pcm = pcm "|index [.]Values \"" e "\" +\"configmap\"|index [.]Values[.]" e " +\"configmap\""
+                pcm = pcm "|index [(]index [.]Values \"" e "\"[)] +\"configmap\""
+                dd = "([(]dict[)]|dict)"
+                pcm = pcm "|dig[ \t]+\"" e "\"[ \t]+\"configmap\"[ \t]+" dd "[ \t]+[.]Values"
+                pcm = pcm "|dig[ \t]+\"configmap\"[ \t]+" dd "[ \t]+([.]Values[.]" e "|[(]index [.]Values \"" e "\"[)])"
+                pcm = pcm "|([.]Values[.]" e "|[(]index [.]Values \"" e "\"[)])[ \t]*[|][ \t]*dig[ \t]+\"configmap\"[ \t]+" dd
+                pcm = pcm "|get[ \t]+[(]?(index [.]Values \"" e "\"|[.]Values[.]" e ")[)]?[ \t]+\"configmap\")$"
+                pc = "[(]?index [.]Values \"" e "\"[)]?([^A-Za-z0-9_.]|$)|[.]Values[.]" e "([^A-Za-z0-9_.]|$)"
+              }
+              {
+                line = $0
+                gsub(/[$][.]Values/, ".Values", line)
+                while (match(line, /[{][{]([^}]|[}][^}])*[}][}]/)) {
+                  act = substr(line, RSTART, RLENGTH)
+                  line = substr(line, RSTART + RLENGTH)
+                  body = act
+                  sub(/^[{][{]-?[ \t]*/, "", body)
+                  sub(/[ \t]*-?[}][}]$/, "", body)
+                  split(body, w, /[ \t]+/)
+                  word = w[1]
+                  if (word != "range" && match(body, /[$][A-Za-z_][A-Za-z0-9_]*[ \t]*:?=[ \t]*/)) {
+                    rhs = substr(body, RSTART + RLENGTH)
+                    nm = substr(body, RSTART + 1, RLENGTH - 1)
+                    sub(/[ \t]*:?=.*$/, "", nm)
+                    if (names_cm(rhs)) cmvar[nm] = 1
+                    else if (rhs ~ pc) compvar[nm] = 1
+                    if (strict_cm(rhs)) cmvarS[nm] = 1
+                    else delete cmvarS[nm]
+                    if (strict_comp(rhs)) compvarS[nm] = 1
+                    else delete compvarS[nm]
+                    if (inr && mentions_key(rhs)) bad = 1
+                  }
+                  # the whole map written out: toYaml <map>, <map> | toYaml
+                  t = body
+                  while (match(t, /(must)?[tT]oYaml[ \t]+/)) {
+                    t = substr(t, RSTART + RLENGTH)
+                    if (is_cm(first_arg(t))) ranges = 1
+                  }
+                  if (match(body, /[|][ \t]*(must)?[tT]oYaml/)) {
+                    if (is_cm(substr(body, 1, RSTART - 1))) ranges = 1
+                  }
+                  if (inr) {
+                    if (body ~ /(^|[^A-Za-z0-9_])(must)?[rR]egex[A-Za-z]*/) regex = 1
+                    if (word == "if" || word == "with") {
+                      cond = body
+                      sub(/^[A-Za-z]+[ \t]*/, "", cond)
+                      if (other_condition(cond)) bad = 1
+                    } else if (word == "else") {
+                      if (ifkey[depth]) bad = 1
+                      if (w[2] == "if" || w[2] == "with") {
+                        cond = body
+                        sub(/^else[ \t]+[A-Za-z]+[ \t]*/, "", cond)
+                        if (mentions_key(cond)) bad = 1
+                        if (w[2] == "with") set_dot(cond, depth)
+                      }
+                    }
+                    if (trim(body) == keyvar && substr(line, 1, 1) == ":") emits = 1
+                  }
+                  if (word == "end") {
+                    if (inr && depth == rdepth) inr = 0
+                    depth--
+                  } else if (word == "range") {
+                    clause = body
+                    sub(/^range[ \t]+/, "", clause)
+                    expr = clause
+                    nv = 0
+                    kv = ""
+                    ci = index(clause, ":=")
+                    if (ci) {
+                      nv = split(substr(clause, 1, ci - 1), vs, /,/)
+                      kv = trim(vs[1])
+                      expr = substr(clause, ci + 2)
+                    }
+                    over = is_cm(trim(expr))
+                    strict = strict_cm(trim(expr))
+                    depth++
+                    cmdot[depth] = 0
+                    cmdotS[depth] = 0
+                    compdot[depth] = 0
+                    compdotB[depth] = 0
+                    ifkey[depth] = 0
+                    if (over) ranges = 1
+                    if (strict) {
+                      if (nv == 2 && !inr) {
+                        inr = 1
+                        rdepth = depth
+                        keyvar = kv
+                        kmention = "(^|[^A-Za-z0-9_$])" esc(kv) "([^A-Za-z0-9_]|$)"
+                        gprefix = "not[ \t]*[(][ \t]*has(Prefix|Suffix)[ \t]+\"[^\"]*\"[ \t]+" esc(kv) "[ \t]*[)]"
+                        ghaskey = "not[ \t]*[(][ \t]*hasKey[ \t]+[^ \t()]+[ \t]+" esc(kv) "[ \t]*[)]"
+                        cand = 1
+                      }
+                    }
+                  } else if (word == "with") {
+                    expr = body
+                    sub(/^with[ \t]+/, "", expr)
+                    depth++
+                    set_dot(expr, depth)
+                    ifkey[depth] = (inr && mentions_key(expr)) ? 1 : 0
+                  } else if (word == "if") {
+                    cond = body
+                    sub(/^if[ \t]*/, "", cond)
+                    depth++
+                    cmdot[depth] = cmdot[depth - 1]
+                    cmdotS[depth] = cmdotS[depth - 1]
+                    compdot[depth] = compdot[depth - 1]
+                    compdotB[depth] = compdotB[depth - 1]
+                    ifkey[depth] = (inr && mentions_key(cond)) ? 1 : 0
+                  } else if (word == "define" || word == "block") {
+                    depth++
+                    cmdot[depth] = 0
+                    cmdotS[depth] = 0
+                    compdot[depth] = 0
+                    compdotB[depth] = 0
+                    ifkey[depth] = 0
+                  }
+                }
+              }
+              END {
+                if (ranges) print "ranges"
+                if (cand && emits) print "passthrough"
+                if (regex) print "regex"
+                if (bad) print "guard"
+                for (g in guards) print g
+              }'
+          }
+
+          # True when a range iterates over <values key $2>.configmap in template file $1. Broad
+          # on purpose: any such range may emit a key a template line also emits.
+          configmap_ranges_values() {
+            configmap_scan "$1" "$2" | grep -qx ranges
+          }
+
+          # True when template file $1 renders every <values key $2>.configmap key through a
+          # two-variable range that emits "{{ $k }}:", so any key an operator sets reaches the
+          # ConfigMap without a template line. Prints the negated hasPrefix/hasSuffix literal guards
+          # the range applies (prefix:<s> / suffix:<s>): a key one of them excludes is never
+          # rendered. A range whose body uses a regex function, or puts any other condition on the
+          # key variable, is not a passthrough: the name alone does not say what it renders.
+          configmap_passthrough() {
+            local out
+            out=$(configmap_scan "$1" "$2")
+            grep -qx passthrough <<< "$out" || return 1
+            ! grep -qx regex <<< "$out" || return 1
+            ! grep -qx guard <<< "$out" || return 1
+            grep -E '^(prefix|suffix):' <<< "$out" || true
+            return 0
+          }
+
+          # True when a prefix:/suffix: guard in $2 excludes var $1.
+          key_excluded_by_guard() {
+            local key="$1" g
+            while IFS= read -r g; do
+              case "$g" in
+                prefix:*) [[ "$key" == "${g#prefix:}"* ]] && return 0 ;;
+                suffix:*) [[ "$key" == *"${g#suffix:}" ]] && return 0 ;;
+              esac
+            done <<< "$2"
+            return 1
+          }
+
+          # How values.schema.json treats key $2 under <values key $1>.configmap. Prints one of
+          #   open               no allowlist (no schema file, no such node, or no propertyNames)
+          #   allowed            the key is already accepted
+          #   enum               propertyNames.enum lists the keys and lacks this one
+          #   anyof-single-enum  propertyNames.anyOf has exactly one enum branch (the key matches
+          #                      none of its patterns)
+          #   unknown            anything else; also enum / anyof-single-enum for a file that is not
+          #                      `jq --indent 2` canonical, which adding the key would reformat
+          #                      wholesale (a file that needs no write is read as it is)
+          #   invalid            the file is not valid JSON: whether it has an allowlist is not
+          #                      known, so it is never read as open
+          schema_state() {
+            local state
+            if [ ! -f "${SCHEMA_FILE}" ]; then
+              echo open
+              return 0
+            fi
+            if ! jq empty "${SCHEMA_FILE}" > /dev/null 2>&1; then
+              echo invalid
+              return 0
+            fi
+            state=$(jq -r --arg vk "$1" --arg key "$2" '
+              ($vk | split(".")) as $p
+              | (try (reduce $p[] as $s (.; .properties[$s]) | .properties.configmap) catch null) as $n
+              | if $n == null then "open"
+                elif ($n | type) != "object" then "unknown"
+                elif $n.propertyNames == null then
+                  (if (($n.properties // {}) | has($key)) then "allowed"
+                   elif $n.additionalProperties == false then "unknown"
+                   else "open" end)
+                elif $n.propertyNames.enum != null then
+                  (if any($n.propertyNames.enum[]; . == $key) then "allowed" else "enum" end)
+                elif $n.propertyNames.anyOf != null then
+                  ($n.propertyNames.anyOf) as $a
+                  | if any($a[]; (.enum // []) | any(.[]; . == $key)) then "allowed"
+                    elif any($a[]; has("pattern") and (.pattern as $pt | $key | test($pt))) then "allowed"
+                    elif ($a | map(select(has("enum"))) | length) == 1 then "anyof-single-enum"
+                    else "unknown" end
+                else "unknown" end' "${SCHEMA_FILE}" 2>/dev/null || echo unknown)
+            case "$state" in
+              enum | anyof-single-enum)
+                if ! jq --indent 2 . "${SCHEMA_FILE}" 2>/dev/null | cmp -s - "${SCHEMA_FILE}"; then
+                  state=unknown
+                fi
+                ;;
+            esac
+            echo "${state:-unknown}"
+          }
+
+          # Adds key $2 to the enum that schema_state reported for <values key $1>.configmap.
+          # The enum stays sorted when it was, else the key goes last; nothing else in the file
+          # changes. The new text is built outside the workspace (the commit step runs
+          # `git add -A`) and copied over the file.
+          schema_allow() {
+            local tmp
+            tmp=$(mktemp)
+            if jq --indent 2 --arg vk "$1" --arg key "$2" '
+                def addkey($k): if any(.[]; . == $k) then . elif . == sort then (. + [$k] | sort) else . + [$k] end;
+                ([($vk | split(".")[]) | ("properties", .)] + ["properties", "configmap", "propertyNames"]) as $names_path
+                | if getpath($names_path + ["enum"]) != null
+                  then setpath($names_path + ["enum"]; getpath($names_path + ["enum"]) | addkey($key))
+                  else setpath($names_path + ["anyOf"]; getpath($names_path + ["anyOf"]) | map(if has("enum") then .enum |= addkey($key) else . end))
+                  end' "${SCHEMA_FILE}" > "$tmp" && [ -s "$tmp" ]; then
+              cat "$tmp" > "${SCHEMA_FILE}"
+              rm -f "$tmp"
+              return 0
+            fi
+            rm -f "$tmp"
+            return 1
+          }
+
+          # True when template file $1 reads values key $2: .Values.<key> followed by a
+          # character that cannot continue the key, or (index .Values "<key>").
+          root_reads_component() {
+            local e
+            e=$(re_escape "$2")
+            strip_comments "$1" | grep -qE "[.]Values[.]${e}([^A-Za-z0-9_]|\$)|index [.]Values \"${e}\""
+          }
+
+          # Prints "yes" when the first "  # Extra Env Vars" marker of file $1 sits inside a with,
+          # range, define or block, where the dot is no longer the chart context (if and else keep
+          # it), else "no". Read from the text above the marker without comments.
+          marker_in_block() {
+            awk '/^  # Extra Env Vars/ { exit } { print }' "$1" | strip_comments | join_actions | awk '
+              {
+                line = $0
+                while (match(line, /[{][{]([^}]|[}][^}])*[}][}]/)) {
+                  act = substr(line, RSTART, RLENGTH)
+                  line = substr(line, RSTART + RLENGTH)
+                  sub(/^[{][{]-?[ \t]*/, "", act)
+                  sub(/[ \t]*-?[}][}]$/, "", act)
+                  split(act, w, /[ \t]+/)
+                  if (w[1] == "if" || w[1] == "with" || w[1] == "range" || w[1] == "define" || w[1] == "block") {
+                    n++
+                    kind[n] = w[1]
+                  } else if (w[1] == "else" && w[2] == "with" && n > 0) {
+                    kind[n] = "with"
+                  } else if (w[1] == "end" && n > 0) {
+                    n--
+                  }
+                }
+              }
+              END {
+                open = 0
+                for (i = 1; i <= n; i++) if (kind[i] != "if") open = 1
+                print (open ? "yes" : "no")
+              }'
+          }
+
+          # Writes to stdout the YAML document (between --- separators) of file $1 that holds the
+          # first "  # Extra Env Vars" marker.
+          marker_document() {
+            awk '
+              /^---([ \t]|$)/ {
+                if (found) { printf "%s", buf; done = 1; exit }
+                buf = ""
+                next
+              }
+              { buf = buf $0 "\n" }
+              /^  # Extra Env Vars/ { found = 1 }
+              END { if (found && !done) printf "%s", buf }' "$1"
+          }
+
+          # True when values key $1 is a component of the chart: a top-level map of values.yaml
+          # with an image block or a configmap map of its own.
+          is_component_key() {
+            NAME="$1" yq -e '.[strenv(NAME)] | select(tag == "!!map") | (has("image") or ((.configmap | tag) == "!!map"))' "${VALUES_FILE}" > /dev/null 2>&1
+          }
+
+          # Decides where the new env vars of values key $1 go and sets, for the loop below:
+          #   SCOPE         dir when templates/<key>/ exists (that dir's configmap.yaml and the
+          #                 marker, as ever); else root when templates/configmap.yaml reads the
+          #                 component; else none
+          #   CONFIGMAP_FILE, REF, CM_IS_MAP, HATCH (+ HATCH_GUARDS), RANGES, MARKER_OK,
+          #   MARKER_IN_BLOCK, MARKER_OWNED
+          resolve_env_target() {
+            local vk="$1" root="${TEMPLATES_BASE}/configmap.yaml" markers doc
+            SCOPE=none
+            HATCH=false
+            HATCH_GUARDS=""
+            RANGES=false
+            MARKER_OK=false
+            MARKER_IN_BLOCK=false
+            MARKER_OWNED=false
+            CM_IS_MAP=false
+            CONFIGMAP_FILE="${TEMPLATES_BASE}/${vk}/configmap.yaml"
+            REF=$(values_ref "$vk" || true)
+            if [ -d "${TEMPLATES_BASE}/${vk}" ]; then
+              SCOPE=dir
+            elif [ -f "$root" ] && root_reads_component "$root" "$vk"; then
+              SCOPE=root
+              CONFIGMAP_FILE="$root"
+            fi
+            if yq -e ".${vk}.configmap | tag == \"!!map\"" "${VALUES_FILE}" > /dev/null 2>&1; then
+              CM_IS_MAP=true
+            fi
+            [ -f "${CONFIGMAP_FILE}" ] || return 0
+            if configmap_ranges_values "${CONFIGMAP_FILE}" "$vk"; then
+              RANGES=true
+            fi
+            markers=$(grep -c '^  # Extra Env Vars' "${CONFIGMAP_FILE}" || true)
+            if [ "${markers}" = 1 ]; then
+              MARKER_OK=true
+              if [ "$SCOPE" = root ]; then
+                if [ "$(marker_in_block "${CONFIGMAP_FILE}")" = yes ]; then
+                  MARKER_IN_BLOCK=true
+                fi
+                doc=$(mktemp)
+                marker_document "${CONFIGMAP_FILE}" > "$doc"
+                if root_reads_component "$doc" "$vk"; then
+                  MARKER_OWNED=true
+                fi
+                rm -f "$doc"
+              fi
+            fi
+            if [ "$SCOPE" = root ] && HATCH_GUARDS=$(configmap_passthrough "${CONFIGMAP_FILE}" "$vk"); then
+              HATCH=true
+            fi
+          }
+
+          # Records var $1 as one this run could not write ($2: configmap or secret).
+          skip_var() {
+            SKIPPED_ENV_VARS=$(jq -c --arg k "$1" --arg t "$2" '. + {($k): $t}' <<< "$SKIPPED_ENV_VARS")
+          }
+
+          # Records var $1 (default $2) as one this run wrote into the chart.
+          add_var() {
+            NEW_ENV_VARS=$(jq -c --arg k "$1" --arg v "$2" '. + {($k): $v}' <<< "$NEW_ENV_VARS")
+          }
+
+          # A root ConfigMap that renders <key>.configmap through a range: a var is settable once
+          # values.schema.json accepts its name, so the allowlist gets the name and the template
+          # stays as it is (a template line would render the key twice once an operator sets it).
+          wire_root_passthrough() {
+            local key="$1" value="$2" state
+            if is_sensitive_var "$key" || is_credential_like "$key"; then
+              echo "::warning::Not wiring ${key}: its name looks like a credential and ${CONFIGMAP_FILE} is a plain ConfigMap; add it to the chart's Secret by hand"
+              skip_var "$key" secret
+              return 0
+            fi
+            if key_excluded_by_guard "$key" "$HATCH_GUARDS"; then
+              echo "::warning::Not wiring ${key}: ${CONFIGMAP_FILE} never renders a ${VALUES_KEY}.configmap key with that prefix or suffix"
+              skip_var "$key" configmap
+              return 0
+            fi
+            state=$(schema_state "$VALUES_KEY" "$key")
+            case "$state" in
+              allowed)
+                echo "  Skipping ${key}: already settable through ${VALUES_KEY}.configmap"
+                ;;
+              enum | anyof-single-enum)
+                if schema_allow "$VALUES_KEY" "$key"; then
+                  echo "  Adding configmap var: ${key} (allowed in values.schema.json; ${CONFIGMAP_FILE} renders it when ${VALUES_KEY}.configmap sets it)"
+                  add_var "$key" "$value"
+                  PASSTHROUGH_VARS=$(jq -c --arg k "$key" '. + [$k]' <<< "$PASSTHROUGH_VARS")
+                else
+                  echo "::warning::Not wiring ${key}: could not add it to ${SCHEMA_FILE}"
+                  skip_var "$key" configmap
+                fi
+                ;;
+              invalid)
+                echo "::warning::Not wiring ${key}: ${SCHEMA_FILE} is not valid JSON, so whether ${VALUES_KEY}.configmap has an allowlist is not known"
+                skip_var "$key" configmap
+                ;;
+              *)
+                echo "::warning::Not wiring ${key}: ${CONFIGMAP_FILE} renders ${VALUES_KEY}.configmap through a range, but ${SCHEMA_FILE} has no allowlist this run can extend (${state})"
+                skip_var "$key" configmap
+                ;;
+            esac
+          }
+
+          # A root ConfigMap with one "  # Extra Env Vars" marker: the line goes above it, as in
+          # templates/<key>/configmap.yaml. Refused, with the reason in the log, whenever the
+          # line could not render or could render twice.
+          wire_root_marker() {
+            local key="$1" value="$2" reason="" state go_value backup
+            local ident='^[A-Za-z_][A-Za-z0-9_]*$'
+            # Same label as in the passthrough path: a credential belongs in the Secret
+            if is_credential_like "$key"; then
+              echo "::warning::Not wiring ${key} into ${CONFIGMAP_FILE}: the name looks like a credential and the file is a plain ConfigMap; add it to the chart's Secret by hand"
+              skip_var "$key" secret
+              return 0
+            fi
+            if [ "$MARKER_OK" != true ]; then
+              reason="it has no single '  # Extra Env Vars' marker line (two-space indent)"
+            elif [ "$MARKER_IN_BLOCK" = true ]; then
+              reason="the marker sits inside a with, range, define or block, where the dot is not the chart context"
+            elif [ "$MARKER_OWNED" != true ]; then
+              reason="the YAML document that holds the marker does not read ${VALUES_KEY}"
+            elif [ -z "$REF" ]; then
+              reason="the values key ${VALUES_KEY} cannot be referenced from a template"
+            elif [ "$CM_IS_MAP" != true ]; then
+              reason="values.yaml has no ${VALUES_KEY}.configmap map"
+            elif [ "$RANGES" = true ]; then
+              reason="it ranges over ${VALUES_KEY}.configmap, so a line would render the key twice"
+            elif ! [[ "$key" =~ $ident ]]; then
+              reason="the name is not a plain identifier"
+            fi
+            if [ -z "$reason" ]; then
+              state=$(schema_state "$VALUES_KEY" "$key")
+              if [ "$state" = unknown ]; then
+                reason="${SCHEMA_FILE} has an allowlist this run cannot extend"
+              elif [ "$state" = invalid ]; then
+                reason="${SCHEMA_FILE} is not valid JSON, so whether ${VALUES_KEY}.configmap has an allowlist is not known"
+              fi
+            fi
+            if [ -n "$reason" ]; then
+              echo "::warning::Not wiring ${key} into ${CONFIGMAP_FILE}: ${reason}"
+              skip_var "$key" configmap
+              return 0
+            fi
+            go_value="${value//\\/\\\\}"
+            go_value="${go_value//\"/\\\"}"
+            backup=$(mktemp)
+            cp "${CONFIGMAP_FILE}" "$backup"
+            sed -i "/^  # Extra Env Vars/i\\  ${key}: {{ ${REF}.configmap.${key} | default \"$(escape_sed "$go_value")\" | quote }}" "${CONFIGMAP_FILE}"
+            if [ "$state" = enum ] || [ "$state" = anyof-single-enum ]; then
+              if ! schema_allow "$VALUES_KEY" "$key"; then
+                cat "$backup" > "${CONFIGMAP_FILE}"
+                rm -f "$backup"
+                echo "::warning::Not wiring ${key} into ${CONFIGMAP_FILE}: could not add it to ${SCHEMA_FILE}"
+                skip_var "$key" configmap
+                return 0
+              fi
+            fi
+            rm -f "$backup"
+            echo "  Adding configmap var: ${key}=${value}"
+            add_var "$key" "$value"
+          }
+
+          # After a line went into templates/<key>/configmap.yaml: the key must also pass the
+          # chart's values.schema.json, or `--set <key>.configmap.<KEY>` fails the install. A
+          # template that ranges over the ConfigMap renders an operator-set key twice, so the
+          # schema stays as it is there, and the line stays too.
+          dir_schema_followup() {
+            local state
+            if [ "$RANGES" = true ]; then
+              echo "::warning::${CONFIGMAP_FILE} also ranges over ${VALUES_KEY}.configmap: ${1} cannot be overridden" \
+                "through ${VALUES_KEY}.configmap without rendering twice, so values.schema.json is left alone"
+              return 0
+            fi
+            state=$(schema_state "$VALUES_KEY" "$1")
+            case "$state" in
+              enum | anyof-single-enum)
+                if ! schema_allow "$VALUES_KEY" "$1"; then
+                  echo "::warning::Could not add ${1} to ${SCHEMA_FILE}: ${VALUES_KEY}.configmap.${1} may be rejected by the chart schema"
+                fi
+                ;;
+              unknown)
+                echo "::warning::${SCHEMA_FILE} has an allowlist this run cannot extend: ${VALUES_KEY}.configmap.${1} may be rejected by the chart schema"
+                ;;
+              invalid)
+                echo "::warning::${SCHEMA_FILE} is not valid JSON, so it is left alone: ${VALUES_KEY}.configmap.${1} may be rejected by the chart schema"
+                ;;
+            esac
+          }
+
           # Function to create secret template if it doesn't exist
           # $1 = values_key (for directory/file path and .Values references)
           create_secret_template() {
             local values_key="$1"
             local secret_file="${TEMPLATES_BASE}/${values_key}/secret.yaml"
+            local ref
+            ref=$(values_ref "$values_key" || true)
 
             # A chart that keeps the component's Secret in secrets.yaml gets the var there by
             # hand; a second Secret template would collide with it.
             if [ -f "${TEMPLATES_BASE}/${values_key}/secrets.yaml" ]; then
               echo "::warning::${TEMPLATES_BASE}/${values_key}/secrets.yaml already holds this component's Secret; not creating ${secret_file}"
+              return 0
+            fi
+            # A chart that keeps its manifests at the templates root has no templates/<key>/
+            # dir: creating one would switch the next run to the directory layout and hide
+            # the root files from it.
+            if [ ! -d "${TEMPLATES_BASE}/${values_key}" ]; then
+              for root_file in configmap.yaml secrets.yaml secret.yaml; do
+                if [ -f "${TEMPLATES_BASE}/${root_file}" ]; then
+                  echo "::warning::${TEMPLATES_BASE}/${root_file} holds this chart's manifests at the templates root; not creating ${secret_file}"
+                  return 0
+                fi
+              done
+            fi
+            if [ -z "${ref}" ]; then
+              echo "::warning::${values_key} cannot be referenced from a template; not creating ${secret_file}"
               return 0
             fi
             # The generated template includes <chart name>.fullname and .labels; a chart whose
@@ -659,8 +1391,8 @@ jobs:
                 "type: Opaque" \
                 "data:" \
                 "  # Extra Secret Vars" \
-                "  {{- if .Values.${values_key}.extraSecretVars }}" \
-                "  {{- toYaml .Values.${values_key}.extraSecretVars | nindent 2 }}" \
+                "  {{- if ${ref}.extraSecretVars }}" \
+                "  {{- toYaml ${ref}.extraSecretVars | nindent 2 }}" \
                 "  {{- end }}" > "$secret_file"
             fi
           }
@@ -763,12 +1495,18 @@ jobs:
             # added (shared-workflows-public#70).
             NEW_ENV_VARS="{}"
             SKIPPED_ENV_VARS="{}"
+            # The vars of NEW_ENV_VARS this run made settable by allowing their name in
+            # values.schema.json while the chart's ConfigMap template stayed as it was
+            PASSTHROUGH_VARS="[]"
+            # The vars of NEW_ENV_VARS this run wrote into the component's Secret template
+            SECRET_VARS="[]"
             if [ "$COMP_ENV_VARS" != "{}" ] && [ "$COMP_ENV_VARS" != "null" ]; then
               # Template paths use VALUES_KEY (directory structure matches values.yaml keys)
               # Values references also use VALUES_KEY (values.yaml structure)
-              CONFIGMAP_FILE="${TEMPLATES_BASE}/${VALUES_KEY}/configmap.yaml"
               SECRET_FILE="${TEMPLATES_BASE}/${VALUES_KEY}/secret.yaml"
-              load_component_render "$VALUES_KEY"
+              # Sets SCOPE (dir, root or none), CONFIGMAP_FILE and what the file does with the ConfigMap
+              resolve_env_target "$VALUES_KEY"
+              load_component_render "$VALUES_KEY" "$SCOPE"
 
               while IFS='=' read -r key value; do
                 if [ -n "$key" ]; then
@@ -779,28 +1517,43 @@ jobs:
                   # Escape values for safe sed insertion
                   escaped_value=$(escape_sed "$value")
 
+                  if [ "$SCOPE" = root ] && [ "$HATCH" = true ]; then
+                    # A root ConfigMap that renders every key of <key>.configmap: allowlist the name
+                    wire_root_passthrough "$key" "$value"
                   # Check if variable is sensitive
-                  if is_sensitive_var "$key"; then
+                  elif is_sensitive_var "$key"; then
                     echo "  Adding SECRET var: ${key}=***"
+
+                    # A values key no template expression can reference gets no secret line
+                    if [ -z "${REF}" ]; then
+                      echo "::warning::${VALUES_KEY} cannot be referenced from a template, so no Secret line can read ${VALUES_KEY}.secrets.${key} — skipping var ${key}"
+                      SKIPPED_ENV_VARS=$(jq -c --arg k "$key" '. + {($k): "secret"}' <<< "$SKIPPED_ENV_VARS")
+                      continue
+                    fi
 
                     # Create secret template if needed (uses VALUES_KEY for both path and .Values)
                     create_secret_template "$VALUES_KEY"
 
                     # Add to secret template (using 2 spaces indentation for data section)
-                    if [ -f "${SECRET_FILE}" ] && grep -q "# Extra Secret Vars" "${SECRET_FILE}"; then
-                      sed -i "/# Extra Secret Vars/i\\  ${key}: {{ .Values.${VALUES_KEY}.secrets.${key} | default \"${escaped_value}\" | b64enc | quote }}" "${SECRET_FILE}"
+                    if [ -f "${SECRET_FILE}" ] && [ -n "${REF}" ] && grep -q "# Extra Secret Vars" "${SECRET_FILE}"; then
+                      sed -i "/# Extra Secret Vars/i\\  ${key}: {{ ${REF}.secrets.${key} | default \"${escaped_value}\" | b64enc | quote }}" "${SECRET_FILE}"
                       NEW_ENV_VARS=$(jq -c --arg k "$key" --arg v "$value" '. + {($k): $v}' <<< "$NEW_ENV_VARS")
+                      SECRET_VARS=$(jq -c --arg k "$key" '. + [$k]' <<< "$SECRET_VARS")
                     else
                       echo "::warning::Secret template not found or missing '# Extra Secret Vars' marker: ${SECRET_FILE} — skipping var ${key}"
                       SKIPPED_ENV_VARS=$(jq -c --arg k "$key" '. + {($k): "secret"}' <<< "$SKIPPED_ENV_VARS")
                     fi
+                  elif [ "$SCOPE" = root ]; then
+                    wire_root_marker "$key" "$value"
                   else
-                    echo "  Adding configmap var: ${key}=${value}"
-
                     # Add to configmap template if it exists (using 2 spaces indentation)
                     if [ -f "${CONFIGMAP_FILE}" ] && grep -q "# Extra Env Vars" "${CONFIGMAP_FILE}"; then
-                      sed -i "/# Extra Env Vars/i\\  ${key}: {{ .Values.${VALUES_KEY}.configmap.${key} | default \"${escaped_value}\" | quote }}" "${CONFIGMAP_FILE}"
+                      sed -i "/# Extra Env Vars/i\\  ${key}: {{ ${REF:-.Values.${VALUES_KEY}}.configmap.${key} | default \"${escaped_value}\" | quote }}" "${CONFIGMAP_FILE}"
+                      echo "  Adding configmap var: ${key}=${value}"
                       NEW_ENV_VARS=$(jq -c --arg k "$key" --arg v "$value" '. + {($k): $v}' <<< "$NEW_ENV_VARS")
+                      if [ "$SCOPE" = dir ]; then
+                        dir_schema_followup "$key"
+                      fi
                     else
                       echo "::warning::Configmap template not found or missing '# Extra Env Vars' marker: ${CONFIGMAP_FILE} — skipping var ${key}"
                       SKIPPED_ENV_VARS=$(jq -c --arg k "$key" '. + {($k): "configmap"}' <<< "$SKIPPED_ENV_VARS")
@@ -809,8 +1562,9 @@ jobs:
                 fi
               done < <(echo "$COMP_ENV_VARS" | jq -r 'to_entries[] | "\(.key)=\(.value)"')
             fi
-            CHART_COMPONENTS=$(jq -c --argjson row "$row" --argjson env "$NEW_ENV_VARS" --argjson skipped "$SKIPPED_ENV_VARS" \
-              '. + [$row + {env_vars: $env, skipped_env_vars: $skipped}]' <<< "$CHART_COMPONENTS")
+            CHART_COMPONENTS=$(jq -c --argjson row "$row" --argjson env "$NEW_ENV_VARS" --argjson skipped "$SKIPPED_ENV_VARS" --argjson passthrough "$PASSTHROUGH_VARS" \
+              --argjson secret "$SECRET_VARS" \
+              '. + [$row + {env_vars: $env, skipped_env_vars: $skipped, passthrough_env_vars: $passthrough, secret_env_vars: $secret}]' <<< "$CHART_COMPONENTS")
 
             # Build updated components list for commit message
             if [ -n "$UPDATED_COMPONENTS" ]; then
@@ -1010,10 +1764,10 @@ jobs:
           fi
 
           # Build components table: the "New Env Vars" column lists only the vars this run
-          # wrote into the chart.
+          # wrote into the chart as a template line; the ones it made settable are listed apart.
           COMPONENTS_TABLE=$(echo "$COMPONENTS" | jq -r '
             ["| Component | Version | New Env Vars |", "|-----------|---------|--------------|"] +
-            [.[] | "| \(.name) | \(.version) | \(.env_vars | if . == {} then "-" else (. | keys | join(", ")) end) |"]
+            [.[] | "| \(.name) | \(.version) | \((.passthrough_env_vars // []) as $p | .env_vars | del(.[$p[]]) | if . == {} then "-" else (. | keys | join(", ")) end) |"]
             | .[]
           ')
 
@@ -1031,11 +1785,27 @@ jobs:
               echo ""
               echo "This run did not add these new variables to the chart. The component has no" \
                 "\`configmap.yaml\` / \`secret.yaml\` with the \`# Extra Env Vars\` / \`# Extra Secret Vars\`" \
-                "marker at \`templates/<values_key>/\`. Wire each one by hand in this PR before merging." \
-                "The run log names the template it looked for."
+                "marker at \`templates/<values_key>/\` (or in a root \`templates/configmap.yaml\` that reads the" \
+                "component), or the run refused the file; the run log gives the reason and names the" \
+                "template it looked at. Wire each one by hand in this PR before merging."
               echo ""
               echo "${SKIPPED_TABLE}"
             )
+          fi
+
+          # Vars made settable by allowing their name in values.schema.json, with the
+          # ConfigMap template left as it was: one plain line per component, since they are
+          # new to the chart but the PR has no template line to review for them.
+          PASSTHROUGH_LINES=$(echo "$COMPONENTS" | jq -r '
+            .[] | select((.passthrough_env_vars // []) | length > 0)
+            | "Settable through `\(.values_key // .name).configmap` (added to the values.schema.json allowlist; no chart default, rendered only when set): \(.passthrough_env_vars | join(", "))"
+          ')
+          # A key written as a ConfigMap template line always renders from <key>.configmap:
+          # one that is also set through <key>.extraEnvVars would be rendered by both. Secret
+          # lines and allowlisted (passthrough) names render no such duplicate.
+          EXTRA_ENV_NOTE=""
+          if [ "$(jq -r 'any(.[]; ((.passthrough_env_vars // []) + (.secret_env_vars // [])) as $x | .env_vars | del(.[$x[]]) != {})' <<< "${COMPONENTS}")" = "true" ]; then
+            EXTRA_ENV_NOTE="A new key that is also set through \`<values key>.extraEnvVars\` renders twice; move it to \`<values key>.configmap\`."
           fi
 
           # Versions the payload asked to lower and this run kept (Process all components).
@@ -1072,6 +1842,14 @@ jobs:
             echo ""
             echo "${COMPONENTS_TABLE}"
             echo ""
+            if [ -n "${PASSTHROUGH_LINES}" ]; then
+              echo "${PASSTHROUGH_LINES}"
+              echo ""
+            fi
+            if [ -n "${EXTRA_ENV_NOTE}" ]; then
+              echo "${EXTRA_ENV_NOTE}"
+              echo ""
+            fi
             if [ -n "${DOWNGRADE_SECTION}" ]; then
               echo "${DOWNGRADE_SECTION}"
               echo ""
@@ -1237,11 +2015,18 @@ jobs:
             echo "| Component | Version | New Env Vars |"
             echo "|-----------|---------|--------------|"
 
-            echo "$COMPONENTS" | jq -r '.[] | "| \(.name) | \(.version) | \(.env_vars | if . == {} then "-" else (. | keys | join(", ")) end) |"'
+            echo "$COMPONENTS" | jq -r '.[] | "| \(.name) | \(.version) | \((.passthrough_env_vars // []) as $p | .env_vars | del(.[$p[]]) | if . == {} then "-" else (. | keys | join(", ")) end) |"'
+
+            echo "$COMPONENTS" | jq -r '
+              .[] | select((.passthrough_env_vars // []) | length > 0)
+              | "\nSettable through `\(.values_key // .name).configmap` (added to the values.schema.json allowlist; no chart default, rendered only when set): \(.passthrough_env_vars | join(", "))"'
 
             if [ "${HAS_SKIPPED_ENV_VARS}" = "true" ]; then
               echo ""
               echo "**⚠️ Env vars not wired (manual wiring needed):**"
+              echo ""
+              echo "No marker in \`templates/<values_key>/configmap.yaml\` or in a root \`templates/configmap.yaml\`" \
+                "that reads the component, or the run refused the file (the run log has the reason)."
               echo ""
               echo "| Component | Env Var | Target |"
               echo "|-----------|---------|--------|"
@@ -1355,9 +2140,16 @@ jobs:
           # from them the ones it could not write, which need manual wiring.
           if [ "${HAS_NEW_ENV_VARS}" = "true" ]; then
             WARN_TEXT=":warning: *New environment variables detected* - Review required before merging"
-            ADDED_VARS=$(echo "$COMPONENTS" | jq -r '[.[].env_vars | keys[]] | unique | join(", ")')
+            ADDED_VARS=$(echo "$COMPONENTS" | jq -r '[.[] | (.passthrough_env_vars // []) as $p | .env_vars | del(.[$p[]]) | keys[]] | unique | join(", ")')
             if [ -n "${ADDED_VARS}" ]; then
               WARN_TEXT+=$'\n'"*Added to the chart:* ${ADDED_VARS}"
+            fi
+            # Vars made settable through the allowlist: no template line, no chart default
+            PASSTHROUGH_CARD=$(echo "$COMPONENTS" | jq -r '
+              .[] | select((.passthrough_env_vars // []) | length > 0)
+              | "*Settable through \(.values_key // .name).configmap (no chart default):* \(.passthrough_env_vars | join(", "))"')
+            if [ -n "${PASSTHROUGH_CARD}" ]; then
+              WARN_TEXT+=$'\n'"${PASSTHROUGH_CARD}"
             fi
             if [ "${HAS_SKIPPED_ENV_VARS}" = "true" ]; then
               SKIPPED_VARS=$(echo "$COMPONENTS" | jq -r '[.[].skipped_env_vars // {} | keys[]] | unique | join(", ")')

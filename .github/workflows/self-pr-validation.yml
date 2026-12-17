@@ -358,6 +358,10 @@ jobs:
       - name: Show yq version
         run: yq --version
 
+      # The wiring tests render their fixture charts before and after the step runs.
+      - name: Setup Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+
       # The shellcheck job lints `run:` blocks inside YAML, not standalone scripts.
       - name: Lint helm-update-chart test scripts
         run: shellcheck tests/helm-update-chart/*.sh
@@ -382,6 +386,9 @@ jobs:
 
       - name: Run supersede tests
         run: bash tests/helm-update-chart/test-supersede.sh
+
+      - name: Run root ConfigMap and passthrough wiring tests
+        run: bash tests/helm-update-chart/test-root-and-passthrough-wiring.sh
 
   # ----------------- Helm Alpha Release Tests -----------------
   helm-alpha-release-tests:
