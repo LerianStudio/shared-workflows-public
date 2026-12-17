@@ -891,4 +891,248 @@ expect "W2: payload passes" 0 "${RC}"
 check "W2: the file is untouched" cmp -s "${FLOWKER_CM}" "${WORK}/w2.cm.before"
 expect "W2: reported as not wired" '{"NEW_FLAG":"configmap"}' "$(skipped flowker)"
 
+# 14. Lines written earlier in the run must not make another component look wired. A
+# system-facts shaped chart: the root ConfigMap belongs to the hyphenated key, the worker has
+# its own root ConfigMap that ranges over worker.configmap through a helper, and neither
+# worker nor migrations has a templates/<key>/ dir.
+# shellcheck disable=SC2016 # Helm template text, written verbatim
+sf_workers_chart() {
+  root_chart system-facts '{{- if (index .Values "system-facts").enabled }}' '(index .Values "system-facts")' '  # Extra Env Vars'
+  printf '%s\n' \
+    'system-facts:' '  enabled: true' '  image:' '    tag: "1.0.0"' '  configmap:' '    LOG_LEVEL: info' \
+    'worker:' '  image:' '    tag: "1.0.0"' '  configmap: {}' \
+    'migrations:' '  image:' '    tag: "1.0.0"' '  configmap: {}' > "${CH}/values.yaml"
+  printf '%s\n' \
+    'apiVersion: v1' 'kind: ConfigMap' 'metadata:' '  name: worker' 'data:' \
+    '  {{- include "system-facts.worker.configmap" . | nindent 2 }}' \
+    '  EXISTING_FLAG: "x"' > "${CH}/templates/worker-configmap.yaml"
+  printf '%s\n' \
+    '{{- define "system-facts.worker.configmap" -}}' \
+    '{{- range $k, $v := .Values.worker.configmap }}' \
+    '{{ $k }}: {{ $v | quote }}' \
+    '{{- end }}' \
+    '{{- end }}' > "${CH}/templates/_worker.tpl"
+  printf '%s\n' 'apiVersion: apps/v1' 'kind: Deployment' 'metadata:' '  name: worker' 'spec:' '  envFrom:' '    - configMapRef:' '        name: worker' > "${CH}/templates/worker-deployment.yml"
+}
+SF_LINE='  NEW_FLAG: {{ (index .Values "system-facts").configmap.NEW_FLAG | default "on" | quote }}'
+sf_components() { # <var> <names in payload order: sf worker migrations>
+  local var="$1" out="" n
+  shift
+  for n in "$@"; do
+    case "$n" in
+      sf) out+='{"name":"system-facts","version":"1.1.0","values_key":"system-facts","env_vars":{"'"$var"'":"on"}},' ;;
+      worker) out+='{"name":"system-facts-worker","version":"1.1.0","values_key":"worker","env_vars":{"'"$var"'":"on"}},' ;;
+      migrations) out+='{"name":"system-facts-migrations","version":"1.1.0","values_key":"migrations","env_vars":{"'"$var"'":"on"}},' ;;
+    esac
+  done
+  printf '[%s]' "${out%,}"
+}
+for order in "sf worker migrations" "worker migrations sf"; do
+  sf_workers_chart
+  # shellcheck disable=SC2086 # the names are separate words
+  run_steps system-facts "$(sf_components NEW_FLAG ${order})"
+  expect "14 (${order}): payload passes" 0 "${RC}"
+  expect "14 (${order}): the line is written once" 1 "$(grep -cF 'NEW_FLAG:' "${CH}/templates/configmap.yaml")"
+  check "14 (${order}): ... in the system-facts form" grep -qxF "${SF_LINE}" "${CH}/templates/configmap.yaml"
+  expect "14 (${order}): system-facts env_vars" "NEW_FLAG" "$(env_keys system-facts)"
+  expect "14 (${order}): worker is not wired" '{"NEW_FLAG":"configmap"}' "$(skipped system-facts-worker)"
+  expect "14 (${order}): migrations is not wired" '{"NEW_FLAG":"configmap"}' "$(skipped system-facts-migrations)"
+  expect "14 (${order}): worker env_vars" "" "$(env_keys system-facts-worker)"
+  expect "14 (${order}): has_skipped_env_vars" true "$(output has_skipped_env_vars)"
+  expect "14 (${order}): skipped count" 2 "$(output skipped_env_vars_count)"
+  body=$(pr_body)
+  check "14 (${order}): the PR body has the Not Wired section" grep -qF "## ⚠️ Env Vars Not Wired (2)" <<< "${body}"
+  # Only the Not Wired section counts: the component table names every component anyway
+  not_wired=$(awk '/^## .*Env Vars Not Wired/ {f=1; next} /^## / {f=0} f' <<< "${body}")
+  check "14 (${order}): ... naming the worker" grep -qF "system-facts-worker" <<< "${not_wired}"
+  check "14 (${order}): ... naming migrations" grep -qF "system-facts-migrations" <<< "${not_wired}"
+  if grep -qF "Skipping NEW_FLAG: the chart already renders it" <<< "${OUT}" && [[ ${order} == "sf worker migrations" ]]; then
+    flunk "14 (${order}): worker and migrations are not credited with the line just written"
+  else
+    pass "14 (${order}): worker and migrations are not credited with the line just written"
+  fi
+done
+
+# 14c. A var the original chart already renders is still skipped, in no list
+sf_workers_chart
+run_steps system-facts "$(sf_components EXISTING_FLAG worker)"
+expect "14c: payload passes" 0 "${RC}"
+expect "14c: not in env_vars" "" "$(env_keys system-facts-worker)"
+expect "14c: not in skipped_env_vars" '{}' "$(skipped system-facts-worker)"
+check "14c: logged as already rendered" grep -qF "Skipping EXISTING_FLAG: the chart already renders it" <<< "${OUT}"
+expect "14c: has_skipped_env_vars" false "$(output has_skipped_env_vars)"
+
+# 14b. The same key never goes twice into one file: two components on one directory
+dir_chart ledger no '{"enum":["LOG_LEVEL"]}'
+run_steps midaz '[{"name":"midaz-ledger","version":"1.1.0","values_key":"ledger","env_vars":{"NEW_FLAG":"on"}},{"name":"midaz-ledger-b","version":"1.1.0","values_key":"ledger","env_vars":{"NEW_FLAG":"on"}}]'
+expect "14b dir: payload passes" 0 "${RC}"
+expect "14b dir: exactly one line in the file" 1 "$(grep -cF 'NEW_FLAG:' "${CH}/templates/ledger/configmap.yaml")"
+check "14b dir: the second component logs the new skip" grep -qF "Skipping NEW_FLAG: this run already added it to ${CH}/templates/ledger/configmap.yaml" <<< "${OUT}"
+expect "14b dir: first component env_vars" "NEW_FLAG" "$(env_keys midaz-ledger)"
+expect "14b dir: second component env_vars" "" "$(env_keys midaz-ledger-b)"
+expect "14b dir: second component skipped" '{}' "$(skipped midaz-ledger-b)"
+expect "14b dir: the enum lists the key once" '["LOG_LEVEL","NEW_FLAG"]' "$(jq -c '.properties.ledger.properties.configmap.propertyNames.enum' "${SCHEMA_FILE}")"
+
+# 14b. ... and a Secret file
+dir_chart ledger no '{"enum":["LOG_LEVEL"]}'
+printf '%s\n' '{{- define "midaz.fullname" -}}x{{- end -}}' '{{- define "midaz.labels" -}}a: b{{- end -}}' > "${CH}/templates/_helpers.tpl"
+printf '%s\n' 'data:' '  # Extra Secret Vars' > "${CH}/templates/ledger/secret.yaml"
+run_steps midaz '[{"name":"midaz-ledger","version":"1.1.0","values_key":"ledger","env_vars":{"DB_PASSWORD":"x"}},{"name":"midaz-ledger-b","version":"1.1.0","values_key":"ledger","env_vars":{"DB_PASSWORD":"x"}}]'
+expect "14b secret: payload passes" 0 "${RC}"
+expect "14b secret: exactly one line in the Secret" 1 "$(grep -cF 'DB_PASSWORD:' "${CH}/templates/ledger/secret.yaml")"
+check "14b secret: the second component logs the new skip" grep -qF "Skipping DB_PASSWORD: this run already added it to ${CH}/templates/ledger/secret.yaml" <<< "${OUT}"
+expect "14b secret: second component env_vars" "" "$(env_keys midaz-ledger-b)"
+
+# 14b. ... and one root ConfigMap that two components read
+flowker_chart '  OTHER: {{ .Values.other.configmap.OTHER | default "" | quote }}'
+printf '%s\n' 'other:' '  image:' '    tag: "1.0.0"' '  configmap: {}' >> "${CH}/values.yaml"
+run_steps flowker '[{"name":"flowker","version":"1.1.0","values_key":"flowker","env_vars":{"NEW_FLAG":"on"}},{"name":"other","version":"1.1.0","values_key":"other","env_vars":{"NEW_FLAG":"on"}}]'
+expect "14b root: payload passes" 0 "${RC}"
+expect "14b root: exactly one line in the file" 1 "$(grep -cF 'NEW_FLAG:' "${CH}/templates/configmap.yaml")"
+check "14b root: the second component logs the new skip" grep -qF "Skipping NEW_FLAG: this run already added it to ${CH}/templates/configmap.yaml" <<< "${OUT}"
+expect "14b root: second component env_vars" "" "$(env_keys other)"
+expect "14b root: second component skipped" '{}' "$(skipped other)"
+
+# 15. A component the chart's file would refuse is reported as not wired whatever the payload
+# order: the "already added" skip only applies where a line would really be written.
+# 15a. one root configmap.yaml, two ConfigMap documents: app's (marker) and the worker's own
+for order in "app worker" "worker app"; do
+  new_chart app app-helm
+  printf '%s\n' 'app:' '  image:' '    tag: "1.0.0"' '  configmap:' '    LOG_LEVEL: info' \
+    'worker:' '  image:' '    tag: "1.0.0"' '  configmap:' '    LOG_LEVEL: info' > "${CH}/values.yaml"
+  printf '%s\n' \
+    'apiVersion: v1' 'kind: ConfigMap' 'metadata:' '  name: app' 'data:' \
+    '  LOG_LEVEL: {{ .Values.app.configmap.LOG_LEVEL | default "info" | quote }}' \
+    '  # Extra Env Vars' '---' \
+    'apiVersion: v1' 'kind: ConfigMap' 'metadata:' '  name: worker' 'data:' \
+    '  LOG_LEVEL: {{ .Values.worker.configmap.LOG_LEVEL | default "info" | quote }}' > "${CH}/templates/configmap.yaml"
+  p=""
+  for n in ${order}; do p+='{"name":"'"$n"'","version":"1.1.0","values_key":"'"$n"'","env_vars":{"NEW_FLAG":"on"}},'; done
+  run_steps app "[${p%,}]"
+  expect "15a (${order}): payload passes" 0 "${RC}"
+  expect "15a (${order}): the line is written once" 1 "$(grep -cF 'NEW_FLAG:' "${CH}/templates/configmap.yaml")"
+  expect "15a (${order}): app env_vars" "NEW_FLAG" "$(env_keys app)"
+  expect "15a (${order}): worker is reported as not wired" '{"NEW_FLAG":"configmap"}' "$(skipped worker)"
+  expect "15a (${order}): has_skipped_env_vars" true "$(output has_skipped_env_vars)"
+  expect "15a (${order}): skipped count" 1 "$(output skipped_env_vars_count)"
+done
+
+# 15b. the app's root ConfigMap mentions .Values.worker, which has no configmap map
+for order in "app worker" "worker app"; do
+  new_chart app app-helm
+  printf '%s\n' 'app:' '  image:' '    tag: "1.0.0"' '  configmap:' '    LOG_LEVEL: info' \
+    'worker:' '  enabled: true' '  image:' '    tag: "1.0.0"' '  env: {}' > "${CH}/values.yaml"
+  printf '%s\n' \
+    'apiVersion: v1' 'kind: ConfigMap' 'metadata:' '  name: app' 'data:' \
+    '  LOG_LEVEL: {{ .Values.app.configmap.LOG_LEVEL | default "info" | quote }}' \
+    '  WORKER_ENABLED: {{ .Values.worker.enabled | quote }}' \
+    '  # Extra Env Vars' > "${CH}/templates/configmap.yaml"
+  printf '%s\n' \
+    'apiVersion: v1' 'kind: ConfigMap' 'metadata:' '  name: worker' 'data:' \
+    '  {{- range $k, $v := .Values.worker.env }}' '  {{ $k }}: {{ $v | quote }}' '  {{- end }}' > "${CH}/templates/worker-configmap.yaml"
+  p=""
+  for n in ${order}; do p+='{"name":"'"$n"'","version":"1.1.0","values_key":"'"$n"'","env_vars":{"NEW_FLAG":"on"}},'; done
+  run_steps app "[${p%,}]"
+  expect "15b (${order}): payload passes" 0 "${RC}"
+  expect "15b (${order}): the line is written once" 1 "$(grep -cF 'NEW_FLAG:' "${CH}/templates/configmap.yaml")"
+  expect "15b (${order}): app env_vars" "NEW_FLAG" "$(env_keys app)"
+  expect "15b (${order}): worker is reported as not wired" '{"NEW_FLAG":"configmap"}' "$(skipped worker)"
+  expect "15b (${order}): skipped count" 1 "$(output skipped_env_vars_count)"
+done
+
+# 16. One root ConfigMap: a marker for app and, below it, a range over hub.configmap. A line
+# written for app must not be followed by an allowlist entry for hub: setting
+# hub.configmap.NEW_FLAG would render the key twice.
+s2_chart() {
+  new_chart s2 s2-helm
+  printf '%s\n' 'app:' '  image:' '    tag: "1.0.0"' '  configmap:' '    LOG_LEVEL: info' 'hub:' '  image:' '    tag: "1.0.0"' '  configmap: {}' > "${CH}/values.yaml"
+  printf '%s\n' \
+    'apiVersion: v1' 'kind: ConfigMap' 'metadata:' '  name: app' 'data:' \
+    '  LOG_LEVEL: {{ .Values.app.configmap.LOG_LEVEL | default "info" | quote }}' \
+    '  # Extra Env Vars' \
+    '  {{- range $k, $v := .Values.hub.configmap }}' \
+    '  {{ $k }}: {{ $v | quote }}' \
+    '  {{- end }}' > "${CH}/templates/configmap.yaml"
+  jq -n '{type:"object",properties:{app:{type:"object",properties:{configmap:{type:"object",propertyNames:{enum:["LOG_LEVEL"]}}}},hub:{type:"object",properties:{configmap:{type:"object",propertyNames:{enum:["X"]}}}}}}' \
+    | jq --indent 2 . > "${CH}/values.schema.json"
+  SCHEMA_FILE="${CH}/values.schema.json"
+}
+C_APP16='{"name":"app","version":"1.1.0","values_key":"app","env_vars":{"NEW_FLAG":"on"}}'
+C_HUB16='{"name":"hub","version":"1.1.0","values_key":"hub","env_vars":{"NEW_FLAG":"on"}}'
+s2_chart
+run_steps s2 "[${C_APP16},${C_HUB16}]"
+expect "16: payload passes" 0 "${RC}"
+expect "16: one line in the file" 1 "$(grep -cF 'NEW_FLAG:' "${CH}/templates/configmap.yaml")"
+expect "16: app env_vars" "NEW_FLAG" "$(env_keys app)"
+expect "16: hub env_vars" "" "$(env_keys hub)"
+expect "16: hub is not made settable" "" "$(passthrough hub)"
+expect "16: hub allowlist untouched" '["X"]' "$(jq -c '.properties.hub.properties.configmap.propertyNames.enum' "${SCHEMA_FILE}")"
+check "16: hub logs the skip" grep -qF "Skipping NEW_FLAG: this run already added it to ${CH}/templates/configmap.yaml" <<< "${OUT}"
+# hub alone: nothing was written to the file, so the name is allowlisted as ever
+s2_chart
+run_steps s2 "[${C_HUB16}]"
+expect "16b: hub alone is allowlisted" "NEW_FLAG" "$(passthrough hub)"
+expect "16b: hub allowlist has the key" '["NEW_FLAG","X"]' "$(jq -c '.properties.hub.properties.configmap.propertyNames.enum' "${SCHEMA_FILE}")"
+
+# 17. A symlinked templates/ is read through the link: a var the chart already renders is not
+# written a second time
+new_chart midaz midaz-helm
+rmdir "${CH}/templates"
+mkdir -p "${CH}/tpl/ledger"
+ln -s tpl "${CH}/templates"
+printf '%s\n' 'ledger:' '  image:' '    tag: "1.0.0"' '  configmap: {}' > "${CH}/values.yaml"
+printf '%s\n' 'data:' '  LOG_LEVEL: {{ .Values.ledger.configmap.LOG_LEVEL | default "info" | quote }}' '  # Extra Env Vars' > "${CH}/tpl/ledger/configmap.yaml"
+run_steps midaz '[{"name":"ledger","version":"1.1.0","values_key":"ledger","env_vars":{"LOG_LEVEL":"debug"}}]'
+expect "17: payload passes" 0 "${RC}"
+expect "17: the key stays in the file once" 1 "$(grep -cF 'LOG_LEVEL:' "${CH}/tpl/ledger/configmap.yaml")"
+expect "17: env_vars" "" "$(env_keys ledger)"
+check "17: logged as already rendered" grep -qF "Skipping LOG_LEVEL: the chart already renders it" <<< "${OUT}"
+
+# 18. A directory the run created (a Secret template) is judged on the pristine chart like
+# everything else: the second component on the key still skips a var the chart's top-level
+# manifests render
+new_chart svc svc
+printf '%s\n' 'api:' '  image:' '    tag: "1.0.0"' '  configmap: {}' > "${CH}/values.yaml"
+printf '%s\n' '{{- define "svc.fullname" -}}svc{{- end -}}' '{{- define "svc.labels" -}}a: b{{- end -}}' > "${CH}/templates/_helpers.tpl"
+printf '%s\n' 'apiVersion: apps/v1' 'kind: Deployment' 'metadata:' '  name: api' 'spec:' '  env:' '    - name: EXISTING_TOKEN' '      value: x' > "${CH}/templates/deployment.yaml"
+run_steps svc '[{"name":"api","version":"1.1.0","values_key":"api","env_vars":{"DB_PASSWORD":"x","EXISTING_TOKEN":"y"}},{"name":"api-b","version":"1.1.0","values_key":"api","env_vars":{"DB_PASSWORD":"x","EXISTING_TOKEN":"y"}}]'
+expect "18: payload passes" 0 "${RC}"
+expect "18: first component env_vars" "DB_PASSWORD" "$(env_keys api)"
+expect "18: second component env_vars" "" "$(env_keys api-b)"
+expect "18: second component skipped" '{}' "$(skipped api-b)"
+expect "18: the already rendered var is never written" 0 "$(grep -cF 'EXISTING_TOKEN' "${CH}/templates/api/secret.yaml")"
+expect "18: the Secret has one DB_PASSWORD line" 1 "$(grep -cF 'DB_PASSWORD:' "${CH}/templates/api/secret.yaml")"
+
+# 19. The component-key view of values.yaml is the one from before the run. migrations has
+# neither an image nor a configmap in the chart; the tag write for it during the run must not
+# make it a component, which would drop templates/migrations from the app's render
+for order in "app migrations" "migrations app"; do
+  new_chart app app-helm
+  printf '%s\n' 'app:' '  image:' '    tag: "1.0.0"' '  configmap:' '    LOG_LEVEL: info' 'migrations:' '  enabled: true' > "${CH}/values.yaml"
+  printf '%s\n' \
+    'apiVersion: v1' 'kind: ConfigMap' 'metadata:' '  name: app' 'data:' \
+    '  LOG_LEVEL: {{ .Values.app.configmap.LOG_LEVEL | default "info" | quote }}' \
+    '  # Extra Env Vars' > "${CH}/templates/configmap.yaml"
+  mkdir -p "${CH}/templates/migrations"
+  printf '%s\n' 'apiVersion: batch/v1' 'kind: Job' 'metadata:' '  name: m' 'spec:' '  env:' '    - name: APP_FLAG' '      value: x' > "${CH}/templates/migrations/job.yaml"
+  p=""
+  for n in ${order}; do p+='{"name":"'"$n"'","version":"1.1.0","values_key":"'"$n"'","env_vars":{"APP_FLAG":"on"}},'; done
+  run_steps app "[${p%,}]"
+  expect "19 (${order}): payload passes" 0 "${RC}"
+  expect "19 (${order}): nothing is written" 0 "$(grep -cF 'APP_FLAG' "${CH}/templates/configmap.yaml")"
+  expect "19 (${order}): app env_vars" "" "$(env_keys app)"
+  expect "19 (${order}): migrations env_vars" "" "$(env_keys migrations)"
+done
+
+# 20. The snapshot dir is gone once the run ends (the run leaves files in TMPDIR, no directory)
+tmp_probe=$(mktemp -d)
+new_chart midaz midaz-helm
+mkdir -p "${CH}/templates/ledger"
+printf '%s\n' 'ledger:' '  image:' '    tag: "1.0.0"' '  configmap: {}' > "${CH}/values.yaml"
+printf '%s\n' 'data:' '  LOG_LEVEL: x' '  # Extra Env Vars' > "${CH}/templates/ledger/configmap.yaml"
+TMPDIR="${tmp_probe}" run_steps midaz '[{"name":"ledger","version":"1.1.0","values_key":"ledger","env_vars":{"NEW_FLAG":"on"}}]'
+expect "20: payload passes" 0 "${RC}"
+expect "20: no directory left in TMPDIR" 0 "$(find "${tmp_probe}" -mindepth 1 -type d | wc -l | tr -d ' ')"
+rm -rf "${tmp_probe}"
+
 exit "${fail}"
