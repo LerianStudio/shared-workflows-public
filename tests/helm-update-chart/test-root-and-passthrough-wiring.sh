@@ -821,7 +821,9 @@ if grep -qF "Settable through" <<< "${CARD}"; then flunk "card: no passthrough l
 hyphen_dir_chart
 printf '%s\n' 'apiVersion: v1' 'kind: Secret' 'metadata:' '  name: bc' 'data:' '  # Extra Secret Vars' > "${CH}/templates/bc-correios/secret.yaml"
 run_steps plugin-bc-correios '[{"name":"plugin-bc-correios","version":"1.1.0","values_key":"bc-correios","env_vars":{"API_TOKEN":"x"}}]'
+expect "secret-only: payload passes" 0 "${RC}"
 expect "secret-only: written to the Secret template" API_TOKEN "$(env_keys plugin-bc-correios)"
+check "secret-only: the PR body lists the var" grep -qF '| plugin-bc-correios | 1.1.0 | API_TOKEN |' <<< "$(pr_body)"
 check "secret-only: the Secret line is there" grep -qF 'API_TOKEN: {{ (index .Values "bc-correios").secrets.API_TOKEN' "${CH}/templates/bc-correios/secret.yaml"
 if grep -qF 'renders twice' <<< "$(pr_body)"; then flunk "body: no extraEnvVars note for a secret-only run"; else pass "body: no extraEnvVars note for a secret-only run"; fi
 
