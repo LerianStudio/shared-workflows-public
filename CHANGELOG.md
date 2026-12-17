@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.35.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.35.0)
+
+✨ Features:
+- New optional `dependabot-card` routine in `routine.yml`, off by default. It runs only when named, and only on a manual run or for pull requests opened by `dependabot[bot]`. `dependabot-card.yml` can still be called directly, and callers that do not name the routine see no change. (#127, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.34.1...v1.35.0)
+
+---
+
 ## [1.34.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.34.0)
 
 ✨ Features:
