@@ -380,6 +380,9 @@ jobs:
       - name: Run downgrade skip tests
         run: bash tests/helm-update-chart/test-skip-downgrades.sh
 
+      - name: Run supersede tests
+        run: bash tests/helm-update-chart/test-supersede.sh
+
   # ----------------- Helm Alpha Release Tests -----------------
   helm-alpha-release-tests:
     name: Helm Alpha Release Tests
