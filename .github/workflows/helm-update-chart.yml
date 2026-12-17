@@ -570,6 +570,30 @@ jobs:
               name != "" { print name "\t" $0 }'
           done < <(find "${TEMPLATES_BASE}" "${LIBRARY_TEMPLATE_DIRS[@]}" -type f -print0) > "${HELPER_INDEX}"
 
+          # The templates tree as it was before this run wrote anything. Whether the chart
+          # already renders a var is judged on this copy: a line one component got earlier in
+          # the run must not make another component, which has its own ConfigMap, look wired.
+          # It sits outside the workspace (the commit step runs `git add -A`).
+          PRISTINE_DIR=$(mktemp -d)
+          PRISTINE_BASE="${PRISTINE_DIR}/templates"
+          # The contents are copied (templates/. goes through a symlinked templates/), and links
+          # inside the tree are followed as Helm follows them.
+          mkdir -p "${PRISTINE_BASE}"
+          if [ -d "${TEMPLATES_BASE}" ]; then
+            cp -RL "${TEMPLATES_BASE}/." "${PRISTINE_BASE}/"
+          fi
+          # values.yaml as it was before the loop, for the component-key view of the chart:
+          # the loop writes image tags into the live file before it judges each component.
+          PRISTINE_VALUES="${PRISTINE_DIR}/values.yaml"
+          if [ -f "${VALUES_FILE}" ]; then
+            cp "${VALUES_FILE}" "${PRISTINE_VALUES}"
+          fi
+
+          # "<template file>::<key>" for every template line this run wrote, so the same key
+          # never goes twice into one file (two components that resolve to the same ConfigMap
+          # or Secret). The pristine copy cannot catch that: it does not see the first line.
+          declare -A WRITTEN_LINES=()
+
           # Named templates reachable from the files given: what they include, and what
           # those include in turn.
           component_helpers() {
@@ -591,7 +615,8 @@ jobs:
             done
           }
 
-          # Writes to COMPONENT_RENDERED what the component under values key $1 renders:
+          # Writes to COMPONENT_RENDERED what the component under values key $1 renders, read
+          # from the chart as it was before this run (PRISTINE_BASE):
           # its templates/<values_key>/ files (the chart's top-level manifests when it has
           # no such dir) plus the body of every named template they reach, comments dropped.
           # A helper the component never includes does not count, so a var that only a
@@ -603,29 +628,29 @@ jobs:
           COMPONENT_RENDERED=$(mktemp)
           COMPONENT_HELPERS=$(mktemp)
           load_component_render() {
-            local dir="${TEMPLATES_BASE}/$1" f rel top
+            local dir="${PRISTINE_BASE}/$1" f rel top
             local files=()
             local -A other=()
             if [ -d "$dir" ]; then
               mapfile -t files < <(find "$dir" -type f)
             elif [ "${2:-}" = root ]; then
-              for f in "${TEMPLATES_BASE}"/*/; do
+              for f in "${PRISTINE_BASE}"/*/; do
                 [ -d "$f" ] || continue
                 top=$(basename "$f")
-                if is_component_key "$top"; then
+                if is_component_key "$top" "${PRISTINE_VALUES}"; then
                   other[$top]=1
                 fi
               done
               while IFS= read -r f; do
-                rel="${f#"${TEMPLATES_BASE}"/}"
+                rel="${f#"${PRISTINE_BASE}"/}"
                 top="${rel%%/*}"
                 if [ "$top" != "$rel" ] && [ -n "${other[$top]:-}" ]; then
                   continue
                 fi
                 files+=("$f")
-              done < <(find "${TEMPLATES_BASE}" -type f ! -name '_*')
+              done < <(find "${PRISTINE_BASE}" -type f ! -name '_*')
             else
-              mapfile -t files < <(find "${TEMPLATES_BASE}" -maxdepth 1 -type f ! -name '_*')
+              mapfile -t files < <(find "${PRISTINE_BASE}" -maxdepth 1 -type f ! -name '_*')
             fi
             : > "${COMPONENT_RENDERED}"
             [ "${#files[@]}" -gt 0 ] || return 0
@@ -1145,9 +1170,9 @@ jobs:
           }
 
           # True when values key $1 is a component of the chart: a top-level map of values.yaml
-          # with an image block or a configmap map of its own.
+          # (file $2, the live one by default) with an image block or a configmap map of its own.
           is_component_key() {
-            NAME="$1" yq -e '.[strenv(NAME)] | select(tag == "!!map") | (has("image") or ((.configmap | tag) == "!!map"))' "${VALUES_FILE}" > /dev/null 2>&1
+            NAME="$1" yq -e '.[strenv(NAME)] | select(tag == "!!map") | (has("image") or ((.configmap | tag) == "!!map"))' "${2:-${VALUES_FILE}}" > /dev/null 2>&1
           }
 
           # Decides where the new env vars of values key $1 go and sets, for the loop below:
@@ -1211,6 +1236,16 @@ jobs:
             NEW_ENV_VARS=$(jq -c --arg k "$1" --arg v "$2" '. + {($k): $v}' <<< "$NEW_ENV_VARS")
           }
 
+          # True when this run already wrote a template line for key $2 into file $1.
+          written_this_run() {
+            [ -n "${WRITTEN_LINES["$1::$2"]:-}" ]
+          }
+
+          # Records that this run wrote a template line for key $2 into file $1.
+          record_written() {
+            WRITTEN_LINES["$1::$2"]=1
+          }
+
           # A root ConfigMap that renders <key>.configmap through a range: a var is settable once
           # values.schema.json accepts its name, so the allowlist gets the name and the template
           # stays as it is (a template line would render the key twice once an operator sets it).
@@ -1224,6 +1259,12 @@ jobs:
             if key_excluded_by_guard "$key" "$HATCH_GUARDS"; then
               echo "::warning::Not wiring ${key}: ${CONFIGMAP_FILE} never renders a ${VALUES_KEY}.configmap key with that prefix or suffix"
               skip_var "$key" configmap
+              return 0
+            fi
+            # A line this run put into the same file for another component would render the
+            # key twice once an operator sets it here too
+            if written_this_run "${CONFIGMAP_FILE}" "$key"; then
+              echo "  Skipping ${key}: this run already added it to ${CONFIGMAP_FILE}"
               return 0
             fi
             state=$(schema_state "$VALUES_KEY" "$key")
@@ -1292,6 +1333,10 @@ jobs:
               skip_var "$key" configmap
               return 0
             fi
+            if written_this_run "${CONFIGMAP_FILE}" "$key"; then
+              echo "  Skipping ${key}: this run already added it to ${CONFIGMAP_FILE}"
+              return 0
+            fi
             go_value="${value//\\/\\\\}"
             go_value="${go_value//\"/\\\"}"
             backup=$(mktemp)
@@ -1307,6 +1352,7 @@ jobs:
               fi
             fi
             rm -f "$backup"
+            record_written "${CONFIGMAP_FILE}" "$key"
             echo "  Adding configmap var: ${key}=${value}"
             add_var "$key" "$value"
           }
@@ -1535,8 +1581,11 @@ jobs:
                     create_secret_template "$VALUES_KEY"
 
                     # Add to secret template (using 2 spaces indentation for data section)
-                    if [ -f "${SECRET_FILE}" ] && [ -n "${REF}" ] && grep -q "# Extra Secret Vars" "${SECRET_FILE}"; then
+                    if written_this_run "${SECRET_FILE}" "$key"; then
+                      echo "  Skipping ${key}: this run already added it to ${SECRET_FILE}"
+                    elif [ -f "${SECRET_FILE}" ] && [ -n "${REF}" ] && grep -q "# Extra Secret Vars" "${SECRET_FILE}"; then
                       sed -i "/# Extra Secret Vars/i\\  ${key}: {{ ${REF}.secrets.${key} | default \"${escaped_value}\" | b64enc | quote }}" "${SECRET_FILE}"
+                      record_written "${SECRET_FILE}" "$key"
                       NEW_ENV_VARS=$(jq -c --arg k "$key" --arg v "$value" '. + {($k): $v}' <<< "$NEW_ENV_VARS")
                       SECRET_VARS=$(jq -c --arg k "$key" '. + [$k]' <<< "$SECRET_VARS")
                     else
@@ -1547,8 +1596,11 @@ jobs:
                     wire_root_marker "$key" "$value"
                   else
                     # Add to configmap template if it exists (using 2 spaces indentation)
-                    if [ -f "${CONFIGMAP_FILE}" ] && grep -q "# Extra Env Vars" "${CONFIGMAP_FILE}"; then
+                    if [ -f "${CONFIGMAP_FILE}" ] && written_this_run "${CONFIGMAP_FILE}" "$key"; then
+                      echo "  Skipping ${key}: this run already added it to ${CONFIGMAP_FILE}"
+                    elif [ -f "${CONFIGMAP_FILE}" ] && grep -q "# Extra Env Vars" "${CONFIGMAP_FILE}"; then
                       sed -i "/# Extra Env Vars/i\\  ${key}: {{ ${REF:-.Values.${VALUES_KEY}}.configmap.${key} | default \"${escaped_value}\" | quote }}" "${CONFIGMAP_FILE}"
+                      record_written "${CONFIGMAP_FILE}" "$key"
                       echo "  Adding configmap var: ${key}=${value}"
                       NEW_ENV_VARS=$(jq -c --arg k "$key" --arg v "$value" '. + {($k): $v}' <<< "$NEW_ENV_VARS")
                       if [ "$SCOPE" = dir ]; then
@@ -1573,6 +1625,7 @@ jobs:
               UPDATED_COMPONENTS="${COMP_NAME}@${COMP_VERSION}"
             fi
           done < <(echo "$COMPONENTS" | jq -c '.[]')
+          rm -rf "${PRISTINE_DIR}"
 
           if [ "${#MISSING_KEYS[@]}" -gt 0 ]; then
             for entry in "${MISSING_KEYS[@]}"; do
