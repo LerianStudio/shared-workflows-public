@@ -67,6 +67,18 @@ When the payload is flagged as a legacy patch, the PR is routed to a **chart lin
 | `SLACK_GROUP_DEVOPS_SRE` | Fallback mention group | no |
 | `SLACK_BOT_SEVERINO` | Fallback bot mention | no |
 
+## Superseding older update PRs
+
+Older open update PRs for the same chart and the same major version line (`update/<chart>/v<major>.…`, the `v` is optional) are handled in two moments. Before the new PR is created, one GraphQL listing of the open PRs of the repository that receives the PR (number, branch, title and commit count only) is read and each older PR is classified, and the Attention note for kept PRs is added to the new PR body; nothing is changed on GitHub yet. After the new PR exists, the comments are posted and the superseded PRs are closed, so if creating the PR fails nothing is closed. The new branch itself is excluded.
+
+- A PR is closed with a "Superseded by" comment and its branch is deleted when its title is not `feat(` (normally `fix(`) and it has a single commit.
+- A PR is **kept open** when its title starts with `feat(` or it has more than one commit. A `feat(` PR carries new environment variable work (variables wired into a ConfigMap, or an "Env Vars Not Wired" table), and the sender only diffs the previous stable tag, so the newer update may lack those variables. More than one commit means someone added work to a bot PR (a bot update PR has exactly one commit). Using GitHub's "Update branch" on a bot PR adds a merge commit, so that PR is kept too; this is accepted as fail-safe.
+- Duplicate exception: an older `feat(` PR whose branch, minus the `-<timestamp>` suffix, equals the source ref (a re-dispatch) is closed only when the new PR title also starts with `feat(` and the older PR has exactly one commit. Otherwise it is kept.
+- A kept PR gets a comment pointing to the newer one, and the new PR body gets an **Attention** note (above the footer separator) naming it (`#N`). That note makes the new PR non-routine, so it is reviewed and not merged unattended: port the changes or merge in order.
+- helm-update-chart never closes a kept PR. A repository's own cleanup automation (for example a sweep of obsolete PRs) may still close one whose diff is only the version-bump shape. To clear a kept PR otherwise, close it by hand once its changes are on the base branch; until then later updates on that line keep the Attention note.
+
+PRs for other charts or other major lines are never touched. The step fails closed: when the major cannot be derived from the source ref, or the listing fails, returns no output or cannot be parsed, a warning is printed, nothing is closed, no note is added and the PR is still created. A listing with no open PRs is not a failure and prints no warning. Legacy patches list only PRs on their own chart line branch, under the same rules; legacy titles are never `feat(`, so only the extra-commits rule can keep one open.
+
 ## Legacy patch routing
 
 A chart repository holds a single directory per chart, always at the mainline version. A patch released from an application maintenance branch belongs to an older chart line, so applying it to the mainline directory would downgrade `appVersion` and the image tags of the current chart.
