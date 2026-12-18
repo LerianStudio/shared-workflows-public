@@ -242,16 +242,16 @@ write many_names "$(jq -cn '{properties:{app:{type:"object",propertyNames:{enum:
 write one_name '{"properties":{"app":{"type":"object"}}}'
 check "introduced propertyNames lists the names, capped" one_name many_names "- \`app\` now accepts only the keys its schema lists: $(jq -rn '[range(40) | "`K\(.)`"] | join(", ")'), and 5 more; any other key fails validation"
 
-# anyOf/oneOf members that are not objects (boolean, string, number, array) read as absent.
+# anyOf members that are not objects (string, number, array, null) or false read as absent; true is unreadable.
 write mem0 '{"properties":{"a":{"type":"object"}}}'
 write mem_bool '{"properties":{"a":{"propertyNames":{"anyOf":[true,{"enum":["x"]}]}}}}'
 check "anyOf with a true member restricts nothing: neutral" mem0 mem_bool '- `a` changed the rule for which key names it accepts (see the raw diff)'
-write mem_open_one '{"properties":{"a":{"propertyNames":{"oneOf":[{},{"pattern":"^X_"}]}}}}'
-check "oneOf with an empty-schema member restricts nothing: neutral" mem0 mem_open_one '- `a` changed the rule for which key names it accepts (see the raw diff)'
+write mem_open_one '{"properties":{"a":{"propertyNames":{"anyOf":[{},{"pattern":"^X_"}]}}}}'
+check "anyOf with an empty-schema member restricts nothing: neutral" mem0 mem_open_one '- `a` changed the rule for which key names it accepts (see the raw diff)'
 write mem_open_gone '{"properties":{"a":{"propertyNames":{"anyOf":[true,{"enum":["x","y"]}]}}}}'
 check "anyOf with a true member, names changed: neutral" mem_bool mem_open_gone '- `a` changed the rule for which key names it accepts (see the raw diff)'
-write mem_mixed '{"properties":{"a":{"propertyNames":{"oneOf":["s",3,["enum"],null,{"pattern":"^X_"},{"enum":["k","l"]}]}}}}'
-check "oneOf with string, number, array and null members" mem0 mem_mixed '- `a` now accepts only the keys its schema lists: `k`, `l`, plus keys matching `^X_`; any other key fails validation'
+write mem_mixed '{"properties":{"a":{"propertyNames":{"anyOf":["s",3,["enum"],null,{"pattern":"^X_"},{"enum":["k","l"]}]}}}}'
+check "anyOf with string, number, array and null members" mem0 mem_mixed '- `a` now accepts only the keys its schema lists: `k`, `l`, plus keys matching `^X_`; any other key fails validation'
 write mem_arr '{"properties":{"a":{"propertyNames":{"anyOf":[[{"enum":["z"]}],false,{"enum":["x"]}]}}}}'
 write mem_arr2 '{"properties":{"a":{"propertyNames":{"anyOf":[[{"enum":["z"]}],false,{"enum":["x","y"]}]}}}}'
 check "anyOf members that are an array and false are ignored" mem_arr mem_arr2 '- `a` now accepts: `y`'
@@ -263,7 +263,7 @@ write pp2 '{"properties":{"properties":{"type":"object","propertyNames":{"enum":
 check "propertyNames on a property named properties" pp0 pp1 '- `properties` now accepts: `b`'
 check "additionalProperties false on a property named properties" pp0 pp2 '- `properties` now rejects keys its schema does not declare'
 
-# A propertyNames anyOf/oneOf member with no enum and no pattern ($ref, maxLength, type, not) can accept
+# A propertyNames anyOf member with no enum and no pattern ($ref, maxLength, type, not) can accept
 # names the others do not list: the rule is unreadable, never "accepts only" or "no longer accepts".
 nm_neutral='- `cm` changed the rule for which key names it accepts (see the raw diff)'
 write nm_none '{"properties":{"cm":{"type":"object"}}}'
@@ -271,11 +271,11 @@ write nm_full '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A","B"]}
 write nm_patref '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A","B"]},{"$ref":"#/$defs/ds"}]}}},"$defs":{"ds":{"pattern":"^(DS_)[A-Z0-9_]+$"}}}'
 write nm_enumref '{"properties":{"cm":{"propertyNames":{"anyOf":[{"$ref":"#/$defs/en"},{"pattern":"^(DS_)[A-Z0-9_]+$"}]}}},"$defs":{"en":{"enum":["A","B"]}}}'
 write nm_maxlen '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["x"]},{"maxLength":5}]}}}}'
-write nm_type '{"properties":{"cm":{"propertyNames":{"oneOf":[{"enum":["x"]},{"type":"string"}]}}}}'
+write nm_type '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["x"]},{"type":"string"}]}}}}'
 check "propertyNames pattern member moved behind a \$ref: neutral" nm_full nm_patref "${nm_neutral}"
 check "propertyNames enum member moved behind a \$ref: neutral" nm_full nm_enumref "${nm_neutral}"
 check "propertyNames anyOf with a maxLength member introduced: neutral" nm_none nm_maxlen "${nm_neutral}"
-check "propertyNames oneOf with a type member introduced: neutral" nm_none nm_type "${nm_neutral}"
+check "propertyNames anyOf with a type member introduced: neutral" nm_none nm_type "${nm_neutral}"
 check "propertyNames anyOf with a \$ref member introduced: neutral" nm_none nm_patref "${nm_neutral}"
 
 # A $ref on the block itself, a parent or the root hides what the block holds behind a definition:
@@ -300,8 +300,10 @@ write ref_other2 '{"properties":{"cm":{"type":"object"},"other":{"type":"object"
 check "a \$ref elsewhere does not hide a declared key" ref_other ref_other2 '- Keys the schema now declares: `other.y`'
 
 # Key rules that combine: a propertyNames line and an additionalProperties line never contradict each
-# other. "no longer restricts" needs no propertyNames and no additionalProperties false in the new block;
-# "now accepts keys its schema does not declare" needs no propertyNames in the new block.
+# other. "no longer restricts" needs none of propertyNames, additionalProperties false (any position),
+# unevaluatedProperties false and maxProperties 0 in the new block; "now accepts keys its schema does
+# not declare" needs none of propertyNames, additionalProperties false under a conditional,
+# unevaluatedProperties false and maxProperties 0.
 kr_neutral='- `cm` changed the rule for which key names it accepts (see the raw diff)'
 write kr_names_ap '{"properties":{"cm":{"type":"object","additionalProperties":false,"propertyNames":{"enum":["A"]}}}}'
 write kr_ap_only '{"properties":{"cm":{"type":"object","additionalProperties":false}}}'
@@ -321,8 +323,8 @@ check "additionalProperties false lifted with no propertyNames still says so" kr
 write kr_names_obj_empty '{"properties":{"cm":{"type":"object","propertyNames":{}}}}'
 check "propertyNames replaced by an empty object: neutral" kr_enum kr_names_obj_empty "${kr_neutral}"
 
-# A propertyNames node with a keyword besides enum, pattern, anyOf and oneOf, or a top-level enum or
-# pattern next to anyOf/oneOf, is unreadable: only the neutral line when it changed.
+# A propertyNames node with a keyword besides enum, pattern and anyOf, or a top-level enum or
+# pattern next to anyOf, is unreadable: only the neutral line when it changed.
 write un_pat0 '{"properties":{"cm":{"propertyNames":{"pattern":"^A"}}}}'
 write un_pat1 '{"properties":{"cm":{"propertyNames":{"pattern":"^[AB]","allOf":[{"pattern":"^A"}]}}}}'
 check "propertyNames pattern gains an allOf: neutral" un_pat0 un_pat1 "${kr_neutral}"
@@ -336,6 +338,176 @@ write un_const '{"properties":{"cm":{"propertyNames":{"const":"A"}}}}'
 check "propertyNames const introduced: neutral" kr_plain un_const "${kr_neutral}"
 check "unreadable propertyNames to a readable enum: neutral" un_const kr_enum "${kr_neutral}"
 check "unreadable propertyNames unchanged: nothing" un_mix0 un_mix0 ''
+
+# Root key rules: the root block follows the same rules as a nested block.
+write rk_enum '{"propertyNames":{"enum":["a","b"]},"properties":{"a":{},"b":{}}}'
+write rk_ap '{"additionalProperties":false,"properties":{"a":{},"b":{}}}'
+write rk_false '{"propertyNames":false,"properties":{"a":{},"b":{}}}'
+rk_neutral='- `(root)` changed the rule for which key names it accepts (see the raw diff)'
+check "root propertyNames enum -> root additionalProperties false: neutral next to rejects" rk_enum rk_ap "${rk_neutral}
+- \`(root)\` now rejects keys its schema does not declare"
+check "root propertyNames enum -> root propertyNames false: neutral" rk_enum rk_false "${rk_neutral}"
+check "root additionalProperties false -> root propertyNames enum: accepts only, then neutral" rk_ap rk_enum '- `(root)` now accepts only the keys its schema lists: `a`, `b`; any other key fails validation
+- `(root)` changed the rule for which key names it accepts (see the raw diff)'
+
+# Another key limit in the new block keeps the neutral line: additionalProperties false under a
+# conditional, unevaluatedProperties false, maxProperties 0.
+ko_neutral='- `o` changed the rule for which key names it accepts (see the raw diff)'
+write ko_ap '{"properties":{"o":{"type":"object","properties":{"a":{}},"additionalProperties":false}}}'
+write ko_if '{"properties":{"o":{"type":"object","properties":{"a":{}},"if":{"required":["a"]},"then":{"additionalProperties":false}}}}'
+write ko_else '{"properties":{"o":{"type":"object","properties":{"a":{}},"if":{"required":["a"]},"else":{"additionalProperties":false}}}}'
+write ko_not '{"properties":{"o":{"type":"object","properties":{"a":{}},"not":{"additionalProperties":false}}}}'
+write ko_anyof '{"properties":{"o":{"type":"object","properties":{"a":{}},"anyOf":[{"additionalProperties":false}]}}}'
+write ko_oneof '{"properties":{"o":{"type":"object","properties":{"a":{}},"oneOf":[{"additionalProperties":false}]}}}'
+check "additionalProperties false moved under then: neutral" ko_ap ko_if "${ko_neutral}"
+check "additionalProperties false moved under else: neutral" ko_ap ko_else "${ko_neutral}"
+check "additionalProperties false moved under not: neutral" ko_ap ko_not "${ko_neutral}"
+check "additionalProperties false moved under anyOf: neutral" ko_ap ko_anyof "${ko_neutral}"
+check "additionalProperties false moved under oneOf: neutral" ko_ap ko_oneof "${ko_neutral}"
+write ko_uef '{"properties":{"o":{"type":"object","properties":{"a":{}},"unevaluatedProperties":false}}}'
+write ko_max0 '{"properties":{"o":{"type":"object","properties":{"a":{}},"maxProperties":0}}}'
+write ko_max1 '{"properties":{"o":{"type":"object","properties":{"a":{}},"maxProperties":1}}}'
+write ko_uef_schema '{"properties":{"o":{"type":"object","properties":{"a":{}},"unevaluatedProperties":{"type":"string"}}}}'
+write ko_enum '{"properties":{"o":{"type":"object","propertyNames":{"enum":["a"]},"properties":{"a":{}}}}}'
+check "additionalProperties false -> unevaluatedProperties false: neutral" ko_ap ko_uef "${ko_neutral}"
+check "propertyNames enum -> unevaluatedProperties false: neutral" ko_enum ko_uef "${ko_neutral}"
+check "propertyNames enum -> maxProperties 0: neutral" ko_enum ko_max0 "${ko_neutral}"
+check "additionalProperties false -> maxProperties 0: neutral" ko_ap ko_max0 "${ko_neutral}"
+check "additionalProperties false -> maxProperties 1 still says accepts" ko_ap ko_max1 '- `o` now accepts keys its schema does not declare'
+check "additionalProperties false -> unevaluatedProperties schema still says accepts" ko_ap ko_uef_schema '- `o` now accepts keys its schema does not declare'
+check "propertyNames enum -> maxProperties 1 still says no longer restricts" ko_enum ko_max1 '- `o` no longer restricts which keys it accepts'
+check "propertyNames enum -> unevaluatedProperties schema still says no longer restricts" ko_enum ko_uef_schema '- `o` no longer restricts which keys it accepts'
+write ko_apf_only '{"properties":{"o":{"type":"object","properties":{"a":{}},"additionalProperties":false,"maxProperties":0}}}'
+check "unconditional additionalProperties false next to maxProperties 0 -> maxProperties 0 only: neutral" ko_apf_only ko_max0 "${ko_neutral}"
+
+# propertyNames is read only when it is plainly one enum, one pattern or an anyOf of those: JSON Schema
+# applies every keyword and every allOf member together.
+write pn_plain '{"properties":{"cm":{"type":"object"}}}'
+write pn_ep0 '{"properties":{"cm":{"propertyNames":{"enum":["ZED"],"pattern":"^Z"}}}}'
+write pn_ep1 '{"properties":{"cm":{"propertyNames":{"enum":["ZED","A"],"pattern":"^Z"}}}}'
+check "propertyNames enum with pattern, enum widened: neutral, never accepts A" pn_ep0 pn_ep1 "${kr_neutral}"
+check "propertyNames enum with pattern introduced: neutral" pn_plain pn_ep0 "${kr_neutral}"
+write pn_any_not '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A","B"],"not":{"const":"B"}}]}}}}'
+write pn_any_type '{"properties":{"cm":{"propertyNames":{"anyOf":[{"type":"string","enum":["A"]}]}}}}'
+write pn_any_both '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A"],"pattern":"^A"}]}}}}'
+write pn_any_empty '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A"]},{}]}}}}'
+write pn_any_ok '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A","B"]}]}}}}'
+check "anyOf member with enum and not introduced: neutral" pn_plain pn_any_not "${kr_neutral}"
+check "anyOf member with type and enum introduced: neutral" pn_plain pn_any_type "${kr_neutral}"
+check "anyOf member with enum and pattern introduced: neutral" pn_plain pn_any_both "${kr_neutral}"
+check "anyOf with an empty member introduced: neutral" pn_plain pn_any_empty "${kr_neutral}"
+check "anyOf enum member gains a not: neutral" pn_any_ok pn_any_not "${kr_neutral}"
+write pn_one0 '{"properties":{"cm":{"propertyNames":{"oneOf":[{"enum":["A"]},{"enum":["B"]}]}}}}'
+write pn_one1 '{"properties":{"cm":{"propertyNames":{"oneOf":[{"enum":["A"]},{"enum":["C"]}]}}}}'
+check "oneOf introduced: neutral" pn_plain pn_one0 "${kr_neutral}"
+check "oneOf changed: neutral" pn_one0 pn_one1 "${kr_neutral}"
+write pn_all0 '{"properties":{"cm":{"allOf":[{"propertyNames":{"enum":["A","B"]}},{"propertyNames":{"enum":["B","C"]}}]}}}'
+write pn_all1 '{"properties":{"cm":{"propertyNames":{"enum":["A"]},"allOf":[{"propertyNames":{"enum":["A","B"]}}]}}}'
+write pn_one_node '{"properties":{"cm":{"propertyNames":{"enum":["A"]}}}}'
+check "two propertyNames under allOf introduced: neutral" pn_plain pn_all0 "${kr_neutral}"
+check "propertyNames on the block and under allOf introduced: neutral" pn_plain pn_all1 "${kr_neutral}"
+check "propertyNames gains a second node under allOf: neutral" pn_one_node pn_all1 "${kr_neutral}"
+write pn_dup '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A","B"]},{"enum":["B","C"]},{"pattern":"^X"},{"pattern":"^X"}]}}}}'
+check "anyOf names and patterns repeated across members are listed once" pn_plain pn_dup '- `cm` now accepts only the keys its schema lists: `A`, `B`, `C`, plus keys matching `^X`; any other key fails validation'
+
+# Root value rules and non-object roots.
+write rv_enum '{"enum":["a","b"]}'
+write rv_const '{"const":"a"}'
+write rv_none '{"type":"object"}'
+check "root enum -> root const: neutral" rv_enum rv_const '- `(root)` changed which values it accepts (see the raw diff)'
+check "root enum removed still reads as lifted" rv_enum rv_none '- `(root)` no longer restricts its values to a fixed list'
+write nr_obj '{"properties":{"a":{}}}'
+write nr_true 'true'
+write nr_str '"s"'
+write nr_arr '[1,2]'
+for r in true str arr; do
+  check "root ${r} -> schema object" "nr_${r}" nr_obj '- Keys the schema now declares: `a`'
+  check "schema object -> root ${r}" nr_obj "nr_${r}" '- Keys the schema no longer declares: `a`'
+  check "root ${r} unchanged" "nr_${r}" "nr_${r}" ''
+done
+check "root true -> additionalProperties false" nr_true rk_ap '- `(root)` now rejects keys its schema does not declare
+- Keys the schema now declares: `a`, `b`'
+check "root string -> propertyNames enum" nr_str rk_enum '- `(root)` now accepts only the keys its schema lists: `a`, `b`; any other key fails validation'
+check "root array -> true" nr_arr nr_true ''
+
+# propertyNames false is a propertyNames node too: with another node on the same values path, all apply.
+write pf_none '{"properties":{"cm":{"type":"object"}}}'
+write pf_blk '{"properties":{"cm":{"propertyNames":false,"allOf":[{"propertyNames":{"enum":["a"]}}]}}}'
+check "propertyNames false next to an allOf propertyNames enum: neutral" pf_none pf_blk "${kr_neutral}"
+write pf_all1 '{"properties":{"cm":{"allOf":[{"propertyNames":false},{"propertyNames":{"enum":["a"]}}]}}}'
+write pf_all2 '{"properties":{"cm":{"allOf":[{"propertyNames":false},{"propertyNames":{"enum":["a","b"]}}]}}}'
+check "propertyNames false and an enum in two allOf members, enum widened: neutral" pf_all1 pf_all2 "${kr_neutral}"
+
+# Guards pinned by one test each: a non-array enum or non-string pattern in an anyOf member, an enum
+# in an array-typed root, and properties literally named unevaluatedProperties and maxProperties.
+write gd_none '{"properties":{"cm":{"type":"object"}}}'
+write gd_enum_str '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":"A"},{"enum":["B"]}]}}}}'
+check "anyOf member whose enum is not an array: neutral" gd_none gd_enum_str "${kr_neutral}"
+write gd_pat_num '{"properties":{"cm":{"propertyNames":{"anyOf":[{"pattern":5},{"enum":["B"]}]}}}}'
+check "anyOf member whose pattern is not a string: neutral" gd_none gd_pat_num "${kr_neutral}"
+write gd_root_enum '{"enum":["a","b"]}'
+write gd_root_items '{"type":"array","items":{"enum":["a","b"]}}'
+check "root enum moved into array items: neutral" gd_root_enum gd_root_items '- `(root)` changed which values it accepts (see the raw diff)'
+write gd_apf '{"properties":{"o":{"properties":{"a":{}},"additionalProperties":false}}}'
+write gd_uef_name '{"properties":{"o":{"properties":{"a":{},"unevaluatedProperties":false}}}}'
+check "a property named unevaluatedProperties is not the keyword" gd_apf gd_uef_name '- `o` now accepts keys its schema does not declare'
+write gd_mp_name '{"properties":{"o":{"properties":{"a":{},"maxProperties":0}}}}'
+check "a property named maxProperties is not the keyword" gd_apf gd_mp_name '- `o` now accepts keys its schema does not declare'
+
+# A false root accepts no key, so no key-rule line for the root (as for a nested block turned false).
+write fr_pn_false '{"propertyNames":false}'
+write fr_false 'false'
+check "root propertyNames false -> root false: no root key line" fr_pn_false fr_false ''
+write fr_apf '{"additionalProperties":false}'
+check "root additionalProperties false -> root false: no root key line" fr_apf fr_false ''
+write fr_true 'true'
+check "root propertyNames false -> root true: still lifted" fr_pn_false fr_true '- `(root)` no longer restricts which keys it accepts'
+write fr_n_old '{"properties":{"o":{"propertyNames":false}}}'
+write fr_n_new '{"properties":{"o":false}}'
+check "nested propertyNames false -> false: only the dropped key" fr_n_old fr_n_new '- Keys the schema no longer declares: `o`'
+
+# An unreadable rule must not leak its names into the declared-keys line, and oneOf next to enum stays unreadable.
+write ul_old '{"properties":{"cm":{"type":"object"}}}'
+write ul_a '{"properties":{"cm":{"properties":{"A":{}},"propertyNames":{"enum":["A"],"pattern":"^A"}}}}'
+check "unreadable rule (enum and pattern): neutral, declared key still listed" ul_old ul_a '- `cm` changed the rule for which key names it accepts (see the raw diff)
+- Keys the schema now declares: `cm.A`'
+write ul_b '{"properties":{"cm":{"propertyNames":{"enum":["A"],"oneOf":[{"enum":["B"]},{"enum":["C"]}]}}}}'
+check "enum next to oneOf is unreadable: neutral" ul_old ul_b '- `cm` changed the rule for which key names it accepts (see the raw diff)'
+
+# A rule that turns unreadable (or stops being named) must not hide the declared-keys line for keys the
+# neutral line does not name, and a lone propertyNames false is not a rule to misread.
+write dk_o1 '{"properties":{"c":{"propertyNames":{"anyOf":[{"enum":["A","B"]},{"pattern":"^X_"}]},"properties":{"A":{},"B":{}}}}}'
+write dk_n1 '{"properties":{"c":{"propertyNames":{"anyOf":[{"enum":["A","B"],"description":"core keys"},{"pattern":"^X_"}]},"properties":{"A":{}}}}}'
+check "readable -> unreadable anyOf member: neutral and the dropped key still listed" dk_o1 dk_n1 '- `c` changed the rule for which key names it accepts (see the raw diff)
+- Keys the schema no longer declares: `c.B`'
+write dk_o2 '{"properties":{"c":{"propertyNames":{"oneOf":[{"enum":["A"]},{"pattern":"^X_"}]},"properties":{"A":{}}}}}'
+write dk_n2 '{"properties":{"c":{"propertyNames":{"anyOf":[{"enum":["A","B"]},{"pattern":"^X_"}]},"properties":{"A":{},"B":{}}}}}'
+check "unreadable -> readable: neutral and the added key still listed" dk_o2 dk_n2 '- `c` changed the rule for which key names it accepts (see the raw diff)
+- Keys the schema now declares: `c.B`'
+write dk_o3 '{"properties":{"c":{"propertyNames":{"enum":["A","B"]},"properties":{"A":{},"B":{}}}}}'
+write dk_n3 '{"properties":{"c":{"propertyNames":{"enum":["A","B"]},"allOf":[{"propertyNames":{"enum":["A"]}}]}}}'
+check "second propertyNames node added: neutral and the dropped keys still listed" dk_o3 dk_n3 '- `c` changed the rule for which key names it accepts (see the raw diff)
+- Keys the schema no longer declares: `c.A`, `c.B`'
+write lf_o '{"properties":{"c":{"propertyNames":false}}}'
+write lf_n '{"properties":{"c":{"propertyNames":{"enum":["a"]}}}}'
+check "lone propertyNames false -> enum: a rule introduced" lf_o lf_n '- `c` now accepts only the keys its schema lists: `a`; any other key fails validation'
+write lf_np '{"properties":{"c":{"propertyNames":{"pattern":"^a"}}}}'
+check "lone propertyNames false -> pattern: a rule introduced" lf_o lf_np '- `c` now accepts only keys matching: `^a`; any other key fails validation'
+write lf_none '{"properties":{"c":{}}}'
+check "lone propertyNames false removed: no longer restricts" lf_o lf_none '- `c` no longer restricts which keys it accepts'
+check "propertyNames false -> false: nothing" lf_o lf_o ''
+write lf_two '{"properties":{"c":{"propertyNames":{"enum":["a"]},"allOf":[{"propertyNames":false}]}}}'
+check "propertyNames false -> enum plus allOf false: neutral" lf_o lf_two '- `c` changed the rule for which key names it accepts (see the raw diff)'
+
+# additionalProperties false left only under then, and under dependentSchemas, still limits the keys.
+write ap_o '{"properties":{"o":{"propertyNames":{"enum":["a"]},"properties":{"a":{}}}}}'
+write ap_then '{"properties":{"o":{"properties":{"a":{}},"if":{"required":["a"]},"then":{"additionalProperties":false}}}}'
+check "propertyNames enum lifted, additionalProperties false remains under then: neutral" ap_o ap_then '- `o` changed the rule for which key names it accepts (see the raw diff)'
+write ap_strict '{"properties":{"o":{"properties":{"a":{}},"additionalProperties":false}}}'
+write ap_dep '{"properties":{"o":{"properties":{"a":{}},"dependentSchemas":{"a":{"additionalProperties":false}}}}}'
+check "additionalProperties false moved under dependentSchemas: neutral" ap_strict ap_dep '- `o` changed the rule for which key names it accepts (see the raw diff)'
+write ap_cont '{"properties":{"o":{"properties":{"a":{}},"contains":{"additionalProperties":false}}}}'
+check "additionalProperties false moved under contains: neutral" ap_strict ap_cont '- `o` changed the rule for which key names it accepts (see the raw diff)'
 
 # Invalid JSON exits non-zero.
 write bad '{not json'

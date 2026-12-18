@@ -8,18 +8,28 @@ set -euo pipefail
 # "no schema". Helm validates release values against this file on every install and
 # upgrade, so a release that changes only the schema still changes the chart's contract.
 #
-# Reported, per values path (schema `properties` nesting, `[]` for array items):
-#   - names added to or removed from a `propertyNames` enum, also inside anyOf/oneOf
-#   - `propertyNames` patterns added or removed (anyOf/oneOf alternatives)
+# Reported, per values path (schema `properties` nesting, `[]` for array items; the root, `(root)`,
+# follows the same rules as a nested block):
+#   - names added to or removed from a `propertyNames` enum, also inside anyOf
+#   - `propertyNames` patterns added or removed (anyOf alternatives)
 #   - a `propertyNames` restriction introduced or lifted ("no longer restricts" only when the new block
-#     has no `propertyNames` and does not set `additionalProperties: false`, otherwise the neutral
-#     line); a `propertyNames` rule whose names and patterns cannot be read is reported only as
-#     changed: a node with any keyword besides enum, pattern, anyOf and oneOf (for example $ref,
-#     allOf, not, const, maxLength, format), a top-level enum or pattern next to anyOf/oneOf, or an
-#     anyOf/oneOf member that is true, {}, a $ref or has neither enum nor pattern
+#     has no `propertyNames`, no `additionalProperties: false` in any position, no
+#     `unevaluatedProperties: false` and no `maxProperties: 0`, otherwise the neutral line); a
+#     `propertyNames` rule whose names and patterns cannot be read is reported only as changed. JSON
+#     Schema applies every keyword and every allOf member together, so the rule is read only when it
+#     is one enum, one pattern or an anyOf of those: unreadable is a node with any keyword besides
+#     enum, pattern and anyOf (for example $ref, allOf, not, const, maxLength, format, oneOf), a node
+#     with both enum and pattern, a top-level enum or pattern next to anyOf, an anyOf member that is
+#     true or an object other than a single enum or a single pattern ({}, a $ref, an extra keyword;
+#     a false member matches nothing and is skipped), and more than one
+#     `propertyNames` on the same values path, a `propertyNames: false` included (two allOf members, or
+#     the block and an allOf member; a propertyNames under a conditional is not counted).
+#     Names and patterns read from an anyOf are listed once each
 #   - `additionalProperties: false` added to or removed from a block both schemas have ("now accepts
-#     keys its schema does not declare" only when the new block has no `propertyNames`, otherwise
-#     the neutral key-rule line)
+#     keys its schema does not declare" only when the new block has no `propertyNames`, no
+#     `additionalProperties: false` under a conditional (if/then/else, not, anyOf/oneOf,
+#     contains, dependencies/dependentSchemas), no `unevaluatedProperties: false` and no
+#     `maxProperties: 0`, otherwise the neutral key-rule line)
 #   - keys declared under `properties` added or removed (outermost path only)
 #   - values added to or removed from an `enum` of allowed values; an `enum` added to a key the
 #     old schema already had (the key now allows only those values), or removed from one (the key
@@ -31,7 +41,9 @@ set -euo pipefail
 #     `helm upgrade` unless the chart values.yaml or the release values set them (a release value
 #     of null removes the chart default)
 # Rules under if/then/else, not, anyOf/oneOf, contains or dependencies are conditional or negated,
-# so `required` and value enums there are not reported (propertyNames alternatives inside are).
+# so `required` and value enums there are not reported (nor is a propertyNames there, which does
+# not count toward "more than one propertyNames on the same values path"; anyOf alternatives
+# inside a propertyNames are read).
 # Values under default, examples, const and enum are data, not schema, and are never read as rules.
 # A $ref (also at the root, or on a parent block) hides what a block holds behind a definition this
 # script does not follow: under such a path the key, additionalProperties, propertyNames,
@@ -108,9 +120,17 @@ jq -rn \
   # Paths under definitions/$defs are not values paths: their changes reach the guide through the raw diff.
   def visible: startswith("#") | not;
 
-  # Object nodes whose path ends in the keyword $kw (not a property that happens to carry that name).
+  # Print each line once, in order.
+  def dedupe: reduce .[] as $l ([]; if any(.[]; . == $l) then . else . + [$l] end);
+
+  # Paths of every object node, the root included when it is an object (`paths` never yields the
+  # empty path). A boolean, string, number or array root has no keyword to read.
+  def objpaths: (if type == "object" then [[]] else [] end) + [paths(objects)];
+
+  # Object and false nodes whose path ends in the keyword $kw (not a property that happens to carry
+  # that name). A false node is a schema too: propertyNames false rejects every key.
   def keyword_paths($kw):
-    [paths(objects) | select(length > 0 and .[-1] == $kw and (is_name | not))];
+    [paths(type == "object" or . == false) | select(length > 0 and .[-1] == $kw and (is_name | not))];
 
   # { "<values path>": {names: [...], patterns: [...], nodes: [...]} } for every propertyNames node.
   def accepted:
@@ -118,43 +138,52 @@ jq -rn \
     | reduce (keyword_paths("propertyNames") | map(select((conditional | not) and (in_data | not)))[]) as $p ({};
         ($root | getpath($p)) as $pnode
         | ($p[:-1] | vpath) as $k
-        # An anyOf/oneOf member that is true, {}, a $ref, or an object with neither enum nor pattern
-        # (maxLength, type, not...) can accept names the others do not list: the rule is not readable,
-        # so no name or pattern is taken from it.
-        | ([$pnode.anyOf, $pnode.oneOf | arrays | .[]]
-            | any(. == true or ((type == "object") and (has("$ref") or ((has("enum") or has("pattern")) | not))))) as $open
-        # A node with any keyword besides enum/pattern/anyOf/oneOf ($ref, allOf, not, const, maxLength,
-        # format...), or a top-level enum/pattern next to anyOf/oneOf, is not read either.
-        | (((($pnode | keys) - ["enum", "pattern", "anyOf", "oneOf"]) | length) > 0
-            or ((($pnode | has("enum")) or ($pnode | has("pattern"))) and (($pnode | has("anyOf")) or ($pnode | has("oneOf"))))) as $bad
-        | ($open or $bad) as $open
+        # JSON Schema applies every keyword and every allOf member together, so the rule is read only
+        # when it is plainly an allow-list: an enum or a pattern, or an anyOf whose members are each
+        # one enum or one pattern. Anything else (enum with pattern, oneOf, $ref, allOf, not, const,
+        # maxLength, format, an anyOf member that is true or an object other than one enum or one
+        # pattern, a top-level enum or pattern next to anyOf) marks the path unreadable, and so does a
+        # second propertyNames node on the same values path (all of them apply). A false node has
+        # nothing to read and is unreadable on its own; a false anyOf member matches nothing and is
+        # skipped.
+        | ($pnode | if type == "object" then . else {} end) as $pn
+        | ([$pn.anyOf | arrays | .[]]) as $members
+        | (($pnode | type) != "object"
+            or (((($pn | keys) - ["enum", "pattern", "anyOf"]) | length) > 0)
+            or (($pn | has("enum")) and ($pn | has("pattern")))
+            or ((($pn | has("enum")) or ($pn | has("pattern"))) and ($pn | has("anyOf")))
+            or any($members[]; . == true or ((type == "object")
+                and (((keys == ["enum"] and (.enum | type) == "array") or (keys == ["pattern"] and (.pattern | type) == "string")) | not)))) as $bad
         | if ($k | visible) and $pnode != {} then
-            .[$k].bad = ((.[$k].bad // false) or $bad)
-            | .[$k].names += (if $open then [] else [($pnode.enum[]?), ($pnode.anyOf, $pnode.oneOf | .[]? | objects | .enum[]?) | tostring] end)
-            | .[$k].patterns += (if $open then [] else [($pnode.pattern?), ($pnode.anyOf, $pnode.oneOf | .[]? | objects | .pattern?) | strings] end)
+            .[$k].bad = ((.[$k].bad // false) or $bad or (((.[$k].nodes // []) | length) > 0))
+            | .[$k].names += [($pn.enum[]?), ($members[] | objects | .enum[]?) | tostring]
+            | .[$k].patterns += [($pn.pattern?), ($members[] | objects | .pattern?) | strings]
             | .[$k].nodes += [$pnode]
-          else . end);
+          else . end)
+    # An unreadable path keeps no name or pattern; a readable one lists each once, in schema order.
+    | map_values(if .bad then .names = [] | .patterns = [] else .names |= dedupe | .patterns |= dedupe end);
 
   # No name and no pattern could be read from the propertyNames rule.
   def unreadable: (.bad // false) or ((.names | length) == 0 and (.patterns | length) == 0);
 
-  # { "<values path>": {pnames, apf} }: pnames when a block carries a propertyNames keyword of any kind (an
-  # object, false...), apf when it sets additionalProperties to false, in any position (conditional too).
+  # { "<values path>": {pnames, apf, apc, uef, mp0} }: pnames when a block carries a propertyNames keyword of
+  # any kind (an object, false...), apf when it sets additionalProperties to false, in any position
+  # (conditional too), apc when that one sits under a conditional, uef for unevaluatedProperties false and
+  # mp0 for maxProperties 0. The root is a block like any other.
   def keyrules:
     . as $root
-    | reduce ([paths(objects) | select((under_property_names | not) and (in_data | not))][]) as $p ({};
+    | reduce ([objpaths[] | select((under_property_names | not) and (in_data | not))][]) as $p ({};
         ($root | getpath($p)) as $node
         | ($p | vpath) as $k
         | if ($k | visible) then
             (if ($node | has("propertyNames")) and (($p + ["propertyNames"]) | is_name | not) then .[$k].pnames = true else . end)
-            | (if ($node | has("additionalProperties")) and $node.additionalProperties == false and (($p + ["additionalProperties"]) | is_name | not) then .[$k].apf = true else . end)
+            | (if ($node | has("additionalProperties")) and $node.additionalProperties == false and (($p + ["additionalProperties"]) | is_name | not) then .[$k].apf = true | (if ($p | conditional) then .[$k].apc = true else . end) else . end)
+            | (if ($node | has("unevaluatedProperties")) and $node.unevaluatedProperties == false and (($p + ["unevaluatedProperties"]) | is_name | not) then .[$k].uef = true else . end)
+            | (if ($node | has("maxProperties")) and $node.maxProperties == 0 and (($p + ["maxProperties"]) | is_name | not) then .[$k].mp0 = true else . end)
           else . end);
 
-  # Print each line once, in order.
-  def dedupe: reduce .[] as $l ([]; if any(.[]; . == $l) then . else . + [$l] end);
-
   # Every values path that has a schema node (a block the schema describes).
-  def vnodes: [""] + [paths(objects) | select(in_data | not) | vpath | select(visible)] | unique;
+  def vnodes: (if type == "object" or . == true then [""] else [] end) + [paths(objects) | select(in_data | not) | vpath | select(visible)] | unique;
 
   # { "<values path>": true } for every block that sets additionalProperties to false.
   def strict:
@@ -179,7 +208,7 @@ jq -rn \
   # read, so a change from or to it is not a restriction added or lifted.
   def valued:
     . as $root
-    | reduce ([paths(objects) | select((under_property_names | not) and (in_data | not))][]) as $p ({};
+    | reduce ([objpaths[] | select((under_property_names | not) and (in_data | not))][]) as $p ({};
         ($root | getpath($p)) as $node
         | if ($node | has("const")) or (($node.enum? // null) | type) == "array" then
             ($p | vpath) as $k
@@ -190,7 +219,7 @@ jq -rn \
   # members): ref when one holds a $ref, arr when one is an array (type array or items).
   def traits:
     . as $root
-    | reduce ([paths(objects) | select((under_property_names | not) and (in_data | not))][]) as $p ({};
+    | reduce ([objpaths[] | select((under_property_names | not) and (in_data | not))][]) as $p ({};
         ($root | getpath($p)) as $node
         | ($p | vpath) as $k
         | if ($k | visible) then
@@ -228,17 +257,21 @@ jq -rn \
       | ($old | vnodes) as $on | ($new | vnodes) as $nn
       | ([$oa, $na | keys[]] | unique) as $keys
       | (($old | refpaths) + ($new | refpaths) | unique) as $refs
-      # A name a propertyNames line already reports is not repeated as a declared key.
-      | [$keys[] as $k | (($na[$k].names // []) - ($oa[$k].names // []))[] | (if $k == "" then "" else "\($k)." end) + .] as $acc_new
-      | [$keys[] as $k | (($oa[$k].names // []) - ($na[$k].names // []))[] | (if $k == "" then "" else "\($k)." end) + .] as $acc_gone
+      # A lone `propertyNames: false` accepted no key, so a readable new rule has nothing to be misread
+      # against: it reads as a rule introduced.
+      | ($oa | with_entries(select(.key as $k | (.value.nodes == [false] and $na[$k] != null and ($na[$k] | unreadable | not)) | not))) as $oe
+      # A name a propertyNames line already reports is not repeated as a declared key: only where the
+      # printed line names the keys (both sides readable, or the old side absent), not under a $ref.
+      | [$keys[] as $k | select(($k | under_ref($refs) | not) and $na[$k] != null and ($na[$k] | unreadable | not) and ($oe[$k] == null or ($oe[$k] | unreadable | not))) | (($na[$k].names) - ($oe[$k].names // []))[] | (if $k == "" then "" else "\($k)." end) + .] as $acc_new
+      | [$keys[] as $k | select(($k | under_ref($refs) | not) and $na[$k] != null and ($na[$k] | unreadable | not) and $oe[$k] != null and ($oe[$k] | unreadable | not)) | (($oe[$k].names) - ($na[$k].names))[] | (if $k == "" then "" else "\($k)." end) + .] as $acc_gone
       | ( $keys[] as $key
-          | $oa[$key] as $ob | $na[$key] as $nb | ($key | shown) as $k
+          | $oe[$key] as $ob | $na[$key] as $nb | ($key | shown) as $k
           | "- `\($k)` changed the rule for which key names it accepts (see the raw diff)" as $neutral
           | if ($key | under_ref($refs)) then
               (if $ob != $nb then $neutral else empty end)
             elif $nb == null then
               (if any($nn[]; . == $key) then
-                 (if ($nkr[$key].pnames // false) or ($nkr[$key].apf // false) then $neutral
+                 (if ($nkr[$key].pnames // false) or ($nkr[$key].apf // false) or ($nkr[$key].uef // false) or ($nkr[$key].mp0 // false) then $neutral
                   else "- `\($k)` no longer restricts which keys it accepts" end)
                else empty end)
             elif $ob != null and ($ob | unreadable) then
@@ -265,7 +298,7 @@ jq -rn \
           | ($key | shown) as $k
           | (if ($ns[$key] // false) and (($os[$key] // false) | not) then "- `\($k)` now rejects keys its schema does not declare"
              elif ($os[$key] // false) and (($ns[$key] // false) | not) then
-               (if ($nkr[$key].pnames // false) then "- `\($k)` changed the rule for which key names it accepts (see the raw diff)"
+               (if ($nkr[$key].pnames // false) or ($nkr[$key].apc // false) or ($nkr[$key].uef // false) or ($nkr[$key].mp0 // false) then "- `\($k)` changed the rule for which key names it accepts (see the raw diff)"
                 else "- `\($k)` now accepts keys its schema does not declare" end)
              else empty end) ),
         ( (($new | declared) - ($old | declared) - $acc_new) | map(select(below_ref($refs) | not)) | outermost | select(length > 0) | "- Keys the schema now declares: \(fmt)" ),
