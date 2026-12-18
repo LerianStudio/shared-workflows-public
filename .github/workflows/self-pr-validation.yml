@@ -521,6 +521,28 @@ jobs:
       - name: Run tag push diff tests
         run: bash tests/changed-paths/test-tag-diff.sh
 
+  # ----------------- Helm Upgrade Doc Tests -----------------
+  helm-upgrade-doc-tests:
+    name: Helm Upgrade Doc Tests
+    runs-on: ${{ vars.PUBLIC_RUNNERS || vars.FALLBACK_RUNNERS }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The shellcheck job lints `run:` blocks inside YAML, not standalone scripts.
+      - name: Lint helm-upgrade-doc scripts and tests
+        run: shellcheck src/docs/helm-upgrade-doc/scripts/*.sh tests/helm-upgrade-doc/*.sh
+
+      - name: Run schema changes tests
+        run: bash tests/helm-upgrade-doc/test-schema-changes.sh
+
+      - name: Run generate-doc tests
+        run: bash tests/helm-upgrade-doc/test-generate-doc.sh
+
   # ----------------- Release Notes Cap Tests -----------------
   release-notes-cap-tests:
     name: Release Notes Cap Tests
@@ -1061,6 +1083,7 @@ jobs:
       - helm-install-test-tests
       - helm-chart-release-tests
       - changed-paths-tests
+      - helm-upgrade-doc-tests
       - trivy-install-tests
       - non-doc-changes-tests
       - changed-charts-tests
