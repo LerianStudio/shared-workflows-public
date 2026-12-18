@@ -579,12 +579,12 @@ write bf_obj '{"properties":{"o":{"type":["object","null"]}}}'
 check "propertyNames lifted, type still allows object: still named" bf_o bf_obj '- `o` no longer restricts which keys it accepts'
 
 # Issue #135, item 5: only the propertyNames keyword hides a subtree, and a nested one is not read.
-write pn_o '{"properties":{"propertyNames":{"properties":{"z":{"propertyNames":{"enum":["a"]}}}}}}'
-write pn_n '{"properties":{"propertyNames":{"properties":{"z":{}}}}}'
-check "property named propertyNames keeps its subtree" pn_o pn_n '- `propertyNames.z` no longer restricts which keys it accepts'
-write pn_req_o '{"properties":{"propertyNames":{"properties":{"z":{}}}}}'
-write pn_req_n '{"properties":{"propertyNames":{"properties":{"z":{}},"required":["z"]}}}'
-check "required under a property named propertyNames is read" pn_req_o pn_req_n '- `propertyNames` now requires: `z` (a release fails validation unless the chart values.yaml or the release values set them; a release value of null removes the chart default)'
+write pnm_o '{"properties":{"propertyNames":{"properties":{"z":{"propertyNames":{"enum":["a"]}}}}}}'
+write pnm_n '{"properties":{"propertyNames":{"properties":{"z":{}}}}}'
+check "property named propertyNames keeps its subtree" pnm_o pnm_n '- `propertyNames.z` no longer restricts which keys it accepts'
+write pnm_req_o '{"properties":{"propertyNames":{"properties":{"z":{}}}}}'
+write pnm_req_n '{"properties":{"propertyNames":{"properties":{"z":{}},"required":["z"]}}}'
+check "required under a property named propertyNames is read" pnm_req_o pnm_req_n '- `propertyNames` now requires: `z` (a release fails validation unless the chart values.yaml or the release values set them; a release value of null removes the chart default)'
 write nn_o '{"properties":{"c":{"propertyNames":{"propertyNames":{"enum":["a"]}}}}}'
 write nn_n '{"properties":{"c":{"propertyNames":{}}}}'
 check "propertyNames nested in propertyNames is not read as a rule" nn_o nn_n "- \`c\` changed the rule for which key names it accepts (see the raw diff)"
