@@ -509,6 +509,86 @@ check "additionalProperties false moved under dependentSchemas: neutral" ap_stri
 write ap_cont '{"properties":{"o":{"properties":{"a":{}},"contains":{"additionalProperties":false}}}}'
 check "additionalProperties false moved under contains: neutral" ap_strict ap_cont '- `o` changed the rule for which key names it accepts (see the raw diff)'
 
+# Issue #135, item 1: a removed name a new pattern still accepts, or an added name an old pattern already accepted.
+nk='- `cm` changed the rule for which key names it accepts (see the raw diff)'
+write ip_o '{"properties":{"cm":{"propertyNames":{"enum":["A","B"]}}}}'
+write ip_n '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A"]},{"pattern":"^B"}]}}}}'
+check "removed name a new pattern accepts: neutral" ip_o ip_n "${nk}"
+write ip_o2 '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A"]},{"pattern":"^X_"}]}}}}'
+write ip_n2 '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A","X_1"]},{"pattern":"^X_"}]}}}}'
+check "added name an old pattern accepted: neutral" ip_o2 ip_n2 "${nk}"
+write ip_re_o '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A"]},{"pattern":"(?<=x"}]}}}}'
+write ip_re_n '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A","B"]},{"pattern":"(?<=x"}]}}}}'
+check "pattern jq cannot compile: neutral" ip_re_o ip_re_n "${nk}"
+write ip_n3 '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A","Z"]},{"pattern":"^X_"}]}}}}'
+check "added name no pattern matches: still named" ip_o2 ip_n3 '- `cm` now accepts: `Z`'
+
+# Issue #135, item 2: "now accepts: X" when another key limit of the block still rejects X.
+write ak_o '{"properties":{"cm":{"propertyNames":{"enum":["A"]},"additionalProperties":false,"properties":{"A":{}}}}}'
+write ak_n '{"properties":{"cm":{"propertyNames":{"enum":["A","X"]},"additionalProperties":false,"properties":{"A":{}}}}}'
+check "added name additionalProperties false does not declare: neutral" ak_o ak_n "${nk}"
+write ak_n2 '{"properties":{"cm":{"propertyNames":{"enum":["A","X"]},"additionalProperties":false,"properties":{"A":{},"X":{}}}}}'
+check "added name additionalProperties false declares: still named" ak_o ak_n2 '- `cm` now accepts: `X`'
+write ak_po '{"properties":{"cm":{"propertyNames":{"enum":["A"]}}}}'
+write ak_uef '{"properties":{"cm":{"propertyNames":{"enum":["A","X"]},"unevaluatedProperties":false}}}'
+check "added name next to unevaluatedProperties false: neutral" ak_po ak_uef "${nk}"
+write ak_mp0 '{"properties":{"cm":{"propertyNames":{"enum":["A","X"]},"maxProperties":0}}}'
+check "added name next to maxProperties 0: neutral" ak_po ak_mp0 "${nk}"
+write ak_pf '{"properties":{"cm":{"propertyNames":{"enum":["A","X"]},"properties":{"X":false}}}}'
+check "added name declared false: neutral" ak_po ak_pf "${nk}"
+
+# Issue #135, item 3: prefixItems, additionalItems, unevaluatedItems and unevaluatedProperties are not the parent block.
+write pi_o '{"properties":{"o":{"type":"array","prefixItems":[{"properties":{"x":{}}}]}}}'
+write pi_n '{"properties":{"o":{"type":"array","prefixItems":[{"properties":{"x":{}},"required":["x"]}]}}}'
+check "required under prefixItems: not read on the parent" pi_o pi_n ''
+write ai_o '{"properties":{"o":{"type":"array","additionalItems":{"properties":{"x":{}}}}}}'
+write ai_n '{"properties":{"o":{"type":"array","additionalItems":{"properties":{"x":{}},"required":["x"]}}}}'
+check "required under additionalItems: not read on the parent" ai_o ai_n ''
+write ui_o '{"properties":{"o":{"type":"array","unevaluatedItems":{"properties":{"x":{}}}}}}'
+write ui_n '{"properties":{"o":{"type":"array","unevaluatedItems":{"properties":{"x":{}},"required":["x"]}}}}'
+check "required under unevaluatedItems: not read on the parent" ui_o ui_n ''
+write up_o '{"properties":{"o":{"properties":{"x":{}}}}}'
+write up_n '{"properties":{"o":{"properties":{"x":{}},"unevaluatedProperties":{"required":["x"]}}}}'
+check "required under unevaluatedProperties: not read on the parent" up_o up_n ''
+write it_o '{"properties":{"o":{"type":"array","items":{"properties":{"x":{}}}}}}'
+write it_n '{"properties":{"o":{"type":"array","items":{"properties":{"x":{}},"required":["x"]}}}}'
+check "required under items: still read on the item" it_o it_n '- `o[]` now requires: `x` (a release fails validation unless the chart values.yaml or the release values set them; a release value of null removes the chart default)'
+
+# Issue #135, item 4: false subschemas, not and type changes still limit the keys.
+nko='- `o` changed the rule for which key names it accepts (see the raw diff)'
+write bf_o '{"properties":{"o":{"propertyNames":{"enum":["a"]}}}}'
+write bf_not '{"properties":{"o":{"not":{}}}}'
+check "propertyNames lifted to not {}: neutral" bf_o bf_not "${nko}"
+write bf_pf '{"properties":{"o":{"properties":{"b":false}}}}'
+check "propertyNames lifted, properties b false: neutral" bf_o bf_pf "${nko}"
+write bf_pp '{"properties":{"o":{"patternProperties":{".*":false}}}}'
+check "propertyNames lifted, patternProperties false: neutral" bf_o bf_pp "${nko}"
+write bf_ds '{"properties":{"o":{"dependentSchemas":{"b":false}}}}'
+check "propertyNames lifted, dependentSchemas false: neutral" bf_o bf_ds "${nko}"
+write bf_apn '{"properties":{"o":{"additionalProperties":{"not":{}}}}}'
+check "propertyNames lifted, additionalProperties not {}: neutral" bf_o bf_apn "${nko}"
+write bf_arr '{"properties":{"o":{"type":"array","items":{}}}}'
+check "propertyNames lifted, block turned into an array: neutral" bf_o bf_arr "${nko}"
+write bf_apf '{"properties":{"o":{"additionalProperties":false}}}'
+check "additionalProperties false lifted to not {}: neutral" bf_apf bf_not "${nko}"
+write bf_pre '{"properties":{"o":{"type":"array","prefixItems":[{}]}}}'
+check "additionalProperties false lifted, block turned into a prefixItems array: neutral" bf_apf bf_pre "${nko}"
+write bf_open '{"properties":{"o":{}}}'
+check "additionalProperties false really lifted: still named" bf_apf bf_open '- `o` now accepts keys its schema does not declare'
+write bf_obj '{"properties":{"o":{"type":["object","null"]}}}'
+check "propertyNames lifted, type still allows object: still named" bf_o bf_obj '- `o` no longer restricts which keys it accepts'
+
+# Issue #135, item 5: only the propertyNames keyword hides a subtree, and a nested one is not read.
+write pn_o '{"properties":{"propertyNames":{"properties":{"z":{"propertyNames":{"enum":["a"]}}}}}}'
+write pn_n '{"properties":{"propertyNames":{"properties":{"z":{}}}}}'
+check "property named propertyNames keeps its subtree" pn_o pn_n '- `propertyNames.z` no longer restricts which keys it accepts'
+write pn_req_o '{"properties":{"propertyNames":{"properties":{"z":{}}}}}'
+write pn_req_n '{"properties":{"propertyNames":{"properties":{"z":{}},"required":["z"]}}}'
+check "required under a property named propertyNames is read" pn_req_o pn_req_n '- `propertyNames` now requires: `z` (a release fails validation unless the chart values.yaml or the release values set them; a release value of null removes the chart default)'
+write nn_o '{"properties":{"c":{"propertyNames":{"propertyNames":{"enum":["a"]}}}}}'
+write nn_n '{"properties":{"c":{"propertyNames":{}}}}'
+check "propertyNames nested in propertyNames is not read as a rule" nn_o nn_n "- \`c\` changed the rule for which key names it accepts (see the raw diff)"
+
 # Invalid JSON exits non-zero.
 write bad '{not json'
 n=$((n + 1))
