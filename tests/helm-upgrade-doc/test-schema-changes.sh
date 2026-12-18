@@ -263,6 +263,42 @@ write pp2 '{"properties":{"properties":{"type":"object","propertyNames":{"enum":
 check "propertyNames on a property named properties" pp0 pp1 '- `properties` now accepts: `b`'
 check "additionalProperties false on a property named properties" pp0 pp2 '- `properties` now rejects keys its schema does not declare'
 
+# A propertyNames anyOf/oneOf member with no enum and no pattern ($ref, maxLength, type, not) can accept
+# names the others do not list: the rule is unreadable, never "accepts only" or "no longer accepts".
+nm_neutral='- `cm` changed the rule for which key names it accepts (see the raw diff)'
+write nm_none '{"properties":{"cm":{"type":"object"}}}'
+write nm_full '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A","B"]},{"pattern":"^(DS_)[A-Z0-9_]+$"}]}}}}'
+write nm_patref '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A","B"]},{"$ref":"#/$defs/ds"}]}}},"$defs":{"ds":{"pattern":"^(DS_)[A-Z0-9_]+$"}}}'
+write nm_enumref '{"properties":{"cm":{"propertyNames":{"anyOf":[{"$ref":"#/$defs/en"},{"pattern":"^(DS_)[A-Z0-9_]+$"}]}}},"$defs":{"en":{"enum":["A","B"]}}}'
+write nm_maxlen '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["x"]},{"maxLength":5}]}}}}'
+write nm_type '{"properties":{"cm":{"propertyNames":{"oneOf":[{"enum":["x"]},{"type":"string"}]}}}}'
+check "propertyNames pattern member moved behind a \$ref: neutral" nm_full nm_patref "${nm_neutral}"
+check "propertyNames enum member moved behind a \$ref: neutral" nm_full nm_enumref "${nm_neutral}"
+check "propertyNames anyOf with a maxLength member introduced: neutral" nm_none nm_maxlen "${nm_neutral}"
+check "propertyNames oneOf with a type member introduced: neutral" nm_none nm_type "${nm_neutral}"
+check "propertyNames anyOf with a \$ref member introduced: neutral" nm_none nm_patref "${nm_neutral}"
+
+# A $ref on the block itself, a parent or the root hides what the block holds behind a definition:
+# no declared-key, additionalProperties, propertyNames, required or enum claim about it.
+write ref_inline '{"properties":{"global":{"type":"object","properties":{"os":{"type":"object","additionalProperties":false,"required":["bucket"],"properties":{"bucket":{"type":"string"},"provider":{"enum":["s3","gcs"]}}}}}}}'
+write ref_moved '{"properties":{"global":{"type":"object","properties":{"os":{"$ref":"#/definitions/os"}}}},"definitions":{"os":{"type":"object","additionalProperties":false,"required":["bucket"],"properties":{"bucket":{"type":"string"},"provider":{"enum":["s3","gcs"]}}}}}'
+check "blocks moved behind a \$ref into definitions: no claim" ref_inline ref_moved ''
+check "blocks inlined from a \$ref: no claim" ref_moved ref_inline ''
+write root_plain '{"type":"object","additionalProperties":false,"properties":{"image":{"type":"string"},"replicas":{"type":"integer"}}}'
+write root_ref '{"$ref":"#/definitions/Values","definitions":{"Values":{"type":"object","additionalProperties":false,"properties":{"image":{"type":"string"},"replicas":{"type":"integer"}}}}}'
+check "whole schema wrapped in a root \$ref: no claim" root_plain root_ref ''
+check "whole schema unwrapped from a root \$ref: no claim" root_ref root_plain ''
+write par_enum '{"properties":{"app":{"type":"object","properties":{"mode":{"enum":["a","b"]}}}}}'
+write par_allof '{"properties":{"app":{"allOf":[{"$ref":"#/definitions/app"}],"properties":{"mode":{"type":"string"}}}},"definitions":{"app":{"type":"object","properties":{"mode":{"enum":["a","b"]}}}}}'
+check "enum moved behind a parent allOf \$ref: neutral" par_enum par_allof '- `app.mode` changed which values it accepts (see the raw diff)'
+check "enum moved out of a parent allOf \$ref: neutral" par_allof par_enum '- `app.mode` changed which values it accepts (see the raw diff)'
+write blk_nm '{"properties":{"cm":{"type":"object","propertyNames":{"enum":["A"]}}}}'
+write blk_nm_ref '{"properties":{"cm":{"$ref":"#/definitions/cm"}},"definitions":{"cm":{"type":"object","propertyNames":{"enum":["A"]}}}}'
+check "block with propertyNames moved behind a \$ref: neutral" blk_nm blk_nm_ref "${nm_neutral}"
+write ref_other '{"properties":{"cm":{"type":"object"},"other":{"type":"object","properties":{"x":{"type":"string"}}},"svc":{"$ref":"#/definitions/svc"}},"definitions":{"svc":{"type":"object"}}}'
+write ref_other2 '{"properties":{"cm":{"type":"object"},"other":{"type":"object","properties":{"x":{"type":"string"},"y":{"type":"string"}}},"svc":{"$ref":"#/definitions/svc"}},"definitions":{"svc":{"type":"object"}}}'
+check "a \$ref elsewhere does not hide a declared key" ref_other ref_other2 '- Keys the schema now declares: `other.y`'
+
 # Invalid JSON exits non-zero.
 write bad '{not json'
 n=$((n + 1))

@@ -28,6 +28,9 @@ set -euo pipefail
 # Rules under if/then/else, not, anyOf/oneOf, contains or dependencies are conditional or negated,
 # so `required` and value enums there are not reported (propertyNames alternatives inside are).
 # Values under default, examples, const and enum are data, not schema, and are never read as rules.
+# A $ref (also at the root, or on a parent block) hides what a block holds behind a definition this
+# script does not follow: at or under such a path the key, additionalProperties, propertyNames,
+# required and enum lines are not printed as added or lifted, only as changed (or not at all).
 # Everything else in the schema reaches the guide only through its raw diff.
 # Valid JSON never makes this script fail: a node that cannot be indexed reads as absent.
 
@@ -110,9 +113,11 @@ jq -rn \
     | reduce (keyword_paths("propertyNames") | map(select((conditional | not) and (in_data | not)))[]) as $p ({};
         ($root | getpath($p)) as $pnode
         | ($p[:-1] | vpath) as $k
-        # An anyOf/oneOf member that is true (or {}) accepts any name: the rule restricts nothing
-        # readable, so no name or pattern is taken from it.
-        | ([$pnode.anyOf, $pnode.oneOf | arrays | .[]] | any(. == true or . == {})) as $open
+        # An anyOf/oneOf member that is true, {}, a $ref, or an object with neither enum nor pattern
+        # (maxLength, type, not...) can accept names the others do not list: the rule is not readable,
+        # so no name or pattern is taken from it.
+        | ([$pnode.anyOf, $pnode.oneOf | arrays | .[]]
+            | any(. == true or ((type == "object") and (has("$ref") or ((has("enum") or has("pattern")) | not))))) as $open
         | if ($k | visible) and $pnode != {} then
             .[$k].names += (if $open then [] else [($pnode.enum[]?), ($pnode.anyOf, $pnode.oneOf | .[]? | objects | .enum[]?) | tostring] end)
             | .[$k].patterns += (if $open then [] else [($pnode.pattern?), ($pnode.anyOf, $pnode.oneOf | .[]? | objects | .pattern?) | strings] end)
@@ -168,6 +173,18 @@ jq -rn \
               | .arr = (.arr or ($node | has("items")) or ($node.type? == "array") or ((($node.type? | type) == "array") and ($node.type | any(. == "array")))))
           else . end);
 
+  # Every values path that holds a $ref (the root included): what sits at or under it is described
+  # by the referenced definition, which this script does not follow.
+  def refpaths:
+    [(if type == "object" and has("$ref") then "" else empty end),
+     (paths(objects) as $p | select(($p | under_property_names | not) and ($p | in_data | not))
+       | select(getpath($p) | has("$ref")) | ($p | vpath) | select(visible))] | unique;
+
+  # True when $k is $r or under it (strictly: only under it).
+  def at_or_under($r): . == $r or $r == "" or startswith($r + ".") or startswith($r + "[");
+  def under_ref($refs): . as $k | any($refs[]; . as $r | $k | at_or_under($r));
+  def below_ref($refs): . as $k | any($refs[]; . as $r | $k != $r and ($k | at_or_under($r)));
+
   # Drop paths whose parent is in the same list: a new block is reported once, not per leaf.
   def outermost: . as $all | map(select(. as $x | any($all[]; . as $p | $p != $x and ($x | startswith($p + ".") or startswith($p + "["))) | not));
 
@@ -183,13 +200,16 @@ jq -rn \
       ($old | accepted) as $oa | ($new | accepted) as $na
       | ($old | vnodes) as $on | ($new | vnodes) as $nn
       | ([$oa, $na | keys[]] | unique) as $keys
+      | (($old | refpaths) + ($new | refpaths) | unique) as $refs
       # A name a propertyNames line already reports is not repeated as a declared key.
       | [$keys[] as $k | (($na[$k].names // []) - ($oa[$k].names // []))[] | (if $k == "" then "" else "\($k)." end) + .] as $acc_new
       | [$keys[] as $k | (($oa[$k].names // []) - ($na[$k].names // []))[] | (if $k == "" then "" else "\($k)." end) + .] as $acc_gone
       | ( $keys[] as $key
           | $oa[$key] as $ob | $na[$key] as $nb | ($key | shown) as $k
           | "- `\($k)` changed the rule for which key names it accepts (see the raw diff)" as $neutral
-          | if $nb == null then
+          | if ($key | under_ref($refs)) then
+              (if $ob != $nb then $neutral else empty end)
+            elif $nb == null then
               (if any($nn[]; . == $key) then "- `\($k)` no longer restricts which keys it accepts" else empty end)
             elif $ob == null or ($ob | unreadable) then
               if ($nb | unreadable) then
@@ -209,16 +229,18 @@ jq -rn \
         ( ($old | strict) as $os | ($new | strict) as $ns
           | ([$os, $ns | keys[]] | unique)[] as $key
           | select(any($on[]; . == $key) and any($nn[]; . == $key))
+          | select($key | under_ref($refs) | not)
           | ($key | shown) as $k
           | (if ($ns[$key] // false) and (($os[$key] // false) | not) then "- `\($k)` now rejects keys its schema does not declare"
              elif ($os[$key] // false) and (($ns[$key] // false) | not) then "- `\($k)` now accepts keys its schema does not declare"
              else empty end) ),
-        ( (($new | declared) - ($old | declared) - $acc_new) | outermost | select(length > 0) | "- Keys the schema now declares: \(fmt)" ),
-        ( (($old | declared) - ($new | declared) - $acc_gone) | outermost | select(length > 0) | "- Keys the schema no longer declares: \(fmt)" ),
+        ( (($new | declared) - ($old | declared) - $acc_new) | map(select(below_ref($refs) | not)) | outermost | select(length > 0) | "- Keys the schema now declares: \(fmt)" ),
+        ( (($old | declared) - ($new | declared) - $acc_gone) | map(select(below_ref($refs) | not)) | outermost | select(length > 0) | "- Keys the schema no longer declares: \(fmt)" ),
         ( ($new | paths(arrays) | select(length > 0 and .[-1] == "required" and (under_property_names | not) and (conditional | not) and (in_data | not))) as $p
           | select(($old | sget($p[:-1]) | type) == "object")
           | ($p[:-1] | vpath) as $k
           | select($k | visible)
+          | select($k | under_ref($refs) | not)
           | ($old | sget($p)) as $oreq
           | (($new | getpath($p) | map(tostring)) - (if ($oreq | type) == "array" then ($oreq | map(tostring)) else [] end)) as $add
           | select($add | length > 0)
@@ -235,7 +257,7 @@ jq -rn \
           | select($oe[$key] != $ne[$key])
           # An enum behind a $ref, or moved between a scalar and an array item, is not a restriction
           # added or lifted: the values path may still accept the same values.
-          | if (($ot[$key].ref // false) or ($nt[$key].ref // false) or (($ot[$key].arr // false) != ($nt[$key].arr // false))) then $neutral
+          | if (($key | under_ref($refs)) or ($ot[$key].ref // false) or ($nt[$key].ref // false) or (($ot[$key].arr // false) != ($nt[$key].arr // false))) then $neutral
             elif $ne[$key] != null then
               if $oe[$key] == null then
                 (if ($ne[$key] | length) == 0 or ($ov[$key] // false) then $neutral
