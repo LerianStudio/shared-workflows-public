@@ -382,33 +382,33 @@ check "unconditional additionalProperties false next to maxProperties 0 -> maxPr
 
 # propertyNames is read only when it is plainly one enum, one pattern or an anyOf of those: JSON Schema
 # applies every keyword and every allOf member together.
-write pn_plain '{"properties":{"cm":{"type":"object"}}}'
-write pn_ep0 '{"properties":{"cm":{"propertyNames":{"enum":["ZED"],"pattern":"^Z"}}}}'
-write pn_ep1 '{"properties":{"cm":{"propertyNames":{"enum":["ZED","A"],"pattern":"^Z"}}}}'
-check "propertyNames enum with pattern, enum widened: neutral, never accepts A" pn_ep0 pn_ep1 "${kr_neutral}"
-check "propertyNames enum with pattern introduced: neutral" pn_plain pn_ep0 "${kr_neutral}"
-write pn_any_not '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A","B"],"not":{"const":"B"}}]}}}}'
-write pn_any_type '{"properties":{"cm":{"propertyNames":{"anyOf":[{"type":"string","enum":["A"]}]}}}}'
-write pn_any_both '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A"],"pattern":"^A"}]}}}}'
-write pn_any_empty '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A"]},{}]}}}}'
-write pn_any_ok '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A","B"]}]}}}}'
-check "anyOf member with enum and not introduced: neutral" pn_plain pn_any_not "${kr_neutral}"
-check "anyOf member with type and enum introduced: neutral" pn_plain pn_any_type "${kr_neutral}"
-check "anyOf member with enum and pattern introduced: neutral" pn_plain pn_any_both "${kr_neutral}"
-check "anyOf with an empty member introduced: neutral" pn_plain pn_any_empty "${kr_neutral}"
-check "anyOf enum member gains a not: neutral" pn_any_ok pn_any_not "${kr_neutral}"
-write pn_one0 '{"properties":{"cm":{"propertyNames":{"oneOf":[{"enum":["A"]},{"enum":["B"]}]}}}}'
-write pn_one1 '{"properties":{"cm":{"propertyNames":{"oneOf":[{"enum":["A"]},{"enum":["C"]}]}}}}'
-check "oneOf introduced: neutral" pn_plain pn_one0 "${kr_neutral}"
-check "oneOf changed: neutral" pn_one0 pn_one1 "${kr_neutral}"
-write pn_all0 '{"properties":{"cm":{"allOf":[{"propertyNames":{"enum":["A","B"]}},{"propertyNames":{"enum":["B","C"]}}]}}}'
-write pn_all1 '{"properties":{"cm":{"propertyNames":{"enum":["A"]},"allOf":[{"propertyNames":{"enum":["A","B"]}}]}}}'
-write pn_one_node '{"properties":{"cm":{"propertyNames":{"enum":["A"]}}}}'
-check "two propertyNames under allOf introduced: neutral" pn_plain pn_all0 "${kr_neutral}"
-check "propertyNames on the block and under allOf introduced: neutral" pn_plain pn_all1 "${kr_neutral}"
-check "propertyNames gains a second node under allOf: neutral" pn_one_node pn_all1 "${kr_neutral}"
-write pn_dup '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A","B"]},{"enum":["B","C"]},{"pattern":"^X"},{"pattern":"^X"}]}}}}'
-check "anyOf names and patterns repeated across members are listed once" pn_plain pn_dup '- `cm` now accepts only the keys its schema lists: `A`, `B`, `C`, plus keys matching `^X`; any other key fails validation'
+write pnames_plain '{"properties":{"cm":{"type":"object"}}}'
+write pnames_ep0 '{"properties":{"cm":{"propertyNames":{"enum":["ZED"],"pattern":"^Z"}}}}'
+write pnames_ep1 '{"properties":{"cm":{"propertyNames":{"enum":["ZED","A"],"pattern":"^Z"}}}}'
+check "propertyNames enum with pattern, enum widened: neutral, never accepts A" pnames_ep0 pnames_ep1 "${kr_neutral}"
+check "propertyNames enum with pattern introduced: neutral" pnames_plain pnames_ep0 "${kr_neutral}"
+write pnames_any_not '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A","B"],"not":{"const":"B"}}]}}}}'
+write pnames_any_type '{"properties":{"cm":{"propertyNames":{"anyOf":[{"type":"string","enum":["A"]}]}}}}'
+write pnames_any_both '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A"],"pattern":"^A"}]}}}}'
+write pnames_any_empty '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A"]},{}]}}}}'
+write pnames_any_ok '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A","B"]}]}}}}'
+check "anyOf member with enum and not introduced: neutral" pnames_plain pnames_any_not "${kr_neutral}"
+check "anyOf member with type and enum introduced: neutral" pnames_plain pnames_any_type "${kr_neutral}"
+check "anyOf member with enum and pattern introduced: neutral" pnames_plain pnames_any_both "${kr_neutral}"
+check "anyOf with an empty member introduced: neutral" pnames_plain pnames_any_empty "${kr_neutral}"
+check "anyOf enum member gains a not: neutral" pnames_any_ok pnames_any_not "${kr_neutral}"
+write pnames_one0 '{"properties":{"cm":{"propertyNames":{"oneOf":[{"enum":["A"]},{"enum":["B"]}]}}}}'
+write pnames_one1 '{"properties":{"cm":{"propertyNames":{"oneOf":[{"enum":["A"]},{"enum":["C"]}]}}}}'
+check "oneOf introduced: neutral" pnames_plain pnames_one0 "${kr_neutral}"
+check "oneOf changed: neutral" pnames_one0 pnames_one1 "${kr_neutral}"
+write pnames_all0 '{"properties":{"cm":{"allOf":[{"propertyNames":{"enum":["A","B"]}},{"propertyNames":{"enum":["B","C"]}}]}}}'
+write pnames_all1 '{"properties":{"cm":{"propertyNames":{"enum":["A"]},"allOf":[{"propertyNames":{"enum":["A","B"]}}]}}}'
+write pnames_one_node '{"properties":{"cm":{"propertyNames":{"enum":["A"]}}}}'
+check "two propertyNames under allOf introduced: neutral" pnames_plain pnames_all0 "${kr_neutral}"
+check "propertyNames on the block and under allOf introduced: neutral" pnames_plain pnames_all1 "${kr_neutral}"
+check "propertyNames gains a second node under allOf: neutral" pnames_one_node pnames_all1 "${kr_neutral}"
+write pnames_dup '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A","B"]},{"enum":["B","C"]},{"pattern":"^X"},{"pattern":"^X"}]}}}}'
+check "anyOf names and patterns repeated across members are listed once" pnames_plain pnames_dup '- `cm` now accepts only the keys its schema lists: `A`, `B`, `C`, plus keys matching `^X`; any other key fails validation'
 
 # Root value rules and non-object roots.
 write rv_enum '{"enum":["a","b"]}'
@@ -455,13 +455,13 @@ write gd_mp_name '{"properties":{"o":{"properties":{"a":{},"maxProperties":0}}}}
 check "a property named maxProperties is not the keyword" gd_apf gd_mp_name '- `o` now accepts keys its schema does not declare'
 
 # A false root accepts no key, so no key-rule line for the root (as for a nested block turned false).
-write fr_pn_false '{"propertyNames":false}'
+write fr_pnames_false '{"propertyNames":false}'
 write fr_false 'false'
-check "root propertyNames false -> root false: no root key line" fr_pn_false fr_false ''
+check "root propertyNames false -> root false: no root key line" fr_pnames_false fr_false ''
 write fr_apf '{"additionalProperties":false}'
 check "root additionalProperties false -> root false: no root key line" fr_apf fr_false ''
 write fr_true 'true'
-check "root propertyNames false -> root true: still lifted" fr_pn_false fr_true '- `(root)` no longer restricts which keys it accepts'
+check "root propertyNames false -> root true: still lifted" fr_pnames_false fr_true '- `(root)` no longer restricts which keys it accepts'
 write fr_n_old '{"properties":{"o":{"propertyNames":false}}}'
 write fr_n_new '{"properties":{"o":false}}'
 check "nested propertyNames false -> false: only the dropped key" fr_n_old fr_n_new '- Keys the schema no longer declares: `o`'

@@ -146,18 +146,18 @@ jq -rn \
         # second propertyNames node on the same values path (all of them apply). A false node has
         # nothing to read and is unreadable on its own; a false anyOf member matches nothing and is
         # skipped.
-        | ($pnode | if type == "object" then . else {} end) as $pn
-        | ([$pn.anyOf | arrays | .[]]) as $members
+        | ($pnode | if type == "object" then . else {} end) as $pobj
+        | ([$pobj.anyOf | arrays | .[]]) as $members
         | (($pnode | type) != "object"
-            or (((($pn | keys) - ["enum", "pattern", "anyOf"]) | length) > 0)
-            or (($pn | has("enum")) and ($pn | has("pattern")))
-            or ((($pn | has("enum")) or ($pn | has("pattern"))) and ($pn | has("anyOf")))
+            or (((($pobj | keys) - ["enum", "pattern", "anyOf"]) | length) > 0)
+            or (($pobj | has("enum")) and ($pobj | has("pattern")))
+            or ((($pobj | has("enum")) or ($pobj | has("pattern"))) and ($pobj | has("anyOf")))
             or any($members[]; . == true or ((type == "object")
                 and (((keys == ["enum"] and (.enum | type) == "array") or (keys == ["pattern"] and (.pattern | type) == "string")) | not)))) as $bad
         | if ($k | visible) and $pnode != {} then
             .[$k].bad = ((.[$k].bad // false) or $bad or (((.[$k].nodes // []) | length) > 0))
-            | .[$k].names += [($pn.enum[]?), ($members[] | objects | .enum[]?) | tostring]
-            | .[$k].patterns += [($pn.pattern?), ($members[] | objects | .pattern?) | strings]
+            | .[$k].names += [($pobj.enum[]?), ($members[] | objects | .enum[]?) | tostring]
+            | .[$k].patterns += [($pobj.pattern?), ($members[] | objects | .pattern?) | strings]
             | .[$k].nodes += [$pnode]
           else . end)
     # An unreadable path keeps no name or pattern; a readable one lists each once, in schema order.
