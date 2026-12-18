@@ -589,6 +589,20 @@ write nn_o '{"properties":{"c":{"propertyNames":{"propertyNames":{"enum":["a"]}}
 write nn_n '{"properties":{"c":{"propertyNames":{}}}}'
 check "propertyNames nested in propertyNames is not read as a rule" nn_o nn_n "- \`c\` changed the rule for which key names it accepts (see the raw diff)"
 
+# Added patterns and introduced rules follow the same key-limit check; tuple positions keep their own path.
+write klim_pat '{"properties":{"cm":{"propertyNames":{"anyOf":[{"enum":["A"]},{"pattern":"^X"}]},"additionalProperties":false,"properties":{"A":{}}}}}'
+check "added pattern next to additionalProperties false: neutral" ak_o klim_pat "${nk}"
+write klim_intro_o '{"properties":{"cm":{"additionalProperties":false,"properties":{"A":{}}}}}'
+check "rule introduced with a name additionalProperties false does not declare: neutral" klim_intro_o ak_n "${nk}"
+write klim_intro_o2 '{"properties":{"cm":{"additionalProperties":false,"properties":{"A":{},"X":{}}}}}'
+check "rule introduced with declared names: still named" klim_intro_o2 ak_n2 '- `cm` now accepts only the keys its schema lists: `A`, `X`; any other key fails validation'
+write tuple_o '{"properties":{"o":{"type":"array","items":[{}],"additionalItems":{"properties":{"mode":{}}}}}}'
+write tuple_n '{"properties":{"o":{"type":"array","items":[{"properties":{"mode":{"enum":["a"]}}}],"additionalItems":{"properties":{"mode":{}}}}}}'
+check "enum on a tuple position is not a rule on every item" tuple_o tuple_n '- Keys the schema now declares: `o[0].mode`'
+write pfalse_apf '{"properties":{"o":{"properties":{"a":{},"b":false},"additionalProperties":false}}}'
+write pfalse_open '{"properties":{"o":{"properties":{"a":{},"b":false}}}}'
+check "additionalProperties false lifted next to a false property: still named" pfalse_apf pfalse_open '- `o` now accepts keys its schema does not declare'
+
 # Invalid JSON exits non-zero.
 write bad '{not json'
 n=$((n + 1))

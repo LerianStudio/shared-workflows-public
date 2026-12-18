@@ -31,12 +31,14 @@ set -euo pipefail
 #     removed name matches a new pattern, no added name matches an old pattern, and every added name
 #     passes the other key limits of the block (an unconditional `additionalProperties: false` that
 #     declares it, and nothing else); otherwise the neutral line. A propertyNames inside another
-#     propertyNames is not a rule on a values path; a property named propertyNames is a name
+#     propertyNames is not a rule on a values path; a property named propertyNames is a name.
+#     An added pattern, and a rule introduced, follow the same key-limit check
 #   - `additionalProperties: false` added to or removed from a block both schemas have ("now accepts
 #     keys its schema does not declare" only when the new block has no `propertyNames`, no
 #     `additionalProperties: false` under a conditional (if/then/else, not, anyOf/oneOf,
 #     contains, dependencies/dependentSchemas), no `unevaluatedProperties: false` and no
-#     `maxProperties: 0` and none of the other key limits above, otherwise the neutral key-rule line)
+#     `maxProperties: 0` and none of the other key limits above except a false property, which
+#     rejects only a declared key; otherwise the neutral key-rule line)
 #   - keys declared under `properties` added or removed (outermost path only)
 #   - values added to or removed from an `enum` of allowed values; an `enum` added to a key the
 #     old schema already had (the key now allows only those values), or removed from one (the key
@@ -47,7 +49,8 @@ set -euo pipefail
 #   - keys added to a `required` array of a block the old schema already had: a release fails
 #     `helm upgrade` unless the chart values.yaml or the release values set them (a release value
 #     of null removes the chart default)
-# prefixItems, additionalItems and unevaluatedItems map to `[]`, unevaluatedProperties to `<any>`; they
+# A tuple position (items array or prefixItems) maps to `[<n>]`, additionalItems and unevaluatedItems to
+# `[rest]`, unevaluatedProperties to `<any>`; prefixItems and the last three
 # apply to only some items or keys, so they count as conditional below.
 # Rules under if/then/else, not, anyOf/oneOf, contains or dependencies are conditional or negated,
 # so `required` and value enums there are not reported (nor is a propertyNames there, which does
@@ -71,21 +74,26 @@ jq -rn \
   --argjson cap 40 \
   --slurpfile o <(read_schema "$old_file") \
   --slurpfile n <(read_schema "$new_file") '
-  # Schema path -> values path: properties.a.properties.b -> a.b, items, prefixItems (and its index),
-  # additionalItems and unevaluatedItems -> [], additionalProperties and unevaluatedProperties -> <any>;
-  # anyOf/oneOf/allOf (and their index), if/then/else are transparent.
+  # Schema path -> values path: properties.a.properties.b -> a.b, items -> [], a tuple position
+  # (items.<n> or prefixItems.<n>) -> [<n>], additionalItems and unevaluatedItems -> [rest] (they apply
+  # to the items after the tuple, not to every item), additionalProperties and unevaluatedProperties
+  # -> <any>; anyOf/oneOf/allOf (and their index), if/then/else are transparent.
+  def vstep($s):
+    if .idx and ($s | type) == "number" then .out[(.out | length) - 1] |= (.[:-2] + "[\($s)]") | .idx = false
+    elif .idx then .idx = false | vstep($s)
+    elif .take then .out += [$s | tostring] | .take = false
+    elif .skip then .skip = false
+    elif $s == "properties" or $s == "patternProperties" then .take = true
+    elif $s == "anyOf" or $s == "oneOf" or $s == "allOf" then .skip = true
+    elif $s == "items" or $s == "prefixItems" then
+      (if (.out | length) > 0 then .out[(.out | length) - 1] += "[]" else .out = ["[]"] end) | .idx = true
+    elif $s == "additionalItems" or $s == "unevaluatedItems" then
+      (if (.out | length) > 0 then .out[(.out | length) - 1] += "[rest]" else .out = ["[rest]"] end)
+    elif $s == "additionalProperties" or $s == "unevaluatedProperties" then .out += ["<any>"]
+    elif $s == "definitions" or $s == "$defs" then .out = ["#" + $s] | .take = true
+    else . end;
   def vpath:
-    reduce .[] as $s ({out: [], take: false, skip: false};
-      if .take then .out += [$s | tostring] | .take = false
-      elif .skip then .skip = false
-      elif $s == "properties" or $s == "patternProperties" then .take = true
-      elif $s == "anyOf" or $s == "oneOf" or $s == "allOf" then .skip = true
-      elif $s == "items" or $s == "prefixItems" or $s == "additionalItems" or $s == "unevaluatedItems" then
-        (if (.out | length) > 0 then .out[(.out | length) - 1] += "[]" else .out = ["[]"] end)
-        | (if $s == "prefixItems" then .skip = true else . end)
-      elif $s == "additionalProperties" or $s == "unevaluatedProperties" then .out += ["<any>"]
-      elif $s == "definitions" or $s == "$defs" then .out = ["#" + $s] | .take = true
-      else . end)
+    reduce .[] as $s ({out: [], take: false, skip: false, idx: false}; vstep($s))
     | .out | join(".");
 
   # True when a schema path goes through a keyword that makes what it holds conditional or negated
@@ -230,13 +238,18 @@ jq -rn \
   # so the caller falls back to the neutral line.
   def may_match($pats): . as $x | any($pats[]; . as $re | try ($x | test($re)) catch true);
 
-  # True when the name lines of two readable propertyNames rules can be printed: no removed name
-  # matches a new pattern (the key is still accepted), no added name matches an old pattern (the key
-  # was already accepted), and every added name passes the other key limits of the new block (an
-  # unconditional additionalProperties false that declares it, and nothing else).
+  # True when the lines of two readable propertyNames rules (or a new rule, against an empty old one)
+  # can be printed: an added pattern only when no other key limit of the block may reject the keys it
+  # accepts, no removed name matches a new pattern (the key is still accepted), no added name matches
+  # an old pattern (the key was already accepted), and every added name passes the other key limits of
+  # the new block (an unconditional additionalProperties false that declares it, and nothing else).
+  # True when the block has a key limit that may reject a key a propertyNames pattern accepts.
+  def pattern_limited($r): ($r.apf // false) or ($r.uef // false) or ($r.mp0 // false) or ($r.oth // false) or (($r.pfalse // []) | length > 0);
+
   def names_ok($ob; $nb; $r):
     ($nb.names - $ob.names) as $add | ($ob.names - $nb.names) as $gone
-    | all($gone[]; may_match($nb.patterns) | not)
+    | ((($nb.patterns - $ob.patterns) | length) == 0 or (pattern_limited($r) | not))
+    and all($gone[]; may_match($nb.patterns) | not)
       and all($add[]; may_match($ob.patterns) | not)
       and (($add | length) == 0
         or (((($r.apc // false) or ($r.uef // false) or ($r.mp0 // false) or ($r.oth // false)) | not)
@@ -338,7 +351,7 @@ jq -rn \
             elif $ob != null and ($ob | unreadable) then
               (if $ob.nodes != $nb.nodes then $neutral else empty end)
             elif $ob == null then
-              if ($nb | unreadable) then
+              if ($nb | unreadable) or (names_ok({names: [], patterns: []}; $nb; $nkr[$key] // {}) | not) then
                 $neutral
               elif ($nb.names | length) == 0 then
                 "- `\($k)` now accepts only keys matching: \($nb.patterns | fmt); any other key fails validation"
