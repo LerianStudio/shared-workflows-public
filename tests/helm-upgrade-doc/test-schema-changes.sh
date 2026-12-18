@@ -299,6 +299,44 @@ write ref_other '{"properties":{"cm":{"type":"object"},"other":{"type":"object",
 write ref_other2 '{"properties":{"cm":{"type":"object"},"other":{"type":"object","properties":{"x":{"type":"string"},"y":{"type":"string"}}},"svc":{"$ref":"#/definitions/svc"}},"definitions":{"svc":{"type":"object"}}}'
 check "a \$ref elsewhere does not hide a declared key" ref_other ref_other2 '- Keys the schema now declares: `other.y`'
 
+# Key rules that combine: a propertyNames line and an additionalProperties line never contradict each
+# other. "no longer restricts" needs no propertyNames and no additionalProperties false in the new block;
+# "now accepts keys its schema does not declare" needs no propertyNames in the new block.
+kr_neutral='- `cm` changed the rule for which key names it accepts (see the raw diff)'
+write kr_names_ap '{"properties":{"cm":{"type":"object","additionalProperties":false,"propertyNames":{"enum":["A"]}}}}'
+write kr_ap_only '{"properties":{"cm":{"type":"object","additionalProperties":false}}}'
+check "propertyNames removed while additionalProperties false stays: neutral" kr_names_ap kr_ap_only "${kr_neutral}"
+write kr_enum '{"properties":{"cm":{"type":"object","propertyNames":{"enum":["A"]}}}}'
+write kr_refactor '{"properties":{"cm":{"type":"object","additionalProperties":false,"properties":{"A":{}}}}}'
+check "propertyNames enum refactored to additionalProperties false: neutral, never both lines" kr_enum kr_refactor "${kr_neutral}
+- \`cm\` now rejects keys its schema does not declare
+- Keys the schema now declares: \`cm.A\`"
+write kr_ap_true '{"properties":{"cm":{"type":"object","additionalProperties":true,"propertyNames":{"enum":["A"]}}}}'
+check "additionalProperties false -> true while propertyNames stays: neutral" kr_names_ap kr_ap_true "${kr_neutral}"
+write kr_names_false '{"properties":{"cm":{"type":"object","propertyNames":false}}}'
+check "propertyNames false is not read as lifted" kr_enum kr_names_false "${kr_neutral}"
+write kr_plain '{"properties":{"cm":{"type":"object"}}}'
+check "propertyNames lifted with nothing else still says so" kr_enum kr_plain '- `cm` no longer restricts which keys it accepts'
+check "additionalProperties false lifted with no propertyNames still says so" kr_ap_only kr_plain '- `cm` now accepts keys its schema does not declare'
+write kr_names_obj_empty '{"properties":{"cm":{"type":"object","propertyNames":{}}}}'
+check "propertyNames replaced by an empty object: neutral" kr_enum kr_names_obj_empty "${kr_neutral}"
+
+# A propertyNames node with a keyword besides enum, pattern, anyOf and oneOf, or a top-level enum or
+# pattern next to anyOf/oneOf, is unreadable: only the neutral line when it changed.
+write un_pat0 '{"properties":{"cm":{"propertyNames":{"pattern":"^A"}}}}'
+write un_pat1 '{"properties":{"cm":{"propertyNames":{"pattern":"^[AB]","allOf":[{"pattern":"^A"}]}}}}'
+check "propertyNames pattern gains an allOf: neutral" un_pat0 un_pat1 "${kr_neutral}"
+write un_enum0 '{"properties":{"cm":{"propertyNames":{"enum":["A","B"]}}},"definitions":{"n":{"type":"string"}}}'
+write un_enum1 '{"properties":{"cm":{"propertyNames":{"$ref":"#/definitions/n","enum":["A","B","C"]}}},"definitions":{"n":{"type":"string"}}}'
+check "propertyNames enum gains a \$ref: neutral" un_enum0 un_enum1 "${kr_neutral}"
+write un_mix0 '{"properties":{"cm":{"propertyNames":{"enum":["A","B"],"anyOf":[{"enum":["A","C"]},{"pattern":"^Z"}]}}}}'
+write un_mix1 '{"properties":{"cm":{"propertyNames":{"enum":["A","B","D"],"anyOf":[{"enum":["A","C"]},{"pattern":"^Z"}]}}}}'
+check "propertyNames enum next to anyOf changed: neutral" un_mix0 un_mix1 "${kr_neutral}"
+write un_const '{"properties":{"cm":{"propertyNames":{"const":"A"}}}}'
+check "propertyNames const introduced: neutral" kr_plain un_const "${kr_neutral}"
+check "unreadable propertyNames to a readable enum: neutral" un_const kr_enum "${kr_neutral}"
+check "unreadable propertyNames unchanged: nothing" un_mix0 un_mix0 ''
+
 # Invalid JSON exits non-zero.
 write bad '{not json'
 n=$((n + 1))

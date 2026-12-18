@@ -11,10 +11,15 @@ set -euo pipefail
 # Reported, per values path (schema `properties` nesting, `[]` for array items):
 #   - names added to or removed from a `propertyNames` enum, also inside anyOf/oneOf
 #   - `propertyNames` patterns added or removed (anyOf/oneOf alternatives)
-#   - a `propertyNames` restriction introduced or lifted; a `propertyNames` rule whose names and
-#     patterns cannot be read (maxLength, format, $ref, not, an anyOf/oneOf with a true member, which
-#     restricts nothing) is reported only as changed
-#   - `additionalProperties: false` added to or removed from a block both schemas have
+#   - a `propertyNames` restriction introduced or lifted ("no longer restricts" only when the new block
+#     has no `propertyNames` and does not set `additionalProperties: false`, otherwise the neutral
+#     line); a `propertyNames` rule whose names and patterns cannot be read is reported only as
+#     changed: a node with any keyword besides enum, pattern, anyOf and oneOf (for example $ref,
+#     allOf, not, const, maxLength, format), a top-level enum or pattern next to anyOf/oneOf, or an
+#     anyOf/oneOf member that is true, {}, a $ref or has neither enum nor pattern
+#   - `additionalProperties: false` added to or removed from a block both schemas have ("now accepts
+#     keys its schema does not declare" only when the new block has no `propertyNames`, otherwise
+#     the neutral key-rule line)
 #   - keys declared under `properties` added or removed (outermost path only)
 #   - values added to or removed from an `enum` of allowed values; an `enum` added to a key the
 #     old schema already had (the key now allows only those values), or removed from one (the key
@@ -29,7 +34,7 @@ set -euo pipefail
 # so `required` and value enums there are not reported (propertyNames alternatives inside are).
 # Values under default, examples, const and enum are data, not schema, and are never read as rules.
 # A $ref (also at the root, or on a parent block) hides what a block holds behind a definition this
-# script does not follow: at or under such a path the key, additionalProperties, propertyNames,
+# script does not follow: under such a path the key, additionalProperties, propertyNames,
 # required and enum lines are not printed as added or lifted, only as changed (or not at all).
 # Everything else in the schema reaches the guide only through its raw diff.
 # Valid JSON never makes this script fail: a node that cannot be indexed reads as absent.
@@ -118,14 +123,35 @@ jq -rn \
         # so no name or pattern is taken from it.
         | ([$pnode.anyOf, $pnode.oneOf | arrays | .[]]
             | any(. == true or ((type == "object") and (has("$ref") or ((has("enum") or has("pattern")) | not))))) as $open
+        # A node with any keyword besides enum/pattern/anyOf/oneOf ($ref, allOf, not, const, maxLength,
+        # format...), or a top-level enum/pattern next to anyOf/oneOf, is not read either.
+        | (((($pnode | keys) - ["enum", "pattern", "anyOf", "oneOf"]) | length) > 0
+            or ((($pnode | has("enum")) or ($pnode | has("pattern"))) and (($pnode | has("anyOf")) or ($pnode | has("oneOf"))))) as $bad
+        | ($open or $bad) as $open
         | if ($k | visible) and $pnode != {} then
-            .[$k].names += (if $open then [] else [($pnode.enum[]?), ($pnode.anyOf, $pnode.oneOf | .[]? | objects | .enum[]?) | tostring] end)
+            .[$k].bad = ((.[$k].bad // false) or $bad)
+            | .[$k].names += (if $open then [] else [($pnode.enum[]?), ($pnode.anyOf, $pnode.oneOf | .[]? | objects | .enum[]?) | tostring] end)
             | .[$k].patterns += (if $open then [] else [($pnode.pattern?), ($pnode.anyOf, $pnode.oneOf | .[]? | objects | .pattern?) | strings] end)
             | .[$k].nodes += [$pnode]
           else . end);
 
   # No name and no pattern could be read from the propertyNames rule.
-  def unreadable: (.names | length) == 0 and (.patterns | length) == 0;
+  def unreadable: (.bad // false) or ((.names | length) == 0 and (.patterns | length) == 0);
+
+  # { "<values path>": {pnames, apf} }: pnames when a block carries a propertyNames keyword of any kind (an
+  # object, false...), apf when it sets additionalProperties to false, in any position (conditional too).
+  def keyrules:
+    . as $root
+    | reduce ([paths(objects) | select((under_property_names | not) and (in_data | not))][]) as $p ({};
+        ($root | getpath($p)) as $node
+        | ($p | vpath) as $k
+        | if ($k | visible) then
+            (if ($node | has("propertyNames")) and (($p + ["propertyNames"]) | is_name | not) then .[$k].pnames = true else . end)
+            | (if ($node | has("additionalProperties")) and $node.additionalProperties == false and (($p + ["additionalProperties"]) | is_name | not) then .[$k].apf = true else . end)
+          else . end);
+
+  # Print each line once, in order.
+  def dedupe: reduce .[] as $l ([]; if any(.[]; . == $l) then . else . + [$l] end);
 
   # Every values path that has a schema node (a block the schema describes).
   def vnodes: [""] + [paths(objects) | select(in_data | not) | vpath | select(visible)] | unique;
@@ -196,8 +222,9 @@ jq -rn \
   | if $old == null and $new == null then empty
     elif $old == null then "- The chart now ships a values.schema.json file: Helm validates release values against it on install and upgrade"
     elif $new == null then "- The chart no longer ships a values.schema.json file: Helm stops validating release values"
-    else
-      ($old | accepted) as $oa | ($new | accepted) as $na
+    else ([
+      ($new | keyrules) as $nkr
+      | ($old | accepted) as $oa | ($new | accepted) as $na
       | ($old | vnodes) as $on | ($new | vnodes) as $nn
       | ([$oa, $na | keys[]] | unique) as $keys
       | (($old | refpaths) + ($new | refpaths) | unique) as $refs
@@ -210,10 +237,15 @@ jq -rn \
           | if ($key | under_ref($refs)) then
               (if $ob != $nb then $neutral else empty end)
             elif $nb == null then
-              (if any($nn[]; . == $key) then "- `\($k)` no longer restricts which keys it accepts" else empty end)
-            elif $ob == null or ($ob | unreadable) then
+              (if any($nn[]; . == $key) then
+                 (if ($nkr[$key].pnames // false) or ($nkr[$key].apf // false) then $neutral
+                  else "- `\($k)` no longer restricts which keys it accepts" end)
+               else empty end)
+            elif $ob != null and ($ob | unreadable) then
+              (if $ob.nodes != $nb.nodes then $neutral else empty end)
+            elif $ob == null then
               if ($nb | unreadable) then
-                (if $ob == null or $ob.nodes != $nb.nodes then $neutral else empty end)
+                $neutral
               elif ($nb.names | length) == 0 then
                 "- `\($k)` now accepts only keys matching: \($nb.patterns | fmt); any other key fails validation"
               else
@@ -232,7 +264,9 @@ jq -rn \
           | select($key | under_ref($refs) | not)
           | ($key | shown) as $k
           | (if ($ns[$key] // false) and (($os[$key] // false) | not) then "- `\($k)` now rejects keys its schema does not declare"
-             elif ($os[$key] // false) and (($ns[$key] // false) | not) then "- `\($k)` now accepts keys its schema does not declare"
+             elif ($os[$key] // false) and (($ns[$key] // false) | not) then
+               (if ($nkr[$key].pnames // false) then "- `\($k)` changed the rule for which key names it accepts (see the raw diff)"
+                else "- `\($k)` now accepts keys its schema does not declare" end)
              else empty end) ),
         ( (($new | declared) - ($old | declared) - $acc_new) | map(select(below_ref($refs) | not)) | outermost | select(length > 0) | "- Keys the schema now declares: \(fmt)" ),
         ( (($old | declared) - ($new | declared) - $acc_gone) | map(select(below_ref($refs) | not)) | outermost | select(length > 0) | "- Keys the schema no longer declares: \(fmt)" ),
@@ -269,4 +303,4 @@ jq -rn \
             else
               (if ($nv[$key] // false) then $neutral else "- `\($l)` no longer restricts its values to a fixed list" end)
             end )
-    end'
+    ] | dedupe | .[]) end'

@@ -59,7 +59,7 @@ fi
 # it changed in ways the summary does not list.
 if [ -n "$SCHEMA_CHANGES" ]; then
   # shellcheck disable=SC2016  # literal backticks, nothing to expand
-  SCHEMA_NOTE='Reading the paths: `<any>` is an additionalProperties entry (any key the parent accepts), `[]` is an array item. This list covers only key-level changes (keys accepted, declared, required or allowed, and restrictions on them). Type, default, min/max and description changes are not listed: read the raw diff above for them.'
+  SCHEMA_NOTE='Reading the paths: `<any>` is an additionalProperties entry (any key the parent accepts), `[]` is an array item. This list covers only key-level changes (keys accepted, declared, required or allowed, and restrictions on them). Type, default, min/max and description changes are not listed: read the raw diff above for them. The list is not complete: changes under a `$ref`, under definitions or `$defs`, or inside conditionals (if/then/else, not, anyOf/oneOf) are not listed and must be read from the raw diff.'
   SCHEMA_SUMMARY="${SCHEMA_CHANGES}"$'\n\n'"${SCHEMA_NOTE}"
 elif [ -n "$SCHEMA_DIFF" ]; then
   SCHEMA_SUMMARY="Not summarised: read the raw diff above (type, min/max, default and description changes are not listed here)"

@@ -256,6 +256,8 @@ ok "guard section lists the summary" grep -qF -- '- `app.cfg` now accepts: `NEW_
 ok "guard adds a ToC line before the preview entry" \
   line_between '- **[Values Schema Changes](#values-schema-changes)**' '## Topics' '- **[Preview changes before upgrading]'
 ok "prompt tells the model the summary lists only key-level changes" grep -qF 'This list covers only key-level changes' "${OUT}/prompt.txt"
+ok "prompt says changes under a \$ref, definitions or conditionals are not listed" \
+  grep -qF 'The list is not complete: changes under a `$ref`, under definitions or `$defs`, or inside conditionals (if/then/else, not, anyOf/oneOf) are not listed and must be read from the raw diff.' "${OUT}/prompt.txt"
 ok "prompt tells the model what the unlisted changes are" grep -qF 'Type, default, min/max and description changes are not listed: read the raw diff above' "${OUT}/prompt.txt"
 ok "prompt explains the <any> path notation" grep -qF '`<any>` is an additionalProperties entry' "${OUT}/prompt.txt"
 ok "prompt explains the [] path notation" grep -qF '`[]` is an array item' "${OUT}/prompt.txt"
