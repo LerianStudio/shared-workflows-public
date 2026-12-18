@@ -15,10 +15,12 @@ set -euo pipefail
 #     patterns cannot be read (maxLength, format, $ref, not...) is reported only as changed
 #   - `additionalProperties: false` added to or removed from a block both schemas have
 #   - keys declared under `properties` added or removed (outermost path only)
-#   - values added to or removed from an `enum` of allowed values, or an `enum` added to a key
-#     the old schema already had
+#   - values added to or removed from an `enum` of allowed values; an `enum` added to a key the
+#     old schema already had (the key now allows only those values), or removed from one (the key
+#     no longer restricts its values)
 #   - keys added to a `required` array of a block the old schema already had: a release fails
-#     `helm upgrade` only if neither the chart values.yaml nor the release values set them
+#     `helm upgrade` unless the chart values.yaml or the release values set them (a release value
+#     of null removes the chart default)
 # Rules under if/then/else, not, anyOf/oneOf, contains or dependencies are conditional or negated,
 # so `required` and value enums there are not reported (propertyNames alternatives inside are).
 # Values under default, examples, const and enum are data, not schema, and are never read as rules.
@@ -163,7 +165,7 @@ jq -rn \
               elif ($nb.names | length) == 0 then
                 "- `\($k)` now accepts only keys matching: \($nb.patterns | fmt); any other key fails validation"
               else
-                "- `\($k)` now accepts only the keys its schema lists (\($nb.names | length) \(if ($nb.names | length) == 1 then "name" else "names" end)\(if ($nb.patterns | length) > 0 then ", plus keys matching \($nb.patterns | fmt)" else "" end)); any other key fails validation"
+                "- `\($k)` now accepts only the keys its schema lists: \($nb.names | fmt)\(if ($nb.patterns | length) > 0 then ", plus keys matching \($nb.patterns | fmt)" else "" end); any other key fails validation"
               end
             elif ($nb | unreadable) then $neutral
             else
@@ -188,11 +190,19 @@ jq -rn \
           | ($old | sget($p)) as $oreq
           | (($new | getpath($p) | map(tostring)) - (if ($oreq | type) == "array" then ($oreq | map(tostring)) else [] end)) as $add
           | select($add | length > 0)
-          | "- `\($k | shown)` now requires: \($add | fmt) (a release fails validation only if neither the chart values.yaml nor the release values set them)" ),
+          | "- `\($k | shown)` now requires: \($add | fmt) (a release fails validation unless the chart values.yaml or the release values set them; a release value of null removes the chart default)" ),
         ( ($old | allowed) as $oe | ($new | allowed) as $ne
           | ([$oe, $ne | keys[]] | unique)[] as $key
-          | select($ne[$key] != null and ($oe[$key] != null or any($on[]; . == $key)))
           | ($key | shown) as $l
-          | (($ne[$key] - ($oe[$key] // [])) | select(length > 0) | "- `\($l)` now allows: \(fmt)"),
-            ((($oe[$key] // []) - $ne[$key]) | select(length > 0) | "- `\($l)` no longer allows: \(fmt) (values that still use them fail validation)") )
+          | if $ne[$key] != null then
+              select($oe[$key] != null or any($on[]; . == $key))
+              | if $oe[$key] == null then
+                  ($ne[$key] | "- `\($l)` now allows only: \(fmt); any other value fails validation")
+                else
+                  (($ne[$key] - $oe[$key]) | select(length > 0) | "- `\($l)` now allows: \(fmt)"),
+                  (($oe[$key] - $ne[$key]) | select(length > 0) | "- `\($l)` no longer allows: \(fmt) (values that still use them fail validation)")
+                end
+            elif $oe[$key] != null and any($nn[]; . == $key) then
+              "- `\($l)` no longer restricts its values to a fixed list"
+            else empty end )
     end'

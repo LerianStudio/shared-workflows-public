@@ -108,12 +108,42 @@ fi
 
 # The values.yaml at the new version is sent only when a key became required: that is the one
 # case where the model must know whether the chart already sets the key. Every other prompt
-# stays as it was.
+# stays as it was. The excerpt is the first 400 lines, so the section also states the file's
+# length and lists, for each newly required key, the lines of the FULL file that mention it
+# (a default can sit past line 400): absence from the excerpt is not evidence.
 NEW_VALUES_SECTION=""
+# shellcheck disable=SC2016  # literal backticks, nothing to expand
 if grep -q 'now requires' <<< "$SCHEMA_CHANGES"; then
-  NEW_VALUES=$(git show "${CURRENT_TAG}:${CHART_PATH}/values.yaml" 2>/dev/null | head -400 || true)
-  NEW_VALUES_SECTION=$(printf 'VALUES.YAML AT v%s (first 400 lines, sent because a key became required):\n%s' "$NEW_VERSION" "$NEW_VALUES")
+  FULL_VALUES="${WORK_TMP}/new-values.yaml"
+  git show "${CURRENT_TAG}:${CHART_PATH}/values.yaml" > "$FULL_VALUES" 2>/dev/null || : > "$FULL_VALUES"
+  VALUES_LINES=$(wc -l < "$FULL_VALUES" | tr -d '[:space:]')
+  NEW_VALUES=$(head -400 "$FULL_VALUES" || true)
+  if [ "$VALUES_LINES" -gt 400 ]; then
+    VALUES_HEAD="first 400 of ${VALUES_LINES} lines, TRUNCATED"
+  else
+    VALUES_HEAD="complete file, ${VALUES_LINES} lines"
+  fi
+  # One block per "now requires" line: the key names come from the backticks after "now requires:".
+  REQ_EVIDENCE=""
+  REQ_BUDGET=120
+  while IFS= read -r req_line && [ "$REQ_BUDGET" -gt 0 ]; do
+    req_block=$(sed -E 's/^- `([^`]*)` now requires: .*$/\1/' <<< "$req_line")
+    while IFS= read -r req_key && [ "$REQ_BUDGET" -gt 0 ]; do
+      [ -n "$req_key" ] || continue
+      req_re=$(sed -E 's/[][\\.*^$+?(){}|\/-]/\\&/g' <<< "$req_key")
+      req_hits=$({ grep -n -m5 -B1 -A2 -E -e "^[[:space:]]*(- )?['\"]?${req_re}['\"]?[[:space:]]*:" "$FULL_VALUES" || true; } | head -n 24)
+      if [ -n "$req_hits" ]; then
+        REQ_EVIDENCE+=$(printf 'Lines of the full values.yaml that set `%s` (required under `%s`, at most 5 matches, line numbers first):\n%s\n' "$req_key" "$req_block" "$req_hits")$'\n'
+      else
+        REQ_EVIDENCE+=$(printf 'No line of the full values.yaml (all %s lines) sets `%s` (required under `%s`).\n' "$VALUES_LINES" "$req_key" "$req_block")$'\n'
+      fi
+      REQ_BUDGET=$((REQ_BUDGET - 1))
+    done < <(grep 'now requires: ' <<< "$req_line" | sed -E 's/^.* now requires: //; s/ \(a release fails.*$//' | { grep -oE '`[^`]+`' || true; } | tr -d '`' | head -n 20)
+  done < <(grep -E '^- `[^`]*` now requires: ' <<< "$SCHEMA_CHANGES" || true)
+  NEW_VALUES_SECTION=$(printf 'VALUES.YAML AT v%s (%s, sent because a key became required):\n%s' "$NEW_VERSION" "$VALUES_HEAD" "$NEW_VALUES")
   # Added outside the substitution, which would strip the blank line that ends the section.
+  NEW_VALUES_SECTION+=$'\n\n'
+  NEW_VALUES_SECTION+=$(printf 'EVIDENCE FROM THE FULL values.yaml AT v%s (computed here with grep, for the keys that became required; an excerpt that does not show a key proves nothing about it):\n%s' "$NEW_VERSION" "$REQ_EVIDENCE")
   NEW_VALUES_SECTION+=$'\n\n'
 fi
 UPGRADE_CMD="helm upgrade ${CHART_NAME} oci://registry-1.docker.io/lerianstudio/${PACKAGE_NAME} --version ${NEW_VERSION} -n ${CHART_NAME}"
@@ -185,7 +215,7 @@ jq -jn \
    "   - Every bash, helm, or kubectl command (including examples, migration steps, and suggestions) must be inside a ```bash code block — never inline as plain text\n" +
    "   - Every YAML snippet (values overrides, configmap data, secret data, resource specs) must be inside a ```yaml code block — never inline as plain text\n" +
    "   - For every new environment variable added (in values.yaml, ConfigMap, or Deployment templates): list it with its key, default value, and a brief description of what it controls\n" +
-   "   - Helm validates values against values.schema.json on every install and upgrade, so each line of VALUES.SCHEMA.JSON CHANGES is a configuration change even when values.yaml and the templates did not change: cover every line in a ## Configuration Reference section, naming every key exactly as listed. A key from a \"now accepts\" line that appears only in the schema changes (not in the values.yaml or template diffs) has no value set by the chart: say so and show where to set it. A key from a \"Keys the schema now declares\" line may already be set in values.yaml: do not state a default or call it new unless the values.yaml diff shows it. Never invent a default or a description. A \"now requires\" key fails an upgrade only when neither the values.yaml at v\($nv) nor the release values set it: if that values.yaml sets it, say no action is needed; otherwise tell the operator to set it. A \"rejects keys its schema does not declare\" line means a key the schema does not list now fails validation: tell the operator to check the release values for such keys. A \"changed the rule for which key names it accepts\" line has no key list: read the rule in the raw diff\n" +
+   "   - Helm validates values against values.schema.json on every install and upgrade, so each line of VALUES.SCHEMA.JSON CHANGES is a configuration change even when values.yaml and the templates did not change: cover every line in a ## Configuration Reference section, naming every key exactly as listed. A key from a \"now accepts\" line that appears only in the schema changes (not in the values.yaml or template diffs) has no value set by the chart: say so and show where to set it. A key from a \"Keys the schema now declares\" line may already be set in values.yaml: do not state a default or call it new unless the values.yaml diff shows it. Never invent a default or a description. A \"now requires\" key fails an upgrade unless the merged values set it: the values.yaml at v\($nv) or the release values must set it, and a release value of null removes the chart default (Helm validates the values after merging). Decide from the EVIDENCE FROM THE FULL values.yaml section: the values.yaml excerpt can be truncated, and a key missing from the excerpt is not evidence that the chart does not set it. If the evidence shows the chart sets the key, say no action is needed unless the release values set that key to null, and tell an operator with a null override to remove it or replace it with a value; if the evidence shows no line that sets it, tell the operator to set it. A \"rejects keys its schema does not declare\" line means a key the schema does not list now fails validation: tell the operator to check the release values for such keys. A \"changed the rule for which key names it accepts\" line has no key list: read the rule in the raw diff\n" +
    "4. The second-to-last section must always be:\n## Preview changes before upgrading\n```bash\n\($diff)\n```\n> **Note:** Requires the [helm-diff plugin](https://github.com/databus23/helm-diff). Install with: `helm plugin install https://github.com/databus23/helm-diff`\n\n" +
    "5. The final section must always be:\n## Command to upgrade\n```bash\n\($cmd)\n```\n" +
    "6. Heading and ToC rules:\n" +

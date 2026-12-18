@@ -44,7 +44,7 @@ check "anyOf enum name and pattern changed" anyof1 anyof2 '- `app.cfg` now accep
 
 # A restriction introduced or lifted.
 write open '{"properties":{"app":{"properties":{"cfg":{"type":"object"}}}}}'
-check "restriction introduced" open enum2 '- `app.cfg` now accepts only the keys its schema lists (2 names); any other key fails validation'
+check "restriction introduced" open enum2 '- `app.cfg` now accepts only the keys its schema lists: `A`, `B`; any other key fails validation'
 write openapp '{"properties":{"app":{"type":"object","properties":{"cfg":{"type":"object"}}}}}'
 check "restriction lifted" enum2 openapp '- `app.cfg` no longer restricts which keys it accepts'
 
@@ -68,11 +68,11 @@ check "value enum changed" mode1 mode2 '- `mode` now allows: `"c"`
 # Required keys.
 write req1 '{"properties":{"app":{"required":["x"],"properties":{"x":{},"y":{}}}}}'
 write req2 '{"properties":{"app":{"required":["x","y"],"properties":{"x":{},"y":{}}}}}'
-check "key added to required" req1 req2 '- `app` now requires: `y` (a release fails validation only if neither the chart values.yaml nor the release values set them)'
+check "key added to required" req1 req2 '- `app` now requires: `y` (a release fails validation unless the chart values.yaml or the release values set them; a release value of null removes the chart default)'
 check "key removed from required is not reported" req2 req1 ''
 write reqroot '{"required":["app"],"properties":{"app":{"properties":{"x":{}}}}}'
 write reqroot0 '{"properties":{"app":{"properties":{"x":{}}}}}'
-check "root required added" reqroot0 reqroot '- `(root)` now requires: `app` (a release fails validation only if neither the chart values.yaml nor the release values set them)'
+check "root required added" reqroot0 reqroot '- `(root)` now requires: `app` (a release fails validation unless the chart values.yaml or the release values set them; a release value of null removes the chart default)'
 write reqnew '{"properties":{"other":{},"app":{"required":["x"],"properties":{"x":{}}}}}'
 write reqnew0 '{"properties":{"other":{}}}'
 check "required inside a new block is reported with the block only" reqnew0 reqnew '- Keys the schema now declares: `app`'
@@ -97,7 +97,7 @@ write condpn1 '{"properties":{"db":{"not":{"propertyNames":{"enum":["x","y"]}}}}
 check "propertyNames under not is not read as an allow-list" condpn0 condpn1 ''
 write allof0 '{"properties":{"db":{"allOf":[{"required":["a"]}]}}}'
 write allof1 '{"properties":{"db":{"allOf":[{"required":["a","b"]}]}}}'
-check "required added under allOf is still reported" allof0 allof1 '- `db` now requires: `b` (a release fails validation only if neither the chart values.yaml nor the release values set them)'
+check "required added under allOf is still reported" allof0 allof1 '- `db` now requires: `b` (a release fails validation unless the chart values.yaml or the release values set them; a release value of null removes the chart default)'
 
 # definitions/$defs are not values paths.
 write defs1 '{"properties":{"a":{}},"$defs":{"t":{"enum":["x"]}}}'
@@ -165,7 +165,7 @@ check "default, examples, const and enum hold data" data0 data1 '- `a` now allow
 - `a` no longer allows: `{"required":["e"]}` (values that still use them fail validation)'
 write dprop0 '{"properties":{"default":{"required":["x"]},"examples":{"enum":["p"]}}}'
 write dprop1 '{"properties":{"default":{"required":["x","y"]},"examples":{"enum":["p","q"]}}}'
-check "a property named default or examples is still schema" dprop0 dprop1 '- `default` now requires: `y` (a release fails validation only if neither the chart values.yaml nor the release values set them)
+check "a property named default or examples is still schema" dprop0 dprop1 '- `default` now requires: `y` (a release fails validation unless the chart values.yaml or the release values set them; a release value of null removes the chart default)
 - `examples` now allows: `"q"`'
 
 # A root-level propertyNames name is reported once.
@@ -191,16 +191,27 @@ check "a property named additionalProperties is not the keyword" ap_kw ap_kw1 ''
 # An enum added to a key the old schema already had.
 write en0 '{"properties":{"m":{"type":"string"},"k":{"type":"string"}}}'
 write en1 '{"properties":{"m":{"type":"string","enum":["a","b"]},"k":{"type":"string"}}}'
-check "enum added to an existing key" en0 en1 '- `m` now allows: `"a"`, `"b"`'
+check "enum added to an existing key narrows it" en0 en1 '- `m` now allows only: `"a"`, `"b"`; any other value fails validation'
+check "enum removed from a key that stays" en1 en0 '- `m` no longer restricts its values to a fixed list'
+write en_gone '{"properties":{"k":{"type":"string"}}}'
+check "enum removed with its key is left to the declared-keys line" en1 en_gone '- Keys the schema no longer declares: `m`'
+write en_wide '{"properties":{"m":{"type":"string","enum":["a","b","c"]},"k":{"type":"string"}}}'
+check "value added to an existing enum widens it" en1 en_wide '- `m` now allows: `"c"`'
+check "value removed from an existing enum narrows it" en_wide en1 '- `m` no longer allows: `"c"` (values that still use them fail validation)'
 write en_new '{"properties":{"m":{"type":"string"},"k":{"type":"string"},"z":{"enum":["a"]}}}'
 check "enum on a new key is not reported as allowed" en0 en_new '- Keys the schema now declares: `z`'
+
+# A propertyNames enum introduced on a block: the names are listed, capped like every other list.
+write many_names "$(jq -cn '{properties:{app:{type:"object",propertyNames:{enum:[range(45) | "K\(.)"]}}}}')"
+write one_name '{"properties":{"app":{"type":"object"}}}'
+check "introduced propertyNames lists the names, capped" one_name many_names "- \`app\` now accepts only the keys its schema lists: $(jq -rn '[range(40) | "`K\(.)`"] | join(", ")'), and 5 more; any other key fails validation"
 
 # anyOf/oneOf members that are not objects (boolean, string, number, array) read as absent.
 write mem0 '{"properties":{"a":{"type":"object"}}}'
 write mem_bool '{"properties":{"a":{"propertyNames":{"anyOf":[true,{"enum":["x"]}]}}}}'
-check "anyOf with a boolean member keeps the enum member" mem0 mem_bool '- `a` now accepts only the keys its schema lists (1 name); any other key fails validation'
+check "anyOf with a boolean member keeps the enum member" mem0 mem_bool '- `a` now accepts only the keys its schema lists: `x`; any other key fails validation'
 write mem_mixed '{"properties":{"a":{"propertyNames":{"oneOf":["s",3,["enum"],null,{"pattern":"^X_"},{"enum":["k","l"]}]}}}}'
-check "oneOf with string, number, array and null members" mem0 mem_mixed '- `a` now accepts only the keys its schema lists (2 names, plus keys matching `^X_`); any other key fails validation'
+check "oneOf with string, number, array and null members" mem0 mem_mixed '- `a` now accepts only the keys its schema lists: `k`, `l`, plus keys matching `^X_`; any other key fails validation'
 write mem_arr '{"properties":{"a":{"propertyNames":{"anyOf":[[{"enum":["z"]}],false,{"enum":["x"]}]}}}}'
 write mem_arr2 '{"properties":{"a":{"propertyNames":{"anyOf":[[{"enum":["z"]}],false,{"enum":["x","y"]}]}}}}'
 check "anyOf members that are an array and false are ignored" mem_arr mem_arr2 '- `a` now accepts: `y`'

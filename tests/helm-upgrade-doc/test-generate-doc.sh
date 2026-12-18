@@ -131,6 +131,16 @@ cp "${WORK}/v.yaml" "${REPO}/charts/demo/values.yaml"
 mkdir -p "${REPO}/charts/demo/templates"
 { echo "data:"; big 190 t; } > "${REPO}/charts/demo/templates/big.yaml"
 release demo-v1.8.0 "large values and template"
+# A required key whose chart default sits past line 400 of values.yaml, next to a required key the
+# chart does not set at all.
+{ cat "${REPO}/charts/demo/values.yaml"; echo "filler:"; awk 'BEGIN { for (i = 0; i < 450; i++) printf "  f%d: 1\n", i }'; echo "late:"; echo "  setting: 7"; } > "${WORK}/v.yaml"
+cp "${WORK}/v.yaml" "${REPO}/charts/demo/values.yaml"
+jq '.properties.late = {type:"object",properties:{setting:{type:"integer"},ghost:{type:"integer"}}}' "${REPO}/charts/demo/values.schema.json" > "${WORK}/s.json"
+cp "${WORK}/s.json" "${REPO}/charts/demo/values.schema.json"
+release demo-v1.9.0 "late block declared"
+jq '.properties.late.required = ["setting","ghost"]' "${REPO}/charts/demo/values.schema.json" > "${WORK}/s.json"
+cp "${WORK}/s.json" "${REPO}/charts/demo/values.schema.json"
+release demo-v1.10.0 "late block requires keys"
 
 fail=0
 n=0
@@ -186,7 +196,9 @@ ok "prompt carries the raw schema diff" grep -qF 'VALUES.SCHEMA.JSON DIFF (first
 ok "raw schema diff has the added enum value" grep -qE '^\+ +"NEW_KEY"' "${OUT}/prompt.txt"
 ok "prompt carries the computed summary line" test "$(summary_line)" = '- `app.cfg` now accepts: `NEW_KEY`'
 ok "no values.yaml section when no key became required" bash -c '! grep -qF "VALUES.YAML AT" "$1"' _ "${OUT}/prompt.txt"
-ok "prompt rule: a required key the new values.yaml sets needs no action" grep -qF 'if that values.yaml sets it, say no action is needed' "${OUT}/prompt.txt"
+ok "prompt rule: a required key the chart sets needs no action, unless a release value nulls it" grep -qF 'say no action is needed unless the release values set that key to null' "${OUT}/prompt.txt"
+ok "prompt rule: a null override is removed or replaced" grep -qF 'tell an operator with a null override to remove it or replace it with a value' "${OUT}/prompt.txt"
+ok "prompt rule: absence from the excerpt is not evidence" grep -qF 'a key missing from the excerpt is not evidence' "${OUT}/prompt.txt"
 ok "prompt rule: schema changes are configuration changes" grep -qF 'cover every line in a ## Configuration Reference section' "${OUT}/prompt.txt"
 ok "prompt rule: never call it a no-op" grep -qF 'Never call the upgrade a no-op' "${OUT}/prompt.txt"
 ok "guard section lands right before the preview section" \
@@ -240,18 +252,19 @@ ok "removed schema with a no-op answer is flagged" grep -qF 'may describe the up
 # 7. A key became required: the values.yaml at the new version is sent, and only then.
 run required 1.6.0 1.7.0 demo-v1.6.0 demo-v1.7.0 "${WORK}/canned-bad.md"
 ok "required key: summary has the now requires line" grep -qF '`app` now requires: `cfg`' "${OUT}/prompt.txt"
-ok "required key: prompt carries the values.yaml at the new version" grep -qF 'VALUES.YAML AT v1.7.0 (first 400 lines, sent because a key became required):' "${OUT}/prompt.txt"
+ok "required key: prompt carries the values.yaml at the new version" grep -qF 'VALUES.YAML AT v1.7.0 (complete file, 3 lines, sent because a key became required):' "${OUT}/prompt.txt"
 ok "required key: the values.yaml content is in the prompt" grep -qF '  extra: true' "${OUT}/prompt.txt"
+ok "required key: evidence section lists the matching lines of the full file" grep -qF -- '2:  cfg: {}' "${OUT}/prompt.txt"
 # The header of the next section starts its own line, after a blank line (exact-line match).
-header_context() { # <header line>: blank line before it, then the last values.yaml line
+header_context() { # <header line>: blank line before it, then the last evidence line
   [[ -n $1 ]] && [[ $1 -gt 2 ]] \
     && [[ "$(sed -n "$(($1 - 1))p" "${OUT}/prompt.txt")" == '' ]] \
-    && [[ "$(sed -n "$(($1 - 2))p" "${OUT}/prompt.txt")" == '  extra: true' ]]
+    && [[ "$(sed -n "$(($1 - 2))p" "${OUT}/prompt.txt")" == '3-  extra: true' ]]
 }
 header='EXISTING UPGRADE DOCS (mandatory reference for format, depth, and writing style):'
 header_line=$({ grep -nxF -- "${header}" "${OUT}/prompt.txt" || true; } | head -1 | cut -d: -f1)
 ok "required key: EXISTING UPGRADE DOCS header starts its own line" test -n "${header_line}"
-ok "required key: the header is preceded by a blank line and the last values.yaml line" \
+ok "required key: the header is preceded by a blank line and the last evidence line" \
   header_context "${header_line}"
 
 # 8. Liquid raw wrapping still applies, around the guard section too.
@@ -281,5 +294,16 @@ ok "large prompt: the request body ends with the last prompt rule" \
   quiet jq -e '.messages[0].content | endswith("Do not wrap output in code fences.")' "${OUT}/request.json"
 ok "large prompt: the guide was written" test -s "${DOC}"
 ok "large prompt: the API key is not printed" bash -c '! grep -qF "stub" "$1"' _ "${OUT}/log.txt"
+
+# 11. A required key whose default sits past line 400, and one the chart never sets: the prompt says
+# the excerpt is truncated and carries the matching lines of the full file as evidence.
+run late 1.9.0 1.10.0 demo-v1.9.0 demo-v1.10.0 "${WORK}/canned-bad.md"
+ok "late key: summary lists both required keys" grep -qF '`late` now requires: `setting`, `ghost`' "${OUT}/prompt.txt"
+ok "late key: the header states the total and that the excerpt is truncated" \
+  grep -qE '^VALUES\.YAML AT v1\.10\.0 \(first 400 of [0-9]+ lines, TRUNCATED, sent because a key became required\):$' "${OUT}/prompt.txt"
+ok "late key: the default is not in the 400-line excerpt" bash -c '! sed -n "/^VALUES.YAML AT/,/^EVIDENCE FROM/p" "$1" | grep -qF "  setting: 7"' _ "${OUT}/prompt.txt"
+ok "late key: the evidence carries the default with its line number" grep -qE '^[0-9]+:  setting: 7$' "${OUT}/prompt.txt"
+ok "late key: the evidence names the block the key is required under" grep -qF 'set `setting` (required under `late`' "${OUT}/prompt.txt"
+ok "late key: a key the chart never sets is stated as unset" grep -qE '^No line of the full values.yaml \(all [0-9]+ lines\) sets `ghost`' "${OUT}/prompt.txt"
 
 exit "${fail}"
