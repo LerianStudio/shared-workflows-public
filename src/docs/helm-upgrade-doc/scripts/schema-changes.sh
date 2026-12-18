@@ -17,7 +17,8 @@ set -euo pipefail
 #   - keys declared under `properties` added or removed (outermost path only)
 #   - values added to or removed from an `enum` of allowed values; an `enum` added to a key the
 #     old schema already had (the key now allows only those values), or removed from one (the key
-#     no longer restricts its values)
+#     no longer restricts its values); when a const or an anyOf/oneOf/allOf member with an enum or
+#     const is involved, or the enum is empty, only "changed which values it accepts" is reported
 #   - keys added to a `required` array of a block the old schema already had: a release fails
 #     `helm upgrade` unless the chart values.yaml or the release values set them (a release value
 #     of null removes the chart default)
@@ -136,6 +137,18 @@ jq -rn \
         ($p[:-1] | vpath) as $k
         | if ($k | visible) then .[$k] += [$root | getpath($p)[] | tojson] else . end);
 
+  # { "<values path>": true } for every block with a const or an enum anywhere in its schema nodes
+  # (also inside anyOf/oneOf/allOf members and conditionals): a value rule that `allowed` does not
+  # read, so a change from or to it is not a restriction added or lifted.
+  def valued:
+    . as $root
+    | reduce ([paths(objects) | select((under_property_names | not) and (in_data | not))][]) as $p ({};
+        ($root | getpath($p)) as $node
+        | if ($node | has("const")) or (($node.enum? // null) | type) == "array" then
+            ($p | vpath) as $k
+            | if ($k | visible) then .[$k] = true else . end
+          else . end);
+
   # Drop paths whose parent is in the same list: a new block is reported once, not per leaf.
   def outermost: . as $all | map(select(. as $x | any($all[]; . as $p | $p != $x and ($x | startswith($p + ".") or startswith($p + "["))) | not));
 
@@ -192,17 +205,20 @@ jq -rn \
           | select($add | length > 0)
           | "- `\($k | shown)` now requires: \($add | fmt) (a release fails validation unless the chart values.yaml or the release values set them; a release value of null removes the chart default)" ),
         ( ($old | allowed) as $oe | ($new | allowed) as $ne
+          | ($old | valued) as $ov | ($new | valued) as $nv
           | ([$oe, $ne | keys[]] | unique)[] as $key
           | ($key | shown) as $l
+          | "- `\($l)` changed which values it accepts (see the raw diff)" as $neutral
           | if $ne[$key] != null then
               select($oe[$key] != null or any($on[]; . == $key))
               | if $oe[$key] == null then
-                  ($ne[$key] | "- `\($l)` now allows only: \(fmt); any other value fails validation")
+                  (if ($ne[$key] | length) == 0 or ($ov[$key] // false) then $neutral
+                   else ($ne[$key] | "- `\($l)` now allows only: \(fmt); any other value fails validation") end)
                 else
                   (($ne[$key] - $oe[$key]) | select(length > 0) | "- `\($l)` now allows: \(fmt)"),
                   (($oe[$key] - $ne[$key]) | select(length > 0) | "- `\($l)` no longer allows: \(fmt) (values that still use them fail validation)")
                 end
             elif $oe[$key] != null and any($nn[]; . == $key) then
-              "- `\($l)` no longer restricts its values to a fixed list"
+              (if ($nv[$key] // false) then $neutral else "- `\($l)` no longer restricts its values to a fixed list" end)
             else empty end )
     end'

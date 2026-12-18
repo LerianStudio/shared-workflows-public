@@ -65,6 +65,25 @@ write mode2 '{"properties":{"mode":{"enum":["b","c"]}}}'
 check "value enum changed" mode1 mode2 '- `mode` now allows: `"c"`
 - `mode` no longer allows: `"a"` (values that still use them fail validation)'
 
+# An enum rewritten as const or as anyOf/oneOf alternatives is not "no longer restricts".
+neutral_vals='- `mode` changed which values it accepts (see the raw diff)'
+write mode_const '{"properties":{"mode":{"const":"a"}}}'
+write mode_one '{"properties":{"mode":{"enum":["a"]}}}'
+write mode_any '{"properties":{"mode":{"anyOf":[{"enum":["a"]},{"enum":["b"]}]}}}'
+write mode_oneof_const '{"properties":{"mode":{"oneOf":[{"const":"a"},{"const":"b"}]}}}'
+write mode_allof '{"properties":{"mode":{"allOf":[{"enum":["a","b"]}]}}}'
+write mode_free '{"properties":{"mode":{"type":"string"}}}'
+check "enum rewritten as const" mode_one mode_const "${neutral_vals}"
+check "enum rewritten as anyOf of enums" mode1 mode_any "${neutral_vals}"
+check "enum rewritten as oneOf of consts" mode1 mode_oneof_const "${neutral_vals}"
+check "enum moved into allOf is the same rule" mode1 mode_allof ''
+check "enum really removed still reads as lifted" mode1 mode_free '- `mode` no longer restricts its values to a fixed list'
+check "const to enum is neutral, not a narrowing" mode_const mode1 "${neutral_vals}"
+check "anyOf enums to enum is neutral" mode_any mode1 "${neutral_vals}"
+check "free value to enum still reads as narrowing" mode_free mode1 '- `mode` now allows only: `"a"`, `"b"`; any other value fails validation'
+write mode_empty '{"properties":{"mode":{"enum":[]}}}'
+check "empty enum added is neutral" mode_free mode_empty "${neutral_vals}"
+
 # Required keys.
 write req1 '{"properties":{"app":{"required":["x"],"properties":{"x":{},"y":{}}}}}'
 write req2 '{"properties":{"app":{"required":["x","y"],"properties":{"x":{},"y":{}}}}}'

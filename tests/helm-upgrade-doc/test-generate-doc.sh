@@ -142,6 +142,36 @@ jq '.properties.late.required = ["setting","ghost"]' "${REPO}/charts/demo/values
 cp "${WORK}/s.json" "${REPO}/charts/demo/values.schema.json"
 release demo-v1.10.0 "late block requires keys"
 
+# Required keys that need evidence beyond a name match. In values.yaml: the same key name under a
+# different block (alpha), a "key:" line inside a block scalar (beta), a key set in flow style
+# (gamma) and a key set in block style under the required block (delta).
+{ cat "${REPO}/charts/demo/values.yaml"; cat <<'YAML'
+decoy:
+  alpha: 1
+notes:
+  text: |
+    beta: 2
+flowblk: {gamma: 3}
+mix:
+  delta: 1
+YAML
+} > "${WORK}/v.yaml"
+cp "${WORK}/v.yaml" "${REPO}/charts/demo/values.yaml"
+jq '.properties.mix = {type:"object",properties:{alpha:{},beta:{},gamma:{},delta:{}}}
+  | .properties.many = {type:"object",properties:([range(25) | {key:"k\(.)",value:{}}] | from_entries)}
+  | .properties += ([range(7) | {key:"b\(.)",value:{type:"object",properties:([range(20) | {key:"c\(.)",value:{}}] | from_entries)}}] | from_entries)' \
+  "${REPO}/charts/demo/values.schema.json" > "${WORK}/s.json"
+cp "${WORK}/s.json" "${REPO}/charts/demo/values.schema.json"
+release demo-v1.11.0 "evidence blocks declared"
+jq '.properties.mix.required = ["alpha","beta","gamma","delta"]
+  | .properties.many.required = [range(25) | "k\(.)"]' "${REPO}/charts/demo/values.schema.json" > "${WORK}/s.json"
+cp "${WORK}/s.json" "${REPO}/charts/demo/values.schema.json"
+release demo-v1.12.0 "mix and many require keys"
+jq '.properties |= with_entries(if (.key | test("^b[0-9]$")) then .value.required = [range(20) | "c\(.)"] else . end)' \
+  "${REPO}/charts/demo/values.schema.json" > "${WORK}/s.json"
+cp "${WORK}/s.json" "${REPO}/charts/demo/values.schema.json"
+release demo-v1.13.0 "seven blocks require 20 keys each"
+
 fail=0
 n=0
 ok() { # <label> <command...>: passes when the command succeeds
@@ -157,6 +187,7 @@ ok() { # <label> <command...>: passes when the command succeeds
 }
 
 quiet() { "$@" > /dev/null; } # run a command, keep only its exit status
+lacks() { ! grep -qF -- "$1" "$2"; } # <text> <file>: the file does not hold the text
 
 run() { # <name> <base version> <new version> <prev tag> <current tag> <canned file>
   OUT="${WORK}/out/$1"
@@ -255,11 +286,12 @@ ok "required key: summary has the now requires line" grep -qF '`app` now require
 ok "required key: prompt carries the values.yaml at the new version" grep -qF 'VALUES.YAML AT v1.7.0 (complete file, 3 lines, sent because a key became required):' "${OUT}/prompt.txt"
 ok "required key: the values.yaml content is in the prompt" grep -qF '  extra: true' "${OUT}/prompt.txt"
 ok "required key: evidence section lists the matching lines of the full file" grep -qF -- '2:  cfg: {}' "${OUT}/prompt.txt"
+ok "required key: the hit says it sets the key under the required block" grep -qF 'path `app.cfg`: sets `cfg` under `app`' "${OUT}/prompt.txt"
 # The header of the next section starts its own line, after a blank line (exact-line match).
 header_context() { # <header line>: blank line before it, then the last evidence line
   [[ -n $1 ]] && [[ $1 -gt 2 ]] \
     && [[ "$(sed -n "$(($1 - 1))p" "${OUT}/prompt.txt")" == '' ]] \
-    && [[ "$(sed -n "$(($1 - 2))p" "${OUT}/prompt.txt")" == '3-  extra: true' ]]
+    && [[ "$(sed -n "$(($1 - 2))p" "${OUT}/prompt.txt")" == '  -> path `app.cfg`: sets `cfg` under `app`' ]]
 }
 header='EXISTING UPGRADE DOCS (mandatory reference for format, depth, and writing style):'
 header_line=$({ grep -nxF -- "${header}" "${OUT}/prompt.txt" || true; } | head -1 | cut -d: -f1)
@@ -303,7 +335,44 @@ ok "late key: the header states the total and that the excerpt is truncated" \
   grep -qE '^VALUES\.YAML AT v1\.10\.0 \(first 400 of [0-9]+ lines, TRUNCATED, sent because a key became required\):$' "${OUT}/prompt.txt"
 ok "late key: the default is not in the 400-line excerpt" bash -c '! sed -n "/^VALUES.YAML AT/,/^EVIDENCE FROM/p" "$1" | grep -qF "  setting: 7"' _ "${OUT}/prompt.txt"
 ok "late key: the evidence carries the default with its line number" grep -qE '^[0-9]+:  setting: 7$' "${OUT}/prompt.txt"
-ok "late key: the evidence names the block the key is required under" grep -qF 'set `setting` (required under `late`' "${OUT}/prompt.txt"
-ok "late key: a key the chart never sets is stated as unset" grep -qE '^No line of the full values.yaml \(all [0-9]+ lines\) sets `ghost`' "${OUT}/prompt.txt"
+ok "late key: the evidence names the block the key is required under" grep -qF 'key name matches `setting`, at any depth (required under `late`' "${OUT}/prompt.txt"
+ok "late key: the hit is marked as setting the key under the block" grep -qF 'path `late.setting`: sets `setting` under `late`' "${OUT}/prompt.txt"
+ok "late key: a key with no block-style line says what is not checked" \
+  grep -qE '^No line of the full values.yaml \(all [0-9]+ lines\) matches `ghost:` in block style \(required under `late`\); flow-style or nested forms are not checked' "${OUT}/prompt.txt"
+ok "late key: the old claim that no line sets the key is gone" lacks 'sets `ghost`' "${OUT}/prompt.txt"
+ok "prompt rule: no action only for a hit under the required block" \
+  grep -qF 'only a hit marked as setting the key under the required block shows that the chart sets it' "${OUT}/prompt.txt"
+ok "prompt rule: otherwise never say no action is needed, check the chart default" \
+  grep -qF 'never say no action is needed: tell the operator to make sure the key is set in the release values, and to check the chart default' "${OUT}/prompt.txt"
+
+# 12. Name matches are not proof: same name under another block, a block scalar, a flow-style set.
+run mix 1.11.0 1.12.0 demo-v1.11.0 demo-v1.12.0 "${WORK}/canned-bad.md"
+ok "mix: the same name under another block is a hit that is not under the required block" \
+  grep -qF 'path `decoy.alpha`: not under `mix`, it does not set the required key' "${OUT}/prompt.txt"
+ok "mix: the same name under another block is not called set" lacks 'sets `alpha`' "${OUT}/prompt.txt"
+ok "mix: a key: line inside a block scalar is not a key" \
+  grep -qE '^No line of the full values.yaml \(all [0-9]+ lines\) matches `beta:` in block style \(required under `mix`\)' "${OUT}/prompt.txt"
+ok "mix: a key set in flow style gets the conservative wording" \
+  grep -qE '^No line of the full values.yaml \(all [0-9]+ lines\) matches `gamma:` in block style \(required under `mix`\); flow-style or nested forms are not checked, so this does not prove the key is unset\.$' "${OUT}/prompt.txt"
+ok "mix: a flow-style key is not called set" lacks 'sets `gamma`' "${OUT}/prompt.txt"
+ok "mix: a block-style key under the required block is marked as set" \
+  grep -qF 'path `mix.delta`: sets `delta` under `mix`' "${OUT}/prompt.txt"
+ok "mix: the name matches are labelled as such, with the path check" \
+  grep -qF 'whose key name matches `alpha`, at any depth (required under `mix`; block-style YAML only; check each path against the required block' "${OUT}/prompt.txt"
+ok "mix: the evidence header says what the evidence is" grep -qF 'a name match is not proof that the key is set under the required block' "${OUT}/prompt.txt"
+
+# 13. 25 required keys under one block: 20 are looked up, the other 5 are named.
+ok "many: the first 20 keys have evidence" grep -qF 'whose key name matches `k19`' "${OUT}/prompt.txt"
+ok "many: key 21 has no evidence" lacks 'whose key name matches `k20`' "${OUT}/prompt.txt"
+ok "many: the keys past the cap are listed as not looked up" \
+  grep -qxF 'Not looked up (cap reached): `k20`, `k21`, `k22`, `k23`, `k24`; check them in the raw values.yaml.' "${OUT}/prompt.txt"
+ok "no cap notice when every key is looked up" lacks 'Not looked up' "${WORK}/out/required/prompt.txt"
+
+# 14. 140 required keys over seven blocks: the total cap of 120 applies, the rest are named.
+run total 1.12.0 1.13.0 demo-v1.12.0 demo-v1.13.0 "${WORK}/canned-bad.md"
+ok "total cap: the 120th key has evidence" grep -qF 'matches `c19:` in block style (required under `b5`)' "${OUT}/prompt.txt"
+ok "total cap: key 121 has no evidence" lacks 'matches `c0:` in block style (required under `b6`)' "${OUT}/prompt.txt"
+ok "total cap: the notice names the first keys past the cap" \
+  grep -qxF 'Not looked up (cap reached): '"$(jq -rn '[range(20) | "`c\(.)`"] | join(", ")')"'; check them in the raw values.yaml.' "${OUT}/prompt.txt"
 
 exit "${fail}"
