@@ -172,6 +172,22 @@ jq '.properties |= with_entries(if (.key | test("^b[0-9]$")) then .value.require
 cp "${WORK}/s.json" "${REPO}/charts/demo/values.schema.json"
 release demo-v1.13.0 "seven blocks require 20 keys each"
 
+# A values.yaml of 401 lines whose last line has no newline (wc -l reads 400): an entry block with a
+# chart default for one entry (services.api.port) and a list with one chart item (hosts[].host).
+{
+  printf 'services:\n  api:\n    port: 80\nother: 1\nhosts:\n  - host: a\n'
+  awk 'BEGIN { for (i = 1; i <= 394; i++) printf "z%d: 1\n", i; printf "zlast: 1" }'
+} > "${REPO}/charts/demo/values.yaml"
+jq '.properties.services = {type:"object",additionalProperties:{type:"object",properties:{port:{type:"integer"}}}}
+  | .properties.hosts = {type:"array",items:{type:"object",properties:{host:{type:"string"}}}}' \
+  "${REPO}/charts/demo/values.schema.json" > "${WORK}/s.json"
+cp "${WORK}/s.json" "${REPO}/charts/demo/values.schema.json"
+release demo-v1.14.0 "entry and list blocks declared"
+jq '.properties.services.additionalProperties.required = ["port"] | .properties.hosts.items.required = ["host"]' \
+  "${REPO}/charts/demo/values.schema.json" > "${WORK}/s.json"
+cp "${WORK}/s.json" "${REPO}/charts/demo/values.schema.json"
+release demo-v1.15.0 "entries and list items require a key"
+
 fail=0
 n=0
 ok() { # <label> <command...>: passes when the command succeeds
@@ -338,7 +354,7 @@ ok "late key: the evidence carries the default with its line number" grep -qE '^
 ok "late key: the evidence names the block the key is required under" grep -qF 'key name matches `setting`, at any depth (required under `late`' "${OUT}/prompt.txt"
 ok "late key: the hit is marked as setting the key under the block" grep -qF 'path `late.setting`: sets `setting` under `late`' "${OUT}/prompt.txt"
 ok "late key: a key with no block-style line says what is not checked" \
-  grep -qE '^No line of the full values.yaml \(all [0-9]+ lines\) matches `ghost:` in block style \(required under `late`\); flow-style or nested forms are not checked' "${OUT}/prompt.txt"
+  grep -qE '^No line of the full values.yaml \(all [0-9]+ lines\) matches `ghost:` in block style \(required under `late`\); flow-style forms, YAML aliases \(`\*anchor`\) and merge keys \(`<<:`\) are not resolved' "${OUT}/prompt.txt"
 ok "late key: the old claim that no line sets the key is gone" lacks 'sets `ghost`' "${OUT}/prompt.txt"
 ok "prompt rule: no action only for a hit under the required block" \
   grep -qF 'only a hit marked as setting the key under the required block shows that the chart sets it' "${OUT}/prompt.txt"
@@ -353,7 +369,7 @@ ok "mix: the same name under another block is not called set" lacks 'sets `alpha
 ok "mix: a key: line inside a block scalar is not a key" \
   grep -qE '^No line of the full values.yaml \(all [0-9]+ lines\) matches `beta:` in block style \(required under `mix`\)' "${OUT}/prompt.txt"
 ok "mix: a key set in flow style gets the conservative wording" \
-  grep -qE '^No line of the full values.yaml \(all [0-9]+ lines\) matches `gamma:` in block style \(required under `mix`\); flow-style or nested forms are not checked, so this does not prove the key is unset\.$' "${OUT}/prompt.txt"
+  grep -qE '^No line of the full values.yaml \(all [0-9]+ lines\) matches `gamma:` in block style \(required under `mix`\); flow-style forms, YAML aliases \(`\*anchor`\) and merge keys \(`<<:`\) are not resolved, so this does not prove the key is unset\.$' "${OUT}/prompt.txt"
 ok "mix: a flow-style key is not called set" lacks 'sets `gamma`' "${OUT}/prompt.txt"
 ok "mix: a block-style key under the required block is marked as set" \
   grep -qF 'path `mix.delta`: sets `delta` under `mix`' "${OUT}/prompt.txt"
@@ -374,5 +390,19 @@ ok "total cap: the 120th key has evidence" grep -qF 'matches `c19:` in block sty
 ok "total cap: key 121 has no evidence" lacks 'matches `c0:` in block style (required under `b6`)' "${OUT}/prompt.txt"
 ok "total cap: the notice names the first keys past the cap" \
   grep -qxF 'Not looked up (cap reached): '"$(jq -rn '[range(20) | "`c\(.)`"] | join(", ")')"'; check them in the raw values.yaml.' "${OUT}/prompt.txt"
+
+# 15. A block that stands for many entries or list items: a chart default never covers them all.
+run entries 1.14.0 1.15.0 demo-v1.14.0 demo-v1.15.0 "${WORK}/canned-bad.md"
+ok "entries: summary has both now requires lines" bash -c 'grep -qF "\`services.<any>\` now requires: \`port\`" "$1" && grep -qF "\`hosts[]\` now requires: \`host\`" "$1"' _ "${OUT}/prompt.txt"
+ok "entries: a default under one entry is a default for one entry only" \
+  grep -qF 'path `services.api.port`: chart default for one entry only; does not cover entries or list items the release values set' "${OUT}/prompt.txt"
+ok "entries: a chart list item is a default for one item only" \
+  grep -qF 'path `hosts[].host`: chart default for one entry only; does not cover entries or list items the release values set' "${OUT}/prompt.txt"
+ok "entries: no hit is called a set" lacks 'sets `' "${OUT}/prompt.txt"
+ok "prompt rule: every entry or list item the release sets must carry the key" \
+  grep -qF 'every entry or list item they set must carry the key' "${OUT}/prompt.txt"
+ok "values.yaml without a final newline: counted by lines, so truncated" \
+  grep -qE '^VALUES\.YAML AT v1\.15\.0 \(first 400 of 401 lines, TRUNCATED, sent because a key became required\):$' "${OUT}/prompt.txt"
+ok "values.yaml without a final newline: not called a complete file" lacks 'complete file' "${OUT}/prompt.txt"
 
 exit "${fail}"

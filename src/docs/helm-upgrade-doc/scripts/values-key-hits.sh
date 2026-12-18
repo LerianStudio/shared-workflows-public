@@ -7,6 +7,11 @@
 # collections ({...} and [...]) even when they span lines, so a key set in flow style is not
 # found and a "key:" inside a block scalar is not a key. The required block uses the schema's
 # notation: "(root)" for the top level, "name[]" for array items, "<any>" for any key.
+# YAML aliases (*anchor) and merge keys (<<:) are not resolved.
+#
+# When the required block path holds "<any>" or "[]", a default under it covers one entry or one
+# list item at most: the rule applies to the entries the release adds, and Helm replaces a list
+# wholesale. Such a hit is never reported as setting the key, only as a default for one entry.
 #
 # Prints nothing when no line matches. Otherwise at most 5 hits (the lines under the required
 # block first), each as "<line number>:<line>" followed by an indented line with its path, and a
@@ -21,6 +26,7 @@ awk -v blk="$block" -v want="$key" '
 BEGIN {
   sq = "\047"; depth = 0; bs = -1; fl = 0; n = 0
   req = (blk == "(root)") ? want : blk "." want
+  many = (index(blk, "<any>") > 0 || index(blk, "[]") > 0)
 }
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 # Net count of opening minus closing brackets, quotes ignored (flow collections are skipped anyway).
@@ -111,7 +117,8 @@ END {
       if ((pass == 1) != (ok[i] == 1)) continue
       shown++
       print txt[i]
-      if (ok[i]) print "  -> path `" path[i] "`: sets `" want "` under `" blk "`"
+      if (ok[i] && many) print "  -> path `" path[i] "`: chart default for one entry only; does not cover entries or list items the release values set"
+      else if (ok[i]) print "  -> path `" path[i] "`: sets `" want "` under `" blk "`"
       else print "  -> path `" path[i] "`: not under `" blk "`, it does not set the required key"
     }
   }

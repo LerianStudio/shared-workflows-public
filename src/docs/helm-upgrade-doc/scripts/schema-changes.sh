@@ -12,13 +12,16 @@ set -euo pipefail
 #   - names added to or removed from a `propertyNames` enum, also inside anyOf/oneOf
 #   - `propertyNames` patterns added or removed (anyOf/oneOf alternatives)
 #   - a `propertyNames` restriction introduced or lifted; a `propertyNames` rule whose names and
-#     patterns cannot be read (maxLength, format, $ref, not...) is reported only as changed
+#     patterns cannot be read (maxLength, format, $ref, not, an anyOf/oneOf with a true member, which
+#     restricts nothing) is reported only as changed
 #   - `additionalProperties: false` added to or removed from a block both schemas have
 #   - keys declared under `properties` added or removed (outermost path only)
 #   - values added to or removed from an `enum` of allowed values; an `enum` added to a key the
 #     old schema already had (the key now allows only those values), or removed from one (the key
 #     no longer restricts its values); when a const or an anyOf/oneOf/allOf member with an enum or
-#     const is involved, or the enum is empty, only "changed which values it accepts" is reported
+#     const is involved, the enum is empty, a $ref sits at the key in either schema, or the key
+#     changes between a scalar and an array (enum moved into items), only "changed which values it
+#     accepts" is reported
 #   - keys added to a `required` array of a block the old schema already had: a release fails
 #     `helm upgrade` unless the chart values.yaml or the release values set them (a release value
 #     of null removes the chart default)
@@ -107,9 +110,12 @@ jq -rn \
     | reduce (keyword_paths("propertyNames") | map(select((conditional | not) and (in_data | not)))[]) as $p ({};
         ($root | getpath($p)) as $pnode
         | ($p[:-1] | vpath) as $k
+        # An anyOf/oneOf member that is true (or {}) accepts any name: the rule restricts nothing
+        # readable, so no name or pattern is taken from it.
+        | ([$pnode.anyOf, $pnode.oneOf | arrays | .[]] | any(. == true or . == {})) as $open
         | if ($k | visible) and $pnode != {} then
-            .[$k].names += [($pnode.enum[]?), ($pnode.anyOf, $pnode.oneOf | .[]? | objects | .enum[]?) | tostring]
-            | .[$k].patterns += [($pnode.pattern?), ($pnode.anyOf, $pnode.oneOf | .[]? | objects | .pattern?) | strings]
+            .[$k].names += (if $open then [] else [($pnode.enum[]?), ($pnode.anyOf, $pnode.oneOf | .[]? | objects | .enum[]?) | tostring] end)
+            | .[$k].patterns += (if $open then [] else [($pnode.pattern?), ($pnode.anyOf, $pnode.oneOf | .[]? | objects | .pattern?) | strings] end)
             | .[$k].nodes += [$pnode]
           else . end);
 
@@ -147,6 +153,19 @@ jq -rn \
         | if ($node | has("const")) or (($node.enum? // null) | type) == "array" then
             ($p | vpath) as $k
             | if ($k | visible) then .[$k] = true else . end
+          else . end);
+
+  # { "<values path>": {ref, arr} } over every schema node of that values path (also anyOf/oneOf/allOf
+  # members): ref when one holds a $ref, arr when one is an array (type array or items).
+  def traits:
+    . as $root
+    | reduce ([paths(objects) | select((under_property_names | not) and (in_data | not))][]) as $p ({};
+        ($root | getpath($p)) as $node
+        | ($p | vpath) as $k
+        | if ($k | visible) then
+            .[$k] = ((.[$k] // {ref: false, arr: false})
+              | .ref = (.ref or ($node | has("$ref")))
+              | .arr = (.arr or ($node | has("items")) or ($node.type? == "array") or ((($node.type? | type) == "array") and ($node.type | any(. == "array")))))
           else . end);
 
   # Drop paths whose parent is in the same list: a new block is reported once, not per leaf.
@@ -206,19 +225,26 @@ jq -rn \
           | "- `\($k | shown)` now requires: \($add | fmt) (a release fails validation unless the chart values.yaml or the release values set them; a release value of null removes the chart default)" ),
         ( ($old | allowed) as $oe | ($new | allowed) as $ne
           | ($old | valued) as $ov | ($new | valued) as $nv
+          | ($old | traits) as $ot | ($new | traits) as $nt
           | ([$oe, $ne | keys[]] | unique)[] as $key
           | ($key | shown) as $l
           | "- `\($l)` changed which values it accepts (see the raw diff)" as $neutral
-          | if $ne[$key] != null then
-              select($oe[$key] != null or any($on[]; . == $key))
-              | if $oe[$key] == null then
-                  (if ($ne[$key] | length) == 0 or ($ov[$key] // false) then $neutral
-                   else ($ne[$key] | "- `\($l)` now allows only: \(fmt); any other value fails validation") end)
-                else
-                  (($ne[$key] - $oe[$key]) | select(length > 0) | "- `\($l)` now allows: \(fmt)"),
-                  (($oe[$key] - $ne[$key]) | select(length > 0) | "- `\($l)` no longer allows: \(fmt) (values that still use them fail validation)")
-                end
-            elif $oe[$key] != null and any($nn[]; . == $key) then
+          # The key must have a schema node at both versions (a key added or dropped with its block is
+          # a declared-keys line), and its enum must differ.
+          | select(any($on[]; . == $key) and any($nn[]; . == $key))
+          | select($oe[$key] != $ne[$key])
+          # An enum behind a $ref, or moved between a scalar and an array item, is not a restriction
+          # added or lifted: the values path may still accept the same values.
+          | if (($ot[$key].ref // false) or ($nt[$key].ref // false) or (($ot[$key].arr // false) != ($nt[$key].arr // false))) then $neutral
+            elif $ne[$key] != null then
+              if $oe[$key] == null then
+                (if ($ne[$key] | length) == 0 or ($ov[$key] // false) then $neutral
+                 else ($ne[$key] | "- `\($l)` now allows only: \(fmt); any other value fails validation") end)
+              else
+                (($ne[$key] - $oe[$key]) | select(length > 0) | "- `\($l)` now allows: \(fmt)"),
+                (($oe[$key] - $ne[$key]) | select(length > 0) | "- `\($l)` no longer allows: \(fmt) (values that still use them fail validation)")
+              end
+            else
               (if ($nv[$key] // false) then $neutral else "- `\($l)` no longer restricts its values to a fixed list" end)
-            else empty end )
+            end )
     end'

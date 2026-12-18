@@ -84,6 +84,23 @@ check "free value to enum still reads as narrowing" mode_free mode1 '- `mode` no
 write mode_empty '{"properties":{"mode":{"enum":[]}}}'
 check "empty enum added is neutral" mode_free mode_empty "${neutral_vals}"
 
+# An enum moved behind a $ref (also allOf: [{$ref}]) or into items is not a restriction lifted or added.
+write ref_enum '{"properties":{"mode":{"type":"string","enum":["a","b"]}},"$defs":{"m":{"enum":["a","b"]}}}'
+write ref_ref '{"properties":{"mode":{"$ref":"#/$defs/m"}},"$defs":{"m":{"enum":["a","b"]}}}'
+write ref_allof '{"properties":{"mode":{"allOf":[{"$ref":"#/$defs/m"}]}},"$defs":{"m":{"enum":["a","b"]}}}'
+write ref_free '{"properties":{"mode":{"type":"string"}},"$defs":{"m":{"enum":["a","b"]}}}'
+check "enum moved behind a \$ref is neutral" ref_enum ref_ref "${neutral_vals}"
+check "enum moved out of a \$ref is neutral" ref_ref ref_enum "${neutral_vals}"
+check "enum moved behind allOf \$ref is neutral" ref_enum ref_allof "${neutral_vals}"
+check "enum moved out of allOf \$ref is neutral" ref_allof ref_enum "${neutral_vals}"
+check "free value to \$ref is not called a narrowing" ref_free ref_ref ''
+write items_enum '{"properties":{"mode":{"type":"array","items":{"type":"string","enum":["a","b"]}}}}'
+write items_scalar '{"properties":{"mode":{"type":"string","enum":["a","b"]}}}'
+write items_free '{"properties":{"mode":{"type":"array","items":{"type":"string"}}}}'
+check "enum moved into items is neutral" items_scalar items_enum "${neutral_vals}"
+check "enum moved out of items is neutral" items_enum items_scalar "${neutral_vals}"
+check "enum added to items of an array that stays reads as before" items_free items_enum '- `mode[]` now allows only: `"a"`, `"b"`; any other value fails validation'
+
 # Required keys.
 write req1 '{"properties":{"app":{"required":["x"],"properties":{"x":{},"y":{}}}}}'
 write req2 '{"properties":{"app":{"required":["x","y"],"properties":{"x":{},"y":{}}}}}'
@@ -228,7 +245,11 @@ check "introduced propertyNames lists the names, capped" one_name many_names "- 
 # anyOf/oneOf members that are not objects (boolean, string, number, array) read as absent.
 write mem0 '{"properties":{"a":{"type":"object"}}}'
 write mem_bool '{"properties":{"a":{"propertyNames":{"anyOf":[true,{"enum":["x"]}]}}}}'
-check "anyOf with a boolean member keeps the enum member" mem0 mem_bool '- `a` now accepts only the keys its schema lists: `x`; any other key fails validation'
+check "anyOf with a true member restricts nothing: neutral" mem0 mem_bool '- `a` changed the rule for which key names it accepts (see the raw diff)'
+write mem_open_one '{"properties":{"a":{"propertyNames":{"oneOf":[{},{"pattern":"^X_"}]}}}}'
+check "oneOf with an empty-schema member restricts nothing: neutral" mem0 mem_open_one '- `a` changed the rule for which key names it accepts (see the raw diff)'
+write mem_open_gone '{"properties":{"a":{"propertyNames":{"anyOf":[true,{"enum":["x","y"]}]}}}}'
+check "anyOf with a true member, names changed: neutral" mem_bool mem_open_gone '- `a` changed the rule for which key names it accepts (see the raw diff)'
 write mem_mixed '{"properties":{"a":{"propertyNames":{"oneOf":["s",3,["enum"],null,{"pattern":"^X_"},{"enum":["k","l"]}]}}}}'
 check "oneOf with string, number, array and null members" mem0 mem_mixed '- `a` now accepts only the keys its schema lists: `k`, `l`, plus keys matching `^X_`; any other key fails validation'
 write mem_arr '{"properties":{"a":{"propertyNames":{"anyOf":[[{"enum":["z"]}],false,{"enum":["x"]}]}}}}'
