@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.36.2](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.2)
+
+🧰 Maintenance:
+- Updated the `helm/kind-action` dependency from `1.12.0` to `1.15.2`. (#93, @dependabot)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.36.1...v1.36.2)
+
+---
+
 ## [1.36.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.1)
 
 🛠️ Fixes:
