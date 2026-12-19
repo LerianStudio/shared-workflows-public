@@ -17,19 +17,19 @@ Changing org variables must move every Lerian CI job in minutes. A literal label
 - No literal label, not even as the last fallback. No `inputs.*`.
 - No `runner_type` / `*_runner_type` passed to a shared workflow. They are deprecated and ignored.
 - Exceptions: a `[self-hosted, …]` array and `${{ matrix.* }}`. Jobs that need the internal network read their own variable (`GITOPS_RUNNERS`, `DEPLOYED_ENV_RUNNERS`, `UNGOLIANT_RUNNERS`), never a literal label.
-- A job that references a signing secret (bot GPG key, ruleset-bypass App key; names in `src/lint/runner-labels/signing-secrets.txt`) never lands on Blacksmith: `runs-on` is exactly `${{ vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }}`, or `${{ vars.GITOPS_RUNNERS || vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }}` when it must reach the internal network.
+- A job that references a signing secret (bot GPG key, ruleset-bypass App key; names in `src/lint/runner-labels/signing-secrets.txt`) must not land on Blacksmith: `runs-on` is exactly `${{ vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }}`, or `${{ vars.GITOPS_RUNNERS || vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }}` when it must reach the internal network. `RELEASE_RUNNERS` must be defined and visible to the caller, or the fallback may be Blacksmith.
 - A light job (notification, change detection, gate, PR metadata check, summary, maintenance) puts `(github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS)` right before `vars.GENERAL_RUNNERS`, so it can move to a smaller runner without moving the rest. The condition keeps public repositories off that pool even when `PUBLIC_RUNNERS` is unset.
-- A chain may start with `(github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS)` so public repositories run on their own variable. The shared workflows do this on every non-self-hosted job.
+- A chain may start with `(github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS)` so public repositories run on their own variable. The shared workflows do this except on signing and GitOps jobs.
 
 ## Runner types
 
-Where a job runs: our own nodes, or Blacksmith. GitHub-hosted is an opt-in, never the default for a job's own runner (go-ci's test matrix defaults to it, see below). The labels behind the variables today:
+Where a job runs: our own nodes, or Blacksmith. GitHub-hosted is the default for signing jobs through `RELEASE_RUNNERS`; other jobs opt in (and go-ci’s test matrix defaults to it, see below). The labels behind the variables today:
 
 | Label | Kind | Where it runs | Notes |
 |---|---|---|---|
 | `blacksmith-{2,4,8,16}vcpu-ubuntu-2404` | Blacksmith | Blacksmith | The default. The labels stay in `.github/actionlint.yml` |
 | `lerian-<size>-ubuntu-2404` (pool) and owner runners | Self-hosted | Lerian infrastructure | Internal kinds that need the internal network (ArgoCD, the deployed environments, anacleto over Tailscale) read their own variable and run only the workflows their runner group admits |
-| `ubuntu-24.04` | GitHub-hosted | GitHub | Opt-in only. 2 vCPU on private repositories, billed per minute; free on public ones |
+| `ubuntu-24.04` | GitHub-hosted | GitHub | Default for signing jobs; opt-in for other jobs. 2 vCPU on private repositories, billed per minute; free on public ones |
 
 `go-ci` also runs its test matrix on GitHub-hosted runners (`ubuntu-latest`, `macos-latest` and `windows-latest` by default), built from its `operating_systems` input, except that its Ubuntu leg moves to an owner runner when one resolves.
 
@@ -42,7 +42,7 @@ Organization variables. Their values change over time, so this guide lists only 
 | `GENERAL_RUNNERS` | Default for shared jobs, after the job variable |
 | `LIGHT_RUNNERS` | Light jobs: notifications, change detection, gates, PR metadata checks, summaries, maintenance |
 | `FALLBACK_RUNNERS` | Last link of every chain |
-| `PUBLIC_RUNNERS` | Every non-self-hosted shared job when the calling repository is public |
+| `PUBLIC_RUNNERS` | Shared jobs when the calling repository is public, except signing and GitOps jobs |
 | `SMALL_RUNNERS` | Repository workflows sized for 2 vCPU |
 | `LARGE_RUNNERS` | Repository workflows sized for 8 vCPU |
 | `XLARGE_RUNNERS` | Repository workflows sized for 16 vCPU |
@@ -58,7 +58,6 @@ Organization variables. Their values change over time, so this guide lists only 
 | `INSTALL_TEST_RUNNERS` | Not read by the shared workflows; used by the `helm` repository's chart install tests |
 | `INTEGRATION_TEST_RUNNERS` | Integration tests |
 | `LINT_RUNNERS` | Lint jobs |
-| `PUBLISH_RUNNERS` | Release publish jobs |
 | `SECURITY_SCAN_RUNNERS` | Security scans |
 | `TEST_RUNNERS` | Test jobs |
 | `RELEASE_RUNNERS` | Every job that holds a signing secret (bot GPG key, ruleset-bypass App key), `helm-chart-release.yml` and the chart repositories' own release workflows included: never Blacksmith |

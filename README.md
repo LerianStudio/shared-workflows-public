@@ -45,11 +45,12 @@ Runners are chosen only by organization variables, so moving CI to another runne
 
 | Job | Resolves |
 |---|---|
-| With a job variable (`test`, `lint`, `coverage`, `integration_test`, `build`, `security_scan`, `publish`) | `vars.<JOB>_RUNNERS` → `vars.GENERAL_RUNNERS` → `vars.FALLBACK_RUNNERS` |
+| With a job variable (`test`, `lint`, `coverage`, `integration_test`, `build`, `security_scan`) | `vars.<JOB>_RUNNERS` → `vars.GENERAL_RUNNERS` → `vars.FALLBACK_RUNNERS` |
 | Light job with a job variable (`gate`, `pr_checks_summary`) | `vars.<JOB>_RUNNERS` → `vars.LIGHT_RUNNERS` (private repositories only) → `vars.GENERAL_RUNNERS` → `vars.FALLBACK_RUNNERS` |
 | Light job | `vars.LIGHT_RUNNERS` (private repositories only) → `vars.GENERAL_RUNNERS` → `vars.FALLBACK_RUNNERS` |
 | Every other job | `vars.GENERAL_RUNNERS` → `vars.FALLBACK_RUNNERS` |
-| GitOps (ArgoCD sync) | `vars.GITOPS_RUNNERS` → `vars.FALLBACK_RUNNERS` |
+| Signing jobs | `vars.RELEASE_RUNNERS` → `vars.FALLBACK_RUNNERS` |
+| GitOps (ArgoCD sync) | `vars.GITOPS_RUNNERS` → `vars.RELEASE_RUNNERS` → `vars.FALLBACK_RUNNERS` |
 
 Light jobs are the ones that need little CPU: notifications, change detection, gates and verdicts, PR metadata checks (title, description, labels, size, breaking-change guard), summaries and reports, and maintenance (stale, labels, branch and run cleanup).
 
@@ -57,9 +58,9 @@ The caller's organization must define `GENERAL_RUNNERS` or `FALLBACK_RUNNERS` (L
 
 This repository's own CI (`self-*` workflows) reads `vars.PUBLIC_RUNNERS || vars.FALLBACK_RUNNERS` and never `GENERAL_RUNNERS`.
 
-**Public repositories.** Every chain except GitOps starts with `(github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS)`. When the calling repository is public and `PUBLIC_RUNNERS` is set, the job runs there. Otherwise the chain continues as listed. GitHub-hosted runners are free on public repositories, and a public repository must never run on a self-hosted runner. The check reads `visibility`, not `private`, because a payload without `repository` makes `!private` true and would send private repositories to the public runner.
+**Public repositories.** Every chain except signing jobs and GitOps starts with `(github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS)`. When the calling repository is public and `PUBLIC_RUNNERS` is set, the job runs there. Otherwise the chain continues as listed. GitHub-hosted runners are free on public repositories, and a public repository must never run on a self-hosted runner. The check reads `visibility`, not `private`, because a payload without `repository` makes `!private` true and would send private repositories to the public runner.
 
-An unset variable falls through to the next one. A repository variable with the same name overrides the organization one, and keeps that repository out of an organization-wide switch.
+Signing callers must have `RELEASE_RUNNERS` defined and visible; otherwise they can fall back to Blacksmith. An unset variable falls through to the next one. A repository variable with the same name overrides the organization one, and keeps that repository out of an organization-wide switch.
 
 `runner_type` and every `*_runner_type` input are deprecated and ignored. They stay declared, so a caller that still passes one does not fail; remove them from callers.
 
