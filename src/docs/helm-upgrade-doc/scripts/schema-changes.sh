@@ -16,8 +16,10 @@ set -euo pipefail
 #     has no `propertyNames`, no `additionalProperties: false` in any position, no
 #     `unevaluatedProperties: false`, no `maxProperties: 0` and no other shape that can reject a key:
 #     a `not`, a `const` or `enum` on the block, a `then`, `else` or allOf member that rejects every
-#     value (false, `not: {}`, `enum: []`...), a non-empty anyOf or oneOf whose members all do, a `type` without "object", a false subschema under properties, patternProperties or
-#     dependentSchemas, an additionalProperties or unevaluatedProperties that holds a `not`; otherwise
+#     value (false, `not: {}`, `enum: []`...), a non-empty anyOf or oneOf whose members all do, a
+#     `type` without "object", a property schema under properties that rejects every value (the same
+#     shapes), a false subschema under patternProperties or dependentSchemas, an additionalProperties
+#     or unevaluatedProperties that holds a `not`; otherwise
 #     the neutral line); a
 #     `propertyNames` rule whose names and patterns cannot be read is reported only as changed. JSON
 #     Schema applies every keyword and every allOf member together, so the rule is read only when it
