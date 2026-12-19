@@ -90,7 +90,7 @@ runs_on_problem() {
 }
 
 signing_re="secrets(\\.|\\[[[:space:]]*[\"'])($(grep -v '^#' "$(dirname "$0")/signing-secrets.txt" | paste -sd'|'))([^A-Za-z0-9_]|\$)"
-signing_ok_re="^\\\$\\{\\{[[:space:]]*(vars\\.(GITOPS|RELEASE_SUMMARY)_RUNNERS[[:space:]]*\\|\\|[[:space:]]*)?vars\\.RELEASE_RUNNERS[[:space:]]*\\|\\|[[:space:]]*vars\\.FALLBACK_RUNNERS[[:space:]]*\\}\\}\$"
+signing_ok_re="^\\\$\\{\\{[[:space:]]*(vars\\.GITOPS_RUNNERS[[:space:]]*\\|\\|[[:space:]]*)?vars\\.RELEASE_RUNNERS[[:space:]]*\\|\\|[[:space:]]*vars\\.FALLBACK_RUNNERS[[:space:]]*\\}\\}\$"
 
 violations=0
 while IFS= read -r file; do
@@ -99,7 +99,7 @@ while IFS= read -r file; do
   while IFS=: read -r sline svalue; do
     svalue=${svalue%%[[:space:]]#*}; svalue=${svalue%"${svalue##*[![:space:]]}"}
     [[ $svalue =~ $signing_ok_re ]] && continue
-    echo "::error file=${file},line=${sline}::A job that holds a signing secret must run on \${{ vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }} (an internal-network job leads with vars.GITOPS_RUNNERS or vars.RELEASE_SUMMARY_RUNNERS): ${svalue}"
+    echo "::error file=${file},line=${sline}::A job that holds a signing secret must run on \${{ vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }} (an internal-network job leads with vars.GITOPS_RUNNERS): ${svalue}"
     violations=$((violations + 1))
   done < <(re=$signing_re awk '
     function flush() { if (hit && ro != "") print ro; hit = 0; ro = "" }
