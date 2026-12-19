@@ -89,9 +89,26 @@ runs_on_problem() {
   [[ $(printf '%s' "$last" | tr '[:lower:]' '[:upper:]') =~ $fallback_re ]] || echo "the chain does not end in vars.FALLBACK_RUNNERS"
 }
 
+signing_re="secrets(\\.|\\[[[:space:]]*[\"'])($(grep -v '^#' "$(dirname "$0")/signing-secrets.txt" | paste -sd'|'))([^A-Za-z0-9_]|\$)"
+signing_ok_re="^\\\$\\{\\{[[:space:]]*(vars\\.(GITOPS|RELEASE_SUMMARY)_RUNNERS[[:space:]]*\\|\\|[[:space:]]*)?vars\\.RELEASE_RUNNERS[[:space:]]*\\|\\|[[:space:]]*vars\\.FALLBACK_RUNNERS[[:space:]]*\\}\\}\$"
+
 violations=0
 while IFS= read -r file; do
   [ -f "$file" ] || continue
+  # A job that references a signing secret runs on GitHub-hosted runners, never on Blacksmith.
+  while IFS=: read -r sline svalue; do
+    svalue=${svalue%%[[:space:]]#*}; svalue=${svalue#"${svalue%%[![:space:]]*}"}; svalue=${svalue%"${svalue##*[![:space:]]}"}
+    [[ $svalue =~ $signing_ok_re ]] && continue
+    echo "::error file=${file},line=${sline}::A job that holds a signing secret must run on \${{ vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }} (an internal-network job leads with vars.GITOPS_RUNNERS or vars.RELEASE_SUMMARY_RUNNERS): ${svalue}"
+    violations=$((violations + 1))
+  done < <(re=$signing_re awk '
+    function flush() { if (hit && ro != "") print ro; hit = 0; ro = "" }
+    /^jobs:/ { injobs = 1; next }
+    /^[^[:space:]#]/ { flush(); injobs = 0 }
+    injobs && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ { flush() }
+    injobs && /^    runs-on:/ { v = $0; sub(/^    runs-on:[[:space:]]*/, "", v); ro = NR ":" v }
+    injobs && tolower($0) ~ tolower(ENVIRON["re"]) { hit = 1 }
+    END { flush() }' "$file")
   line_num=0
   with_indent=-1
   while IFS= read -r line || [ -n "$line" ]; do

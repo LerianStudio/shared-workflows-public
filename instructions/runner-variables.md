@@ -17,6 +17,7 @@ Changing org variables must move every Lerian CI job in minutes. A literal label
 - No literal label, not even as the last fallback. No `inputs.*`.
 - No `runner_type` / `*_runner_type` passed to a shared workflow. They are deprecated and ignored.
 - Exceptions: a `[self-hosted, …]` array and `${{ matrix.* }}`. Jobs that need the internal network read their own variable (`GITOPS_RUNNERS`, `DEPLOYED_ENV_RUNNERS`, `UNGOLIANT_RUNNERS`), never a literal label.
+- A job that references a signing secret (bot GPG key, ruleset-bypass App key; names in `src/lint/runner-labels/signing-secrets.txt`) never lands on Blacksmith: `runs-on` is exactly `${{ vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }}`, or `${{ vars.GITOPS_RUNNERS || vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }}` (likewise `RELEASE_SUMMARY_RUNNERS`) when it must reach the internal network.
 - A light job (notification, change detection, gate, PR metadata check, summary, maintenance) puts `(github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS)` right before `vars.GENERAL_RUNNERS`, so it can move to a smaller runner without moving the rest. The condition keeps public repositories off that pool even when `PUBLIC_RUNNERS` is unset.
 - A chain may start with `(github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS)` so public repositories run on their own variable. The shared workflows do this on every non-self-hosted job.
 
