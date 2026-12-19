@@ -78,9 +78,12 @@ expect escaped-backslash-before-quote 0 '    runs-on: ["a\\", self-hosted]'
 signing_job() { printf 'jobs:\n  sign:\n    runs-on: %s\n    steps:\n      - run: echo\n        env:\n          KEY: %s\n' "$1" "$2"; }
 expect signing-on-general-chain 1 "$(signing_job '${{ vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}' '${{ secrets.LERIAN_CI_CD_USER_GPG_KEY }}')"
 expect signing-release-form 0 "$(signing_job '${{ vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }}' '${{ secrets.APP_PRIVATE_KEY }}')"
-expect signing-internal-form 0 "$(signing_job '${{ vars.GITOPS_RUNNERS || vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }}' "\${{ secrets['GPG_KEY'] }}")"
+expect signing-internal-form 0 "$(signing_job '${{ vars.GITOPS_RUNNERS || vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }}' '${{ secrets.GPG_KEY }}')"
 expect signing-lowercase-secret 1 "$(signing_job '${{ vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}' '${{ secrets.gpg_key }}')"
-expect signing-internal-without-release 1 "$(signing_job '${{ vars.GITOPS_RUNNERS || vars.FALLBACK_RUNNERS }}' '${{ secrets.GPG_KEY }}')"
+expect signing-internal-without-release 1 "$(signing_job '${{ vars.GITOPS_RUNNERS || vars.FALLBACK_RUNNERS }}' "\${{ secrets['GPG_KEY'] }}")"
+expect signing-job-before-commented-header 0 "$(signing_job '${{ vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }}' '${{ secrets.GPG_KEY }}')
+  b: # x
+    runs-on: \${{ vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}"
 expect other-secret-general-chain 0 "$(signing_job '${{ vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}' '${{ secrets.GPG_KEY_OTHER }}')"
 
 if [ "$failures" -gt 0 ]; then

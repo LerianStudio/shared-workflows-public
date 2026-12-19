@@ -61,7 +61,7 @@ Organization variables. Their values change over time, so this guide lists only 
 | `PUBLISH_RUNNERS` | Release publish jobs |
 | `SECURITY_SCAN_RUNNERS` | Security scans |
 | `TEST_RUNNERS` | Test jobs |
-| `RELEASE_RUNNERS` | The release job of `helm-chart-release.yml` and the chart repositories' own release workflows (GPG key and an App token that bypasses the ruleset): GitHub-hosted, never Blacksmith |
+| `RELEASE_RUNNERS` | Every job that holds a signing secret (bot GPG key, ruleset-bypass App key), `helm-chart-release.yml` and the chart repositories' own release workflows included: never Blacksmith |
 | `DIGGER_RUNNERS` | Not read by the shared workflows; used by `lerian-infrastructure`'s Digger workflow |
 
 A job variable applies to every repository: change it only when that kind of job needs another runner organization-wide. See [Runner variables](../README.md#runner-variables).
@@ -130,7 +130,7 @@ It prints nothing once every job resolves through org variables. To keep it that
 
 Set each variable that holds the runner being left to the target label. Every variable in the table above except the three internal-network ones, `FALLBACK_RUNNERS`, `DIGGER_RUNNERS` and `RELEASE_RUNNERS`, and except `PUBLIC_RUNNERS` when the target is self-hosted. A variable cannot reference another one, so each must be changed. No PR.
 
-`FALLBACK_RUNNERS` is the safety net at the end of every chain, public repositories' included, so it stays on Blacksmith, and `PUBLIC_RUNNERS` never names a self-hosted runner either. `DIGGER_RUNNERS` (Terraform with the AWS admin credential) and `RELEASE_RUNNERS` (chart signing) never name a Blacksmith label; keep both set, since an unset one falls to `FALLBACK_RUNNERS`. Leave the internal-network variables (`GITOPS_RUNNERS`, `DEPLOYED_ENV_RUNNERS`, `UNGOLIANT_RUNNERS`) alone: those jobs need the internal network and must never run on Blacksmith, so keep each variable set (`gitops-chart-update.yml` reads `GITOPS_RUNNERS || FALLBACK_RUNNERS`).
+`FALLBACK_RUNNERS` is the safety net at the end of every chain, public repositories' included, so it stays on Blacksmith, and `PUBLIC_RUNNERS` never names a self-hosted runner either. `DIGGER_RUNNERS` (Terraform with the AWS admin credential) and `RELEASE_RUNNERS` (every job holding a signing secret) never name a Blacksmith label; keep both set, since an unset one falls to `FALLBACK_RUNNERS`. Leave the internal-network variables (`GITOPS_RUNNERS`, `DEPLOYED_ENV_RUNNERS`, `UNGOLIANT_RUNNERS`) alone: those jobs need the internal network and must never run on Blacksmith, so keep each variable set (`gitops-chart-update.yml` reads `GITOPS_RUNNERS || RELEASE_RUNNERS || FALLBACK_RUNNERS`).
 
 ## Reference
 
