@@ -27,7 +27,7 @@ Where a job runs: our own nodes, or Blacksmith. GitHub-hosted is an opt-in, neve
 | Label | Kind | Where it runs | Notes |
 |---|---|---|---|
 | `blacksmith-{2,4,8,16}vcpu-ubuntu-2404` | Blacksmith | Blacksmith | The default. The labels stay in `.github/actionlint.yml` |
-| Our nodes (pool and owner runners) | Self-hosted | Lerian infrastructure | Internal kinds that need the internal network (ArgoCD, the deployed environments, anacleto over Tailscale) read their own variable. Never from a public repository |
+| `lerian-<size>-ubuntu-2404` (pool) and owner runners | Self-hosted | Lerian infrastructure | Internal kinds that need the internal network (ArgoCD, the deployed environments, anacleto over Tailscale) read their own variable and run only the workflows their runner group admits |
 | `ubuntu-24.04` | GitHub-hosted | GitHub | Opt-in only. 2 vCPU on private repositories, billed per minute; free on public ones |
 
 `go-ci` also runs its test matrix on GitHub-hosted macOS and Windows runners, built from its `operating_systems` input.
@@ -129,7 +129,7 @@ It prints nothing once every job resolves through org variables. To keep it that
 
 Set each variable that holds the runner being left to the target label. Every variable in the table above except the three internal-network ones. A variable cannot reference another one, so each must be changed. No PR.
 
-`FALLBACK_RUNNERS` is the safety net at the end of every chain: keep it on our nodes or Blacksmith. Leave the internal-network variables (`GITOPS_RUNNERS`, `DEPLOYED_ENV_RUNNERS`, `UNGOLIANT_RUNNERS`) alone: those jobs need the internal network and never fall to Blacksmith.
+`FALLBACK_RUNNERS` is the safety net at the end of every chain: keep it on our nodes or Blacksmith. Leave the internal-network variables (`GITOPS_RUNNERS`, `DEPLOYED_ENV_RUNNERS`, `UNGOLIANT_RUNNERS`) alone: those jobs need the internal network and must never run on Blacksmith, so keep each variable set (`gitops-chart-update.yml` reads `GITOPS_RUNNERS || FALLBACK_RUNNERS`).
 
 ## Reference
 

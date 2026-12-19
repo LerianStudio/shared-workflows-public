@@ -31,9 +31,9 @@ expect input-only 1 "    runs-on: \${{ inputs.runner_type }}"
 expect no-fallback 1 "    runs-on: \${{ vars.GENERAL_RUNNERS }}"
 expect fallback-not-last 1 "    runs-on: \${{ vars.FALLBACK_RUNNERS || vars.GENERAL_RUNNERS }}"
 expect private-only-term 0 "    runs-on: \${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}"
-expect private-only-term-literal 1 "    runs-on: \${{ (github.event.repository.visibility != 'public' && 'proxmox') || vars.FALLBACK_RUNNERS }}"
+expect private-only-term-literal 1 "    runs-on: \${{ (github.event.repository.visibility != 'public' && 'internal-pool') || vars.FALLBACK_RUNNERS }}"
 expect private-only-term-last 1 "    runs-on: \${{ vars.GENERAL_RUNNERS || (github.event.repository.visibility != 'public' && vars.FALLBACK_RUNNERS) }}"
-expect self-hosted-literal-fallback 1 "    runs-on: \${{ vars.GITOPS_RUNNERS || 'eveo-lxc-runners' }}"
+expect self-hosted-literal-fallback 1 "    runs-on: \${{ vars.GITOPS_RUNNERS || 'custom-pool' }}"
 expect job-input-value 1 '    with:
       test_runner_type: blacksmith-16vcpu-ubuntu-2404'
 expect job-input-variable 1 "    with:
@@ -57,7 +57,8 @@ expect variable-chain 0 "    runs-on: \${{ vars.GENERAL_RUNNERS || vars.FALLBACK
 expect job-variable-chain 0 "    runs-on: \${{ vars.TEST_RUNNERS || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }} # tests"
 expect indexed-variable-chain 0 "    runs-on: \${{ vars['GENERAL_RUNNERS'] || vars['FALLBACK_RUNNERS'] }}"
 expect matrix 0 "    runs-on: \${{ matrix.os }}"
-expect eveo-label 1 '    runs-on: eveo-lxc-runners'
+expect bare-self-hosted 1 '    runs-on: self-hosted'
+expect custom-label 1 '    runs-on: custom-pool'
 expect self-hosted-array 0 '    runs-on: [self-hosted, linux]'
 expect self-hosted-array-with-matrix 0 "    runs-on: [self-hosted, internal-readonly, \"\${{ matrix.verifier }}\"]"
 expect quoted-self-hosted-inside-expression 1 "    runs-on: [\"\${{ inputs.x || 'a,self-hosted,b' }}\", linux]"

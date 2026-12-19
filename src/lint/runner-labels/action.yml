@@ -7,11 +7,11 @@ inputs:
     required: false
     default: ""
   self-hosted-pattern:
-    description: Deprecated, ignored. Only a `self-hosted` array member and `${{ matrix.* }}` may stay literal.
+    description: Deprecated, ignored.
     required: false
     default: ""
   label-pattern:
-    description: Deprecated, ignored. Every literal label other than a self-hosted one fails now.
+    description: Deprecated, ignored.
     required: false
     default: ""
 
