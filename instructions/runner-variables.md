@@ -127,9 +127,9 @@ It prints nothing once every job resolves through org variables. To keep it that
 
 ## Switching runners
 
-Set each variable that holds the runner being left to the target label. Every variable in the table above except the three internal-network ones and `FALLBACK_RUNNERS`, and except `PUBLIC_RUNNERS` when the target is self-hosted. A variable cannot reference another one, so each must be changed. No PR.
+Set each variable that holds the runner being left to the target label. Every variable in the table above except the three internal-network ones, `FALLBACK_RUNNERS` and `DIGGER_RUNNERS`, and except `PUBLIC_RUNNERS` when the target is self-hosted. A variable cannot reference another one, so each must be changed. No PR.
 
-`FALLBACK_RUNNERS` is the safety net at the end of every chain, public repositories' included, so it stays on Blacksmith, and `PUBLIC_RUNNERS` never names a self-hosted runner either. Leave the internal-network variables (`GITOPS_RUNNERS`, `DEPLOYED_ENV_RUNNERS`, `UNGOLIANT_RUNNERS`) alone: those jobs need the internal network and must never run on Blacksmith, so keep each variable set (`gitops-chart-update.yml` reads `GITOPS_RUNNERS || FALLBACK_RUNNERS`).
+`FALLBACK_RUNNERS` is the safety net at the end of every chain, public repositories' included, so it stays on Blacksmith, and `PUBLIC_RUNNERS` never names a self-hosted runner either. `DIGGER_RUNNERS` (Terraform with the AWS admin credential) never names a Blacksmith label. Leave the internal-network variables (`GITOPS_RUNNERS`, `DEPLOYED_ENV_RUNNERS`, `UNGOLIANT_RUNNERS`) alone: those jobs need the internal network and must never run on Blacksmith, so keep each variable set (`gitops-chart-update.yml` reads `GITOPS_RUNNERS || FALLBACK_RUNNERS`).
 
 ## Reference
 
