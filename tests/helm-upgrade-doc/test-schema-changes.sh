@@ -627,6 +627,11 @@ check "propertyNames lifted, property b not {}: neutral" bf_o nv_pnot "${nko}"$'
 write nv_add '{"properties":{"cm":{"propertyNames":{"enum":["A","X"]},"properties":{"X":{"not":{}}}}}}'
 check "added name declared as not {}: neutral" ak_po nv_add "${nk}"$'\n- Keys the schema now declares: `cm.X`'
 
+for nvp in '{"anyOf":[false]}' '{"oneOf":[false]}' '{"enum":[]}' '{"allOf":[{"not":{}}]}'; do
+  write nv_add2 '{"properties":{"cm":{"propertyNames":{"enum":["A","X"]},"properties":{"X":'"${nvp}"'}}}}'
+  check "added name declared as ${nvp}: neutral" ak_po nv_add2 "${nk}"$'\n- Keys the schema now declares: `cm.X`'
+done
+
 # Invalid JSON exits non-zero.
 write bad '{not json'
 n=$((n + 1))

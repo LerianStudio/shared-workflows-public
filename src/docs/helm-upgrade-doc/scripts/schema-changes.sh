@@ -209,10 +209,15 @@ jq -rn \
   # No name and no pattern could be read from the propertyNames rule.
   def unreadable: (.bad // false) or ((.names | length) == 0 and (.patterns | length) == 0);
 
-  # True when a schema rejects every value: false, a `not` that holds {} or true, or a false allOf member.
+  # True when a schema rejects every value: false, an empty enum, a `not` that holds {} or true, an allOf
+  # with a member that rejects every value, or a non-empty anyOf or oneOf whose members all do.
   def never_valid:
     . == false
-    or ((type == "object") and ((.not? == {}) or (.not? == true) or any((.allOf? | arrays | .[]); . == false)));
+    or ((type == "object") and (
+      (.not? == {}) or (.not? == true)
+      or ((.enum? | type) == "array" and (.enum | length) == 0)
+      or any((.allOf? | arrays | .[]); never_valid)
+      or any(("anyOf", "oneOf") as $kw | .[$kw]? | arrays | select(length > 0); all(.[]; never_valid))));
 
   # { "<values path>": {pnames, apf, apc, apsets, uef, mp0, oth} }: pnames when a block carries a
   # propertyNames keyword of any kind (an object, false...), apf when it sets additionalProperties to
@@ -237,9 +242,9 @@ jq -rn \
             | (if ($node | has("unevaluatedProperties")) and $node.unevaluatedProperties == false and (($p + ["unevaluatedProperties"]) | is_name | not) then .[$k].uef = true else . end)
             | (if ($node | has("maxProperties")) and $node.maxProperties == 0 and (($p + ["maxProperties"]) | is_name | not) then .[$k].mp0 = true else . end)
             | (if (($node | has("not")) and (($p + ["not"]) | is_name | not))
-                or any(("then", "else") as $kw | select(($p + [$kw]) | is_name | not) | $node[$kw]?; . == false)
-                or any(($node.allOf? | arrays | .[]); . == false)
-                or any(("anyOf", "oneOf") as $kw | $node[$kw]? | arrays | select(length > 0); all(.[]; . == false))
+                or any(("then", "else") as $kw | select(($p + [$kw]) | is_name | not) | $node[$kw]?; never_valid)
+                or any(($node.allOf? | arrays | .[]); never_valid)
+                or any(("anyOf", "oneOf") as $kw | $node[$kw]? | arrays | select(length > 0); all(.[]; never_valid))
                 or (($node | has("const")) and (($p + ["const"]) | is_name | not))
                 or ((($node.enum? // null) | type) == "array" and (($p + ["enum"]) | is_name | not))
                 or (($node | has("type")) and (($p + ["type"]) | is_name | not)
