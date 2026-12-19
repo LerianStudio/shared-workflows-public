@@ -609,6 +609,11 @@ write pfalse_apf '{"properties":{"o":{"properties":{"a":{},"b":false},"additiona
 write pfalse_open '{"properties":{"o":{"properties":{"a":{},"b":false}}}}'
 check "additionalProperties false lifted next to a false property: still named" pfalse_apf pfalse_open '- `o` now accepts keys its schema does not declare'
 
+write cst_o '{"properties":{"o":{"type":"array","items":{"properties":{"a":{}},"additionalProperties":false}}}}'
+write cst_n '{"properties":{"o":{"type":"array","prefixItems":[{"const":{"a":1}}],"items":false}}}'
+check "additionalProperties false lifted to a const item: neutral" cst_o cst_n '- `o[]` changed the rule for which key names it accepts (see the raw diff)
+- Keys the schema no longer declares: `o[].a`'
+
 # Invalid JSON exits non-zero.
 write bad '{not json'
 n=$((n + 1))
