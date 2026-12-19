@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
 # Fails on a runner that org variables alone cannot move.
 #   FILES                comma-separated files to check (empty = every workflow and action.yml)
-#   SELF_HOSTED_PATTERN  extended regex for self-hosted labels, which stay literal
 set -uo pipefail
-
-SELF_HOSTED_PATTERN=${SELF_HOSTED_PATTERN:-^(eveo-|self-hosted)}
 
 if [ -n "${FILES:-}" ]; then
   files=$(printf '%s\n' "$FILES" | tr ',' '\n' | sed '/^$/d')
@@ -67,7 +64,6 @@ runs_on_problem() {
   local -a terms
   value=${value%\"}; value=${value#\"}; value=${value%\'}; value=${value#\'}
 
-  if [[ $value =~ $SELF_HOSTED_PATTERN ]]; then return; fi
   if [[ $value == \[* ]]; then
     array_problem "$value"; return
   fi
@@ -120,7 +116,7 @@ while IFS= read -r file; do
     if [ "$key" = "runs-on" ]; then
       problem=$(runs_on_problem "$value")
       [ -z "$problem" ] && continue
-      echo "::error file=${file},line=${line_num}::Runner not resolved through org variables (${problem}): ${value}. Use \${{ vars.<SIZE>_RUNNERS || vars.FALLBACK_RUNNERS }}."
+      echo "::error file=${file},line=${line_num}::Runner not resolved through org variables (${problem}): ${value}. Use \${{ vars.<SIZE>_RUNNERS || vars.FALLBACK_RUNNERS }}; a job that needs the internal network uses its own variable (GITOPS_RUNNERS, DEPLOYED_ENV_RUNNERS, UNGOLIANT_RUNNERS)."
     elif [ "$with_indent" -ge 0 ]; then
       echo "::error file=${file},line=${line_num}::${key} is deprecated and ignored: remove it, the runner comes from org variables."
     else
