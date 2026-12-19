@@ -15,8 +15,8 @@ set -euo pipefail
 #   - a `propertyNames` restriction introduced or lifted ("no longer restricts" only when the new block
 #     has no `propertyNames`, no `additionalProperties: false` in any position, no
 #     `unevaluatedProperties: false`, no `maxProperties: 0` and no other shape that can reject a key:
-#     a `not`, a `const` or `enum` on the block, a false `then`, `else` or allOf member, an anyOf or
-#     oneOf of only false members, a `type` without "object", a false subschema under properties, patternProperties or
+#     a `not`, a `const` or `enum` on the block, a `then`, `else` or allOf member that rejects every
+#     value (false, `not: {}`, `enum: []`...), a non-empty anyOf or oneOf whose members all do, a `type` without "object", a false subschema under properties, patternProperties or
 #     dependentSchemas, an additionalProperties or unevaluatedProperties that holds a `not`; otherwise
 #     the neutral line); a
 #     `propertyNames` rule whose names and patterns cannot be read is reported only as changed. JSON
@@ -224,10 +224,11 @@ jq -rn \
   # false, in any position (conditional too), apc when that one sits under a conditional, apsets the
   # keys declared under `properties` next to each unconditional additionalProperties false, uef for
   # unevaluatedProperties false, mp0 for maxProperties 0, pfalse the keys declared under `properties`
-  # with a schema that rejects every value (false, `not: {}`, a false allOf member; each of them rejects
+  # with a schema that rejects every value (never_valid: false, `not: {}`, `enum: []`...; each of them rejects
   # that one key), and oth for any other shape that can reject an
   # undeclared key: a `not`, a `const` or `enum` (a fixed list of values), a `then` or `else` that is
-  # false, a false allOf member, an anyOf or oneOf whose members are all false, a `type` without "object",
+  # never valid (see never_valid), an allOf member that is never valid, a non-empty anyOf or oneOf whose
+  # members are all never valid, a `type` without "object",
   # a false subschema under patternProperties,
   # dependentSchemas or dependencies, and an additionalProperties or unevaluatedProperties that holds
   # a `not`. The root is a block like any other.
