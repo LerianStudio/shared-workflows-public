@@ -15,7 +15,8 @@ Fails on a runner that org variables alone cannot move. Changing `GENERAL_RUNNER
 | The same chain led by the public-repository term | `runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) \|\| vars.GENERAL_RUNNERS \|\| vars.FALLBACK_RUNNERS }}` | ✅ only this exact condition, with a variable |
 | A term inside the chain skipped for public repositories | `(github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) \|\| vars.GENERAL_RUNNERS \|\| vars.FALLBACK_RUNNERS` | ✅ only this exact condition, with a variable; never as the last term |
 | A matrix reference | `runs-on: ${{ matrix.os }}` | ✅ |
-| A self-hosted label | `runs-on: eveo-lxc-runners`, `runs-on: [self-hosted, linux]` | ✅ stays literal |
+| A `self-hosted` array | `runs-on: [self-hosted, linux]` | ✅ stays literal |
+| A literal self-hosted label | `runs-on: eveo-lxc-runners` | ❌ error, use the job variable |
 | A literal label | `runs-on: blacksmith-4vcpu-ubuntu-2404`, `runs-on: ubuntu-latest` | ❌ error |
 | A literal inside the chain | `runs-on: ${{ vars.GENERAL_RUNNERS \|\| 'blacksmith-4vcpu-ubuntu-2404' }}` | ❌ error |
 | An input inside the chain | `runs-on: ${{ inputs.runner_type }}` | ❌ error |
@@ -32,7 +33,7 @@ Variables may be written `vars.X` or `vars['X']`, with spaces inside the bracket
 | Input | Description | Required | Default |
 |-------|-------------|----------|---------|
 | `files` | Comma-separated list of workflow/composite files to check (empty = every `.github/workflows/*.yml` and `action.yml` in the repository) | No | `""` |
-| `self-hosted-pattern` | Extended regex for self-hosted runner labels, which may stay literal | No | `^(eveo-\|self-hosted)` |
+| `self-hosted-pattern` | Deprecated, ignored. Only a `self-hosted` array member and `${{ matrix.* }}` may stay literal. | No | `""` |
 | `label-pattern` | Deprecated, ignored. Every literal label other than a self-hosted one fails now. | No | `""` |
 
 ## Usage

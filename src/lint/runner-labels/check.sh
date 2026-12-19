@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
 # Fails on a runner that org variables alone cannot move.
 #   FILES                comma-separated files to check (empty = every workflow and action.yml)
-#   SELF_HOSTED_PATTERN  extended regex for self-hosted labels, which stay literal
 set -uo pipefail
-
-SELF_HOSTED_PATTERN=${SELF_HOSTED_PATTERN:-^(eveo-|self-hosted)}
 
 if [ -n "${FILES:-}" ]; then
   files=$(printf '%s\n' "$FILES" | tr ',' '\n' | sed '/^$/d')
@@ -67,7 +64,6 @@ runs_on_problem() {
   local -a terms
   value=${value%\"}; value=${value#\"}; value=${value%\'}; value=${value#\'}
 
-  if [[ $value =~ $SELF_HOSTED_PATTERN ]]; then return; fi
   if [[ $value == \[* ]]; then
     array_problem "$value"; return
   fi

@@ -16,21 +16,19 @@ Changing org variables must move every Lerian CI job in minutes. A literal label
 - `runs-on` is an expression made only of `vars.*`, ending in `vars.FALLBACK_RUNNERS`.
 - No literal label, not even as the last fallback. No `inputs.*`.
 - No `runner_type` / `*_runner_type` passed to a shared workflow. They are deprecated and ignored.
-- Exceptions: self-hosted labels (`eveo-*`, `[self-hosted, …]`) and `${{ matrix.* }}`.
+- Exceptions: a `[self-hosted, …]` array and `${{ matrix.* }}`. Jobs that need the internal network read their own variable (`GITOPS_RUNNERS`, `DEPLOYED_ENV_RUNNERS`, `UNGOLIANT_RUNNERS`), never a literal label.
 - A light job (notification, change detection, gate, PR metadata check, summary, maintenance) puts `(github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS)` right before `vars.GENERAL_RUNNERS`, so it can move to a smaller runner without moving the rest. The condition keeps public repositories off that pool even when `PUBLIC_RUNNERS` is unset.
 - A chain may start with `(github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS)` so public repositories run on their own variable. The shared workflows do this on every non-self-hosted job.
 
 ## Runner types
 
-The runner labels available to Lerian repositories today:
+Where a job runs: our own nodes, or Blacksmith. GitHub-hosted is an opt-in, never the default. The labels behind the variables today:
 
 | Label | Kind | Where it runs | Notes |
 |---|---|---|---|
-| `ubuntu-24.04` | GitHub-hosted | GitHub | 2 vCPU on private repositories, billed per minute; free on public ones. The only kind a public repository may use |
-| `proxmox` | Self-hosted, Linux x64 | Proxmox VMs (`gh-runner-proxmox-ubuntu-x64-*`), runner group `default` | Never from a public repository |
-| `eveo-lxc-runners` | Self-hosted | Eveo LXC containers | Reaches ArgoCD and the deployed environments. Never from a public repository |
-| `eveo-anacleto-lxc-runners` | Self-hosted | Eveo LXC containers | Reaches anacleto over Tailscale. Never from a public repository |
-| `blacksmith-{2,4,8,16}vcpu-ubuntu-2404` | Blacksmith | Blacksmith | The labels stay in `.github/actionlint.yml` |
+| `blacksmith-{2,4,8,16}vcpu-ubuntu-2404` | Blacksmith | Blacksmith | The default. The labels stay in `.github/actionlint.yml` |
+| Our nodes (pool and owner runners) | Self-hosted | Lerian infrastructure | Internal kinds that need the internal network (ArgoCD, the deployed environments, anacleto over Tailscale) read their own variable. Never from a public repository |
+| `ubuntu-24.04` | GitHub-hosted | GitHub | Opt-in only. 2 vCPU on private repositories, billed per minute; free on public ones |
 
 `go-ci` also runs its test matrix on GitHub-hosted macOS and Windows runners, built from its `operating_systems` input.
 
@@ -129,9 +127,9 @@ It prints nothing once every job resolves through org variables. To keep it that
 
 ## Switching runners
 
-Set each variable that holds the runner being left to the target label. Every variable in the table above except the three Eveo ones. A variable cannot reference another one, so each must be changed. No PR.
+Set each variable that holds the runner being left to the target label. Every variable in the table above except the three internal-network ones. A variable cannot reference another one, so each must be changed. No PR.
 
-`FALLBACK_RUNNERS` is the safety net at the end of every chain: keep it on a GitHub-hosted runner, which depends on no infrastructure of ours. Leave the Eveo variables (`GITOPS_RUNNERS`, `DEPLOYED_ENV_RUNNERS`, `UNGOLIANT_RUNNERS`) alone: those jobs need the Eveo network.
+`FALLBACK_RUNNERS` is the safety net at the end of every chain: keep it on our nodes or Blacksmith. Leave the internal-network variables (`GITOPS_RUNNERS`, `DEPLOYED_ENV_RUNNERS`, `UNGOLIANT_RUNNERS`) alone: those jobs need the internal network and never fall to Blacksmith.
 
 ## Reference
 

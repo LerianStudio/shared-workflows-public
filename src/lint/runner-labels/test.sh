@@ -57,7 +57,7 @@ expect variable-chain 0 "    runs-on: \${{ vars.GENERAL_RUNNERS || vars.FALLBACK
 expect job-variable-chain 0 "    runs-on: \${{ vars.TEST_RUNNERS || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }} # tests"
 expect indexed-variable-chain 0 "    runs-on: \${{ vars['GENERAL_RUNNERS'] || vars['FALLBACK_RUNNERS'] }}"
 expect matrix 0 "    runs-on: \${{ matrix.os }}"
-expect self-hosted-label 0 '    runs-on: eveo-lxc-runners'
+expect eveo-label 1 '    runs-on: eveo-lxc-runners'
 expect self-hosted-array 0 '    runs-on: [self-hosted, linux]'
 expect self-hosted-array-with-matrix 0 "    runs-on: [self-hosted, internal-readonly, \"\${{ matrix.verifier }}\"]"
 expect quoted-self-hosted-inside-expression 1 "    runs-on: [\"\${{ inputs.x || 'a,self-hosted,b' }}\", linux]"

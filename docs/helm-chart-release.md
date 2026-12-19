@@ -240,7 +240,7 @@ The release commit and tag are pushed with the App token, not the job token.
 
 ## Runner
 
-The release job holds the GPG key and an App token that bypasses the branch ruleset, so it runs on `RELEASE_RUNNERS` (GitHub-hosted), then `FALLBACK_RUNNERS`. The detect and collect jobs use `PUBLIC_RUNNERS` in a public repository, then `GENERAL_RUNNERS`, then `FALLBACK_RUNNERS`. Only the organization variables move them. The legs run one at a time, and every release of a branch shares one concurrency group, so two pushes never race on the same branch.
+The release job holds the GPG key and an App token that bypasses the branch ruleset, so it runs on `RELEASE_RUNNERS`, then `FALLBACK_RUNNERS`. The detect and collect jobs use `PUBLIC_RUNNERS` in a public repository, then `GENERAL_RUNNERS`, then `FALLBACK_RUNNERS`. Only the organization variables move them. The legs run one at a time, and every release of a branch shares one concurrency group, so two pushes never race on the same branch.
 
 ## Notes
 
