@@ -7,11 +7,11 @@ inputs:
     required: false
     default: ""
   self-hosted-pattern:
-    description: Extended regex for self-hosted runner labels, which may stay literal
+    description: Deprecated, ignored.
     required: false
-    default: "^(eveo-|self-hosted)"
+    default: ""
   label-pattern:
-    description: Deprecated, ignored. Every literal label other than a self-hosted one fails now.
+    description: Deprecated, ignored.
     required: false
     default: ""
 
@@ -22,5 +22,4 @@ runs:
       shell: bash
       env:
         FILES: ${{ inputs.files }}
-        SELF_HOSTED_PATTERN: ${{ inputs.self-hosted-pattern }}
       run: bash "$GITHUB_ACTION_PATH/check.sh"
