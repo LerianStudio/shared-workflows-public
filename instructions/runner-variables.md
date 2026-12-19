@@ -30,7 +30,7 @@ Where a job runs: our own nodes, or Blacksmith. GitHub-hosted is an opt-in, neve
 | `lerian-<size>-ubuntu-2404` (pool) and owner runners | Self-hosted | Lerian infrastructure | Internal kinds that need the internal network (ArgoCD, the deployed environments, anacleto over Tailscale) read their own variable and run only the workflows their runner group admits |
 | `ubuntu-24.04` | GitHub-hosted | GitHub | Opt-in only. 2 vCPU on private repositories, billed per minute; free on public ones |
 
-`go-ci` also runs its test matrix on GitHub-hosted runners (`ubuntu-latest`, `macos-latest` and `windows-latest` by default), built from its `operating_systems` input, unless an owner runner resolves.
+`go-ci` also runs its test matrix on GitHub-hosted runners (`ubuntu-latest`, `macos-latest` and `windows-latest` by default), built from its `operating_systems` input, except that its Ubuntu leg moves to an owner runner when one resolves.
 
 ## Variables
 
@@ -127,11 +127,9 @@ It prints nothing once every job resolves through org variables. To keep it that
 
 ## Switching runners
 
-Set each variable that holds the runner being left to the target label. Every variable in the table above except the three internal-network ones. A variable cannot reference another one, so each must be changed. No PR.
+Set each variable that holds the runner being left to the target label. Every variable in the table above except the three internal-network ones, and except `PUBLIC_RUNNERS` and `FALLBACK_RUNNERS` when the target is self-hosted. A variable cannot reference another one, so each must be changed. No PR.
 
-`PUBLIC_RUNNERS`, and the `FALLBACK_RUNNERS` a public repository's chain ends in, never name a self-hosted runner.
-
-`FALLBACK_RUNNERS` is the safety net at the end of every chain: keep it on our nodes or Blacksmith. Leave the internal-network variables (`GITOPS_RUNNERS`, `DEPLOYED_ENV_RUNNERS`, `UNGOLIANT_RUNNERS`) alone: those jobs need the internal network and must never run on Blacksmith, so keep each variable set (`gitops-chart-update.yml` reads `GITOPS_RUNNERS || FALLBACK_RUNNERS`).
+`FALLBACK_RUNNERS` is the safety net at the end of every chain, public repositories' included, so it stays on Blacksmith, and `PUBLIC_RUNNERS` never names a self-hosted runner either. Leave the internal-network variables (`GITOPS_RUNNERS`, `DEPLOYED_ENV_RUNNERS`, `UNGOLIANT_RUNNERS`) alone: those jobs need the internal network and must never run on Blacksmith, so keep each variable set (`gitops-chart-update.yml` reads `GITOPS_RUNNERS || FALLBACK_RUNNERS`).
 
 ## Reference
 
