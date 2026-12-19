@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.36.4](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.4)
+
+🛠️ Fixes:
+- The schema summary in Helm upgrade guides no longer prints a false "no longer restricts", "now accepts keys" or "now accepts: X" line for root key rules, conditional key limits or combined `propertyNames` rules. It now prints a neutral line that points you to the raw diff. (#134, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.36.3...v1.36.4)
+
+---
+
 ## [1.36.3](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.3)
 
 🛠️ Fixes:
