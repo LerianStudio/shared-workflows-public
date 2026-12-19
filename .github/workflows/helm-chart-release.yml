@@ -366,7 +366,7 @@ jobs:
       # Without a queue GitHub keeps one pending run and cancels the one before it,
       # and nothing re-releases that chart: detection reads only each push's diff.
       queue: max
-    # Own variable, not the shared job pools: this job holds the GPG signing key and the App
+    # GitHub-hosted, not Blacksmith: this job holds the GPG signing key and the App
     # token that bypasses the branch ruleset. RELEASE_RUNNERS moves it without
     # editing this file.
     runs-on: ${{ vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }}
