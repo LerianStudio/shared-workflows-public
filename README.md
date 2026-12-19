@@ -54,9 +54,9 @@ Runners are chosen only by organization variables, so moving CI to another runne
 
 Light jobs are the ones that need little CPU: notifications, change detection, gates and verdicts, PR metadata checks (title, description, labels, size, breaking-change guard), summaries and reports, and maintenance (stale, labels, branch and run cleanup).
 
-The caller's organization must define `GENERAL_RUNNERS` or `FALLBACK_RUNNERS` (LerianStudio defines both). A caller with neither gets an empty `runs-on` and the job is refused. The same applies to the `runs-on` examples in the composite READMEs.
+Non-signing jobs need `GENERAL_RUNNERS` or `FALLBACK_RUNNERS`; signing jobs need `RELEASE_RUNNERS` or `FALLBACK_RUNNERS`. A caller with neither variable for its chain gets an empty `runs-on` and the job is refused. The same applies to the examples in the composite READMEs. Keep `RELEASE_RUNNERS` set to a non-Blacksmith runner for every signing caller.
 
-This repository's own CI (`self-*` workflows) reads `vars.PUBLIC_RUNNERS || vars.FALLBACK_RUNNERS` and never `GENERAL_RUNNERS`.
+This repository's non-signing CI (`self-*` workflows) reads `vars.PUBLIC_RUNNERS || vars.FALLBACK_RUNNERS`. Its release and tier-promotion signing jobs use `vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS`.
 
 **Public repositories.** Every chain except signing jobs and GitOps starts with `(github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS)`. When the calling repository is public and `PUBLIC_RUNNERS` is set, the job runs there. Otherwise the chain continues as listed. GitHub-hosted runners are free on public repositories, and a public repository must never run on a self-hosted runner. The check reads `visibility`, not `private`, because a payload without `repository` makes `!private` true and would send private repositories to the public runner.
 
