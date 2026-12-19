@@ -209,12 +209,18 @@ jq -rn \
   # No name and no pattern could be read from the propertyNames rule.
   def unreadable: (.bad // false) or ((.names | length) == 0 and (.patterns | length) == 0);
 
+  # True when a schema rejects every value: false, a `not` that holds {} or true, or a false allOf member.
+  def never_valid:
+    . == false
+    or ((type == "object") and ((.not? == {}) or (.not? == true) or any((.allOf? | arrays | .[]); . == false)));
+
   # { "<values path>": {pnames, apf, apc, apsets, uef, mp0, oth} }: pnames when a block carries a
   # propertyNames keyword of any kind (an object, false...), apf when it sets additionalProperties to
   # false, in any position (conditional too), apc when that one sits under a conditional, apsets the
   # keys declared under `properties` next to each unconditional additionalProperties false, uef for
-  # unevaluatedProperties false, mp0 for maxProperties 0, pfalse the keys declared as false under
-  # `properties` (each of them rejects that one key), and oth for any other shape that can reject an
+  # unevaluatedProperties false, mp0 for maxProperties 0, pfalse the keys declared under `properties`
+  # with a schema that rejects every value (false, `not: {}`, a false allOf member; each of them rejects
+  # that one key), and oth for any other shape that can reject an
   # undeclared key: a `not`, a `const` or `enum` (a fixed list of values), a `then` or `else` that is
   # false, a false allOf member, an anyOf or oneOf whose members are all false, a `type` without "object",
   # a false subschema under patternProperties,
@@ -245,7 +251,7 @@ jq -rn \
                     | select(($p + [$kw]) | is_name | not) | $node[$kw] | objects; has("not"))
               then .[$k].oth = true else . end)
             | (if ($node | has("properties")) and (($p + ["properties"]) | is_name | not) then
-                .[$k].pfalse += [$node.properties | objects | to_entries[] | select(.value == false) | .key]
+                .[$k].pfalse += [$node.properties | objects | to_entries[] | select(.value | never_valid) | .key]
               else . end)
           else . end);
 

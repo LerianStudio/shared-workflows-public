@@ -619,8 +619,13 @@ check "propertyNames lifted to if/then false: neutral" bf_o ift_n "${nko}"
 check "additionalProperties false lifted to if/then false: neutral" bf_apf ift_n "${nko}"
 write alf_n '{"properties":{"o":{"allOf":[false]}}}'
 check "propertyNames lifted to allOf false: neutral" bf_o alf_n "${nko}"
-write anf_n '{"properties":{"o":{"anyOf":[false,false]}}}'
-check "propertyNames lifted to anyOf of false members: neutral" bf_o anf_n "${nko}"
+write anyfalse_n '{"properties":{"o":{"anyOf":[false,false]}}}'
+check "propertyNames lifted to anyOf of false members: neutral" bf_o anyfalse_n "${nko}"
+
+write nv_pnot '{"properties":{"o":{"properties":{"b":{"not":{}}}}}}'
+check "propertyNames lifted, property b not {}: neutral" bf_o nv_pnot "${nko}"$'\n- Keys the schema now declares: `o.b`'
+write nv_add '{"properties":{"cm":{"propertyNames":{"enum":["A","X"]},"properties":{"X":{"not":{}}}}}}'
+check "added name declared as not {}: neutral" ak_po nv_add "${nk}"$'\n- Keys the schema now declares: `cm.X`'
 
 # Invalid JSON exits non-zero.
 write bad '{not json'
