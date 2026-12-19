@@ -116,7 +116,7 @@ while IFS= read -r file; do
     if [ "$key" = "runs-on" ]; then
       problem=$(runs_on_problem "$value")
       [ -z "$problem" ] && continue
-      echo "::error file=${file},line=${line_num}::Runner not resolved through org variables (${problem}): ${value}. Use \${{ vars.<SIZE>_RUNNERS || vars.FALLBACK_RUNNERS }}."
+      echo "::error file=${file},line=${line_num}::Runner not resolved through org variables (${problem}): ${value}. Use \${{ vars.<SIZE>_RUNNERS || vars.FALLBACK_RUNNERS }}; a job that needs the internal network uses its own variable (GITOPS_RUNNERS, DEPLOYED_ENV_RUNNERS, UNGOLIANT_RUNNERS)."
     elif [ "$with_indent" -ge 0 ]; then
       echo "::error file=${file},line=${line_num}::${key} is deprecated and ignored: remove it, the runner comes from org variables."
     else

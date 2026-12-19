@@ -89,7 +89,7 @@ jobs:
   chart_update:
     # GITOPS_RUNNERS, not the general pool: the ArgoCD this syncs against
     # resolves to a private address (10.123.10.12) on the on-prem cluster,
-    # which a hosted runner cannot reach — the sync times out after the
+    # which the fallback runner cannot reach — the sync times out after the
     # commit has already landed. gitops-update.yml resolves its runner the
     # same way for the same reason.
     runs-on: ${{ vars.GITOPS_RUNNERS || vars.FALLBACK_RUNNERS }}
@@ -99,7 +99,7 @@ jobs:
       synced: ${{ steps.update.outputs.synced }}
     steps:
       # ----------------- Preflight -----------------
-      # The fallback above is a hosted runner, which cannot reach an ArgoCD on a
+      # The fallback above cannot reach internal-network hosts, such as an ArgoCD on a
       # private address. Without this the run would resolve, gate, commit, and
       # only then time out on the sync — reporting failure over a change that
       # had already landed, which is the worst shape this failure can take.

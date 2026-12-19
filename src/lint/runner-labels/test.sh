@@ -24,6 +24,7 @@ expect() {
 expect literal-runs-on 1 '    runs-on: blacksmith-4vcpu-ubuntu-2404'
 expect quoted-literal-with-comment 1 '    runs-on: "blacksmith-8vcpu-ubuntu-2404" # big'
 expect github-hosted-literal 1 '    runs-on: ubuntu-latest'
+expect eveo-literal 1 '  runs-on: eveo-lxc-runners'
 expect literal-fallback 1 "    runs-on: \${{ vars.GENERAL_RUNNERS || 'blacksmith-4vcpu-ubuntu-2404' }}"
 expect literal-before-variable 1 "    runs-on: \${{ 'blacksmith-4vcpu-ubuntu-2404' || vars.GENERAL_RUNNERS }}"
 expect input-in-chain 1 "    runs-on: \${{ inputs.test_runner_type || vars.TEST_RUNNERS || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}"
