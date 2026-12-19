@@ -15,7 +15,8 @@ set -euo pipefail
 #   - a `propertyNames` restriction introduced or lifted ("no longer restricts" only when the new block
 #     has no `propertyNames`, no `additionalProperties: false` in any position, no
 #     `unevaluatedProperties: false`, no `maxProperties: 0` and no other shape that can reject a key:
-#     a `not`, a `const` or `enum` on the block, a `type` without "object", a false subschema under properties, patternProperties or
+#     a `not`, a `const` or `enum` on the block, a false `then`, `else` or allOf member, an anyOf or
+#     oneOf of only false members, a `type` without "object", a false subschema under properties, patternProperties or
 #     dependentSchemas, an additionalProperties or unevaluatedProperties that holds a `not`; otherwise
 #     the neutral line); a
 #     `propertyNames` rule whose names and patterns cannot be read is reported only as changed. JSON
@@ -214,7 +215,8 @@ jq -rn \
   # keys declared under `properties` next to each unconditional additionalProperties false, uef for
   # unevaluatedProperties false, mp0 for maxProperties 0, pfalse the keys declared as false under
   # `properties` (each of them rejects that one key), and oth for any other shape that can reject an
-  # undeclared key: a `not`, a `const` or `enum` (a fixed list of values), a `type` without "object",
+  # undeclared key: a `not`, a `const` or `enum` (a fixed list of values), a `then` or `else` that is
+  # false, a false allOf member, an anyOf or oneOf whose members are all false, a `type` without "object",
   # a false subschema under patternProperties,
   # dependentSchemas or dependencies, and an additionalProperties or unevaluatedProperties that holds
   # a `not`. The root is a block like any other.
@@ -229,6 +231,9 @@ jq -rn \
             | (if ($node | has("unevaluatedProperties")) and $node.unevaluatedProperties == false and (($p + ["unevaluatedProperties"]) | is_name | not) then .[$k].uef = true else . end)
             | (if ($node | has("maxProperties")) and $node.maxProperties == 0 and (($p + ["maxProperties"]) | is_name | not) then .[$k].mp0 = true else . end)
             | (if (($node | has("not")) and (($p + ["not"]) | is_name | not))
+                or any(("then", "else") as $kw | select(($p + [$kw]) | is_name | not) | $node[$kw]?; . == false)
+                or any(($node.allOf? | arrays | .[]); . == false)
+                or any(("anyOf", "oneOf") as $kw | $node[$kw]? | arrays | select(length > 0); all(.[]; . == false))
                 or (($node | has("const")) and (($p + ["const"]) | is_name | not))
                 or ((($node.enum? // null) | type) == "array" and (($p + ["enum"]) | is_name | not))
                 or (($node | has("type")) and (($p + ["type"]) | is_name | not)

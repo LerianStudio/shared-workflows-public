@@ -614,6 +614,14 @@ write cst_n '{"properties":{"o":{"type":"array","prefixItems":[{"const":{"a":1}}
 check "additionalProperties false lifted to a const item: neutral" cst_o cst_n '- `o[]` changed the rule for which key names it accepts (see the raw diff)
 - Keys the schema no longer declares: `o[].a`'
 
+write ift_n '{"properties":{"o":{"if":{"required":["x"]},"then":false}}}'
+check "propertyNames lifted to if/then false: neutral" bf_o ift_n "${nko}"
+check "additionalProperties false lifted to if/then false: neutral" bf_apf ift_n "${nko}"
+write alf_n '{"properties":{"o":{"allOf":[false]}}}'
+check "propertyNames lifted to allOf false: neutral" bf_o alf_n "${nko}"
+write anf_n '{"properties":{"o":{"anyOf":[false,false]}}}'
+check "propertyNames lifted to anyOf of false members: neutral" bf_o anf_n "${nko}"
+
 # Invalid JSON exits non-zero.
 write bad '{not json'
 n=$((n + 1))
