@@ -49,8 +49,8 @@ set -euo pipefail
 #   - keys added to a `required` array of a block the old schema already had: a release fails
 #     `helm upgrade` unless the chart values.yaml or the release values set them (a release value
 #     of null removes the chart default)
-# A tuple position (items array or prefixItems) maps to `[<n>]`, additionalItems and unevaluatedItems to
-# `[rest]`, unevaluatedProperties to `<any>`; prefixItems and the last three
+# prefixItems, a tuple position of an items array, additionalItems and unevaluatedItems map to `[]`,
+# unevaluatedProperties to `<any>`; all of them
 # apply to only some items or keys, so they count as conditional below.
 # Rules under if/then/else, not, anyOf/oneOf, contains or dependencies are conditional or negated,
 # so `required` and value enums there are not reported (nor is a propertyNames there, which does
@@ -74,36 +74,46 @@ jq -rn \
   --argjson cap 40 \
   --slurpfile o <(read_schema "$old_file") \
   --slurpfile n <(read_schema "$new_file") '
-  # Schema path -> values path: properties.a.properties.b -> a.b, items -> [], a tuple position
-  # (items.<n> or prefixItems.<n>) -> [<n>], additionalItems and unevaluatedItems -> [rest] (they apply
-  # to the items after the tuple, not to every item), additionalProperties and unevaluatedProperties
-  # -> <any>; anyOf/oneOf/allOf (and their index), if/then/else are transparent.
-  def vstep($s):
-    if .idx and ($s | type) == "number" then .out[(.out | length) - 1] |= (.[:-2] + "[\($s)]") | .idx = false
-    elif .idx then .idx = false | vstep($s)
-    elif .take then .out += [$s | tostring] | .take = false
-    elif .skip then .skip = false
-    elif $s == "properties" or $s == "patternProperties" then .take = true
-    elif $s == "anyOf" or $s == "oneOf" or $s == "allOf" then .skip = true
-    elif $s == "items" or $s == "prefixItems" then
-      (if (.out | length) > 0 then .out[(.out | length) - 1] += "[]" else .out = ["[]"] end) | .idx = true
-    elif $s == "additionalItems" or $s == "unevaluatedItems" then
-      (if (.out | length) > 0 then .out[(.out | length) - 1] += "[rest]" else .out = ["[rest]"] end)
-    elif $s == "additionalProperties" or $s == "unevaluatedProperties" then .out += ["<any>"]
-    elif $s == "definitions" or $s == "$defs" then .out = ["#" + $s] | .take = true
-    else . end;
+  # Schema path -> values path: properties.a.properties.b -> a.b, items (also a tuple position
+  # items.<n>), prefixItems (and its index), additionalItems and unevaluatedItems -> [],
+  # additionalProperties and unevaluatedProperties -> <any>; anyOf/oneOf/allOf (and their index),
+  # if/then/else are transparent.
   def vpath:
-    reduce .[] as $s ({out: [], take: false, skip: false, idx: false}; vstep($s))
+    reduce .[] as $s ({out: [], take: false, skip: false, idx: false};
+      if .idx and ($s | type) == "number" then .idx = false
+      else .idx = false
+      | if .take then .out += [$s | tostring] | .take = false
+      elif .skip then .skip = false
+      elif $s == "properties" or $s == "patternProperties" then .take = true
+      elif $s == "anyOf" or $s == "oneOf" or $s == "allOf" then .skip = true
+      elif $s == "items" or $s == "prefixItems" or $s == "additionalItems" or $s == "unevaluatedItems" then
+        (if (.out | length) > 0 then .out[(.out | length) - 1] += "[]" else .out = ["[]"] end)
+        | (if $s == "items" or $s == "prefixItems" then .idx = true else . end)
+      elif $s == "additionalProperties" or $s == "unevaluatedProperties" then .out += ["<any>"]
+      elif $s == "definitions" or $s == "$defs" then .out = ["#" + $s] | .take = true
+      else . end end)
     | .out | join(".");
 
   # True when a schema path goes through a keyword that makes what it holds conditional or negated
   # (if/then/else, not, anyOf/oneOf, contains, dependencies) or that applies to only some items or keys
   # (prefixItems, additionalItems, unevaluatedItems, unevaluatedProperties): a `required` or `enum` there
-  # is not a rule on every value of its values path, so it is not reported.
+  # is not a rule on every value of its values path, so it is not reported. A tuple position (items.<n>)
+  # applies to one item only, so it is conditional too.
   def conditional:
-    (reduce .[] as $s ({take: false, skip: false, c: false};
-      if .take then .take = false
+    (reduce .[] as $s ({take: false, skip: false, itm: false, c: false};
+      if .itm and ($s | type) == "number" then .itm = false | .c = true
+      elif .itm then .itm = false | if $s == "properties" or $s == "patternProperties" or $s == "definitions" or $s == "$defs" then .take = true
+        elif $s == "dependentSchemas" or $s == "dependencies" then .c = true | .take = true
+        elif $s == "anyOf" or $s == "oneOf" then .c = true | .skip = true
+        elif $s == "allOf" then .skip = true
+        elif $s == "prefixItems" then .c = true | .skip = true
+        elif $s == "items" then .itm = true
+        elif $s == "if" or $s == "then" or $s == "else" or $s == "not" or $s == "contains"
+          or $s == "additionalItems" or $s == "unevaluatedItems" or $s == "unevaluatedProperties" then .c = true
+        else . end
+      elif .take then .take = false
       elif .skip then .skip = false
+      elif $s == "items" then .itm = true
       elif $s == "properties" or $s == "patternProperties" or $s == "definitions" or $s == "$defs" then .take = true
       elif $s == "dependentSchemas" or $s == "dependencies" then .c = true | .take = true
       elif $s == "anyOf" or $s == "oneOf" then .c = true | .skip = true
@@ -243,12 +253,9 @@ jq -rn \
   # accepts, no removed name matches a new pattern (the key is still accepted), no added name matches
   # an old pattern (the key was already accepted), and every added name passes the other key limits of
   # the new block (an unconditional additionalProperties false that declares it, and nothing else).
-  # True when the block has a key limit that may reject a key a propertyNames pattern accepts.
-  def pattern_limited($r): ($r.apf // false) or ($r.uef // false) or ($r.mp0 // false) or ($r.oth // false) or (($r.pfalse // []) | length > 0);
-
   def names_ok($ob; $nb; $r):
     ($nb.names - $ob.names) as $add | ($ob.names - $nb.names) as $gone
-    | ((($nb.patterns - $ob.patterns) | length) == 0 or (pattern_limited($r) | not))
+    | ((($nb.patterns - $ob.patterns) | length) == 0 or ($r | other_limit | not))
     and all($gone[]; may_match($nb.patterns) | not)
       and all($add[]; may_match($ob.patterns) | not)
       and (($add | length) == 0
@@ -336,7 +343,7 @@ jq -rn \
       | ($oa | with_entries(select(.key as $k | (.value.nodes == [false] and $na[$k] != null and ($na[$k] | unreadable | not)) | not))) as $oe
       # A name a propertyNames line already reports is not repeated as a declared key: only where the
       # printed line names the keys (both sides readable, or the old side absent), not under a $ref.
-      | [$keys[] as $k | select(($k | under_ref($refs) | not) and $na[$k] != null and ($na[$k] | unreadable | not) and ($oe[$k] == null or (($oe[$k] | unreadable | not) and names_ok($oe[$k]; $na[$k]; $nkr[$k] // {})))) | (($na[$k].names) - ($oe[$k].names // []))[] | (if $k == "" then "" else "\($k)." end) + .] as $acc_new
+      | [$keys[] as $k | select(($k | under_ref($refs) | not) and $na[$k] != null and ($na[$k] | unreadable | not) and ($oe[$k] == null or ($oe[$k] | unreadable | not)) and names_ok($oe[$k] // {names: [], patterns: []}; $na[$k]; $nkr[$k] // {})) | (($na[$k].names) - ($oe[$k].names // []))[] | (if $k == "" then "" else "\($k)." end) + .] as $acc_new
       | [$keys[] as $k | select(($k | under_ref($refs) | not) and $na[$k] != null and ($na[$k] | unreadable | not) and $oe[$k] != null and ($oe[$k] | unreadable | not) and names_ok($oe[$k]; $na[$k]; $nkr[$k] // {})) | (($oe[$k].names) - ($na[$k].names))[] | (if $k == "" then "" else "\($k)." end) + .] as $acc_gone
       | ( $keys[] as $key
           | $oe[$key] as $ob | $na[$key] as $nb | ($key | shown) as $k
