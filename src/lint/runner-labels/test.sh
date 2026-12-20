@@ -24,6 +24,7 @@ expect() {
 expect literal-runs-on 1 '    runs-on: blacksmith-4vcpu-ubuntu-2404'
 expect quoted-literal-with-comment 1 '    runs-on: "blacksmith-8vcpu-ubuntu-2404" # big'
 expect github-hosted-literal 1 '    runs-on: ubuntu-latest'
+expect eveo-literal 1 '    runs-on: eveo-lxc-runners'
 expect literal-fallback 1 "    runs-on: \${{ vars.GENERAL_RUNNERS || 'blacksmith-4vcpu-ubuntu-2404' }}"
 expect literal-before-variable 1 "    runs-on: \${{ 'blacksmith-4vcpu-ubuntu-2404' || vars.GENERAL_RUNNERS }}"
 expect input-in-chain 1 "    runs-on: \${{ inputs.test_runner_type || vars.TEST_RUNNERS || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}"
@@ -31,9 +32,9 @@ expect input-only 1 "    runs-on: \${{ inputs.runner_type }}"
 expect no-fallback 1 "    runs-on: \${{ vars.GENERAL_RUNNERS }}"
 expect fallback-not-last 1 "    runs-on: \${{ vars.FALLBACK_RUNNERS || vars.GENERAL_RUNNERS }}"
 expect private-only-term 0 "    runs-on: \${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}"
-expect private-only-term-literal 1 "    runs-on: \${{ (github.event.repository.visibility != 'public' && 'proxmox') || vars.FALLBACK_RUNNERS }}"
+expect private-only-term-literal 1 "    runs-on: \${{ (github.event.repository.visibility != 'public' && 'internal-pool') || vars.FALLBACK_RUNNERS }}"
 expect private-only-term-last 1 "    runs-on: \${{ vars.GENERAL_RUNNERS || (github.event.repository.visibility != 'public' && vars.FALLBACK_RUNNERS) }}"
-expect self-hosted-literal-fallback 1 "    runs-on: \${{ vars.GITOPS_RUNNERS || 'eveo-lxc-runners' }}"
+expect self-hosted-literal-fallback 1 "    runs-on: \${{ vars.GITOPS_RUNNERS || 'custom-pool' }}"
 expect job-input-value 1 '    with:
       test_runner_type: blacksmith-16vcpu-ubuntu-2404'
 expect job-input-variable 1 "    with:
@@ -57,7 +58,8 @@ expect variable-chain 0 "    runs-on: \${{ vars.GENERAL_RUNNERS || vars.FALLBACK
 expect job-variable-chain 0 "    runs-on: \${{ vars.TEST_RUNNERS || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }} # tests"
 expect indexed-variable-chain 0 "    runs-on: \${{ vars['GENERAL_RUNNERS'] || vars['FALLBACK_RUNNERS'] }}"
 expect matrix 0 "    runs-on: \${{ matrix.os }}"
-expect self-hosted-label 0 '    runs-on: eveo-lxc-runners'
+expect bare-self-hosted 1 '    runs-on: self-hosted'
+expect custom-label 1 '    runs-on: custom-pool'
 expect self-hosted-array 0 '    runs-on: [self-hosted, linux]'
 expect self-hosted-array-with-matrix 0 "    runs-on: [self-hosted, internal-readonly, \"\${{ matrix.verifier }}\"]"
 expect quoted-self-hosted-inside-expression 1 "    runs-on: [\"\${{ inputs.x || 'a,self-hosted,b' }}\", linux]"
@@ -72,6 +74,17 @@ expect block-scalar-runs-on 0 "    runs-on: >-
 expect quoted-self-hosted-array 0 "    runs-on: ['self-hosted', 'linux']"
 expect escaped-quote-smuggles-self-hosted 1 '    runs-on: ["blacksmith-4vcpu-ubuntu-2404\", self-hosted, \"x"]'
 expect escaped-backslash-before-quote 0 '    runs-on: ["a\\", self-hosted]'
+
+signing_job() { printf 'jobs:\n  sign:\n    runs-on: %s\n    steps:\n      - run: echo\n        env:\n          KEY: %s\n' "$1" "$2"; }
+expect signing-on-general-chain 1 "$(signing_job '${{ vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}' '${{ secrets.LERIAN_CI_CD_USER_GPG_KEY }}')"
+expect signing-release-form 0 "$(signing_job '${{ vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }}' '${{ secrets.APP_PRIVATE_KEY }}')"
+expect signing-internal-form 0 "$(signing_job '${{ vars.GITOPS_RUNNERS || vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }}' '${{ secrets.GPG_KEY }}')"
+expect signing-lowercase-secret 1 "$(signing_job '${{ vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}' '${{ secrets.gpg_key }}')"
+expect signing-internal-without-release 1 "$(signing_job '${{ vars.GITOPS_RUNNERS || vars.FALLBACK_RUNNERS }}' "\${{ secrets['GPG_KEY'] }}")"
+expect signing-job-before-commented-header 0 "$(signing_job '${{ vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }}' '${{ secrets.GPG_KEY }}')
+  b: # x
+    runs-on: \${{ vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}"
+expect other-secret-general-chain 0 "$(signing_job '${{ vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}' '${{ secrets.GPG_KEY_OTHER }}')"
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures case(s) failed"
