@@ -1,5 +1,5 @@
 name: Runner Labels Check
-description: Fail on a runner that org variables alone cannot move — a literal label, an inputs.* read or a chain without vars.FALLBACK_RUNNERS in runs-on, or a deprecated *_runner_type input passed to a shared workflow.
+description: Fail on a runner that org variables alone cannot move — a literal label, an inputs.* read or a chain without vars.FALLBACK_RUNNERS in runs-on, a deprecated *_runner_type input passed to a shared workflow, or a signing job with an incorrect runner chain.
 
 inputs:
   files:

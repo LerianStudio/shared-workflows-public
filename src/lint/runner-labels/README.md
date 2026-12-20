@@ -20,6 +20,7 @@ Fails on a runner that org variables alone cannot move. Changing `GENERAL_RUNNER
 | A literal inside the chain | `runs-on: ${{ vars.GENERAL_RUNNERS \|\| 'blacksmith-4vcpu-ubuntu-2404' }}` | ❌ error |
 | An input inside the chain | `runs-on: ${{ inputs.runner_type }}` | ❌ error |
 | A chain that does not end in `FALLBACK_RUNNERS` | `runs-on: ${{ vars.GENERAL_RUNNERS }}` | ❌ error — an unset variable leaves `runs-on` empty |
+| A job that references a secret listed in `signing-secrets.txt` (any letter case) | `runs-on: ${{ vars.RELEASE_RUNNERS \|\| vars.FALLBACK_RUNNERS }}`, or `vars.GITOPS_RUNNERS` first for the internal network | ✅ only these exact chains; any other chain ❌ error, so a signing key never reaches Blacksmith |
 | A runner input passed under `with:` | `runner_type: …`, `test_runner_type: ${{ vars.LARGE_RUNNERS }}` | ❌ error — deprecated and ignored, remove it |
 | An input declaration | `build_runner_type:` with `default: ''` below, or `build_runner_type: {type: string, default: ''}` | ✅ not under `with:` |
 
