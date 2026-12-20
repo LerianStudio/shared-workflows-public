@@ -92,7 +92,7 @@ jobs:
     # which the fallback runner cannot reach — the sync times out after the
     # commit has already landed. gitops-update.yml resolves its runner the
     # same way for the same reason.
-    runs-on: ${{ vars.GITOPS_RUNNERS || vars.FALLBACK_RUNNERS }}
+    runs-on: ${{ vars.GITOPS_RUNNERS || vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }}
     outputs:
       has_changes: ${{ steps.update.outputs.has-changes }}
       level: ${{ steps.update.outputs.level }}
@@ -112,7 +112,7 @@ jobs:
         if: inputs.enable_argocd_sync && !inputs.dry_run && vars.GITOPS_RUNNERS == ''
         shell: bash
         run: |
-          echo "::error::enable_argocd_sync is on but the GITOPS_RUNNERS variable is unset, so this job is running on the fallback runner. ArgoCD is reachable only from the internal-network runners. Set GITOPS_RUNNERS, or pass enable_argocd_sync: false and let ArgoCD reconcile on its own."
+          echo "::error::enable_argocd_sync is on but the GITOPS_RUNNERS variable is unset, so this job is running outside the internal network. ArgoCD is reachable only from the internal-network runners. Set GITOPS_RUNNERS, or pass enable_argocd_sync: false and let ArgoCD reconcile on its own."
           exit 1
 
       # An org secret the calling repository has not been granted resolves to an

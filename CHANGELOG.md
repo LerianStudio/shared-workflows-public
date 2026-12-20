@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.36.6](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.6)
+
+⚠️ Breaking changes / action required:
+- The `src/lint/runner-labels` check no longer exempts self-hosted labels, so a caller with a literal `eveo-*` value in `runs-on` now fails the check. Replace the literal label with the job variable. (#137, @fredcamaral)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.36.5...v1.36.6)
+
+---
+
 ## [1.36.4](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.4)
 
 🛠️ Fixes:

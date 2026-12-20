@@ -73,7 +73,7 @@ Per-repo keys (all optional):
 ```yaml
 jobs:
   propagate:
-    runs-on: ${{ vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    runs-on: ${{ vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }}
     permissions:
       contents: read
     steps:
