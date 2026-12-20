@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
 # Fails on a runner that org variables alone cannot move.
 #   FILES                comma-separated files to check (empty = every workflow and action.yml)
-#   SELF_HOSTED_PATTERN  extended regex for self-hosted labels, which stay literal
 set -uo pipefail
-
-SELF_HOSTED_PATTERN=${SELF_HOSTED_PATTERN:-^(eveo-|self-hosted)}
 
 if [ -n "${FILES:-}" ]; then
   files=$(printf '%s\n' "$FILES" | tr ',' '\n' | sed '/^$/d')
@@ -67,7 +64,6 @@ runs_on_problem() {
   local -a terms
   value=${value%\"}; value=${value#\"}; value=${value%\'}; value=${value#\'}
 
-  if [[ $value =~ $SELF_HOSTED_PATTERN ]]; then return; fi
   if [[ $value == \[* ]]; then
     array_problem "$value"; return
   fi
@@ -93,9 +89,26 @@ runs_on_problem() {
   [[ $(printf '%s' "$last" | tr '[:lower:]' '[:upper:]') =~ $fallback_re ]] || echo "the chain does not end in vars.FALLBACK_RUNNERS"
 }
 
+signing_re="secrets(\\.|\\[[[:space:]]*[\"'])($(grep -v '^#' "$(dirname "$0")/signing-secrets.txt" | paste -sd'|'))([^A-Za-z0-9_]|\$)"
+signing_ok_re="^\\\$\\{\\{[[:space:]]*(vars\\.GITOPS_RUNNERS[[:space:]]*\\|\\|[[:space:]]*)?vars\\.RELEASE_RUNNERS[[:space:]]*\\|\\|[[:space:]]*vars\\.FALLBACK_RUNNERS[[:space:]]*\\}\\}\$"
+
 violations=0
 while IFS= read -r file; do
   [ -f "$file" ] || continue
+  # A job that references a signing secret never runs on Blacksmith.
+  while IFS=: read -r sline svalue; do
+    svalue=${svalue%%[[:space:]]#*}; svalue=${svalue%"${svalue##*[![:space:]]}"}
+    [[ $svalue =~ $signing_ok_re ]] && continue
+    echo "::error file=${file},line=${sline}::A job that holds a signing secret must run on \${{ vars.RELEASE_RUNNERS || vars.FALLBACK_RUNNERS }} (an internal-network job leads with vars.GITOPS_RUNNERS): ${svalue}"
+    violations=$((violations + 1))
+  done < <(re=$signing_re awk '
+    function flush() { if (hit && ro != "") print ro; hit = 0; ro = "" }
+    /^jobs:/ { injobs = 1; next }
+    /^[^[:space:]#]/ { flush(); injobs = 0 }
+    injobs && /^  [A-Za-z0-9_-]+:[[:space:]]*(#.*)?$/ { flush() }
+    injobs && /^    runs-on:/ { v = $0; sub(/^    runs-on:[[:space:]]*/, "", v); ro = NR ":" v }
+    injobs && tolower($0) ~ tolower(ENVIRON["re"]) { hit = 1 }
+    END { flush() }' "$file")
   line_num=0
   with_indent=-1
   while IFS= read -r line || [ -n "$line" ]; do
@@ -120,7 +133,7 @@ while IFS= read -r file; do
     if [ "$key" = "runs-on" ]; then
       problem=$(runs_on_problem "$value")
       [ -z "$problem" ] && continue
-      echo "::error file=${file},line=${line_num}::Runner not resolved through org variables (${problem}): ${value}. Use \${{ vars.<SIZE>_RUNNERS || vars.FALLBACK_RUNNERS }}."
+      echo "::error file=${file},line=${line_num}::Runner not resolved through org variables (${problem}): ${value}. Use \${{ vars.<SIZE>_RUNNERS || vars.FALLBACK_RUNNERS }}; a job that needs the internal network uses its own variable (GITOPS_RUNNERS, DEPLOYED_ENV_RUNNERS, UNGOLIANT_RUNNERS)."
     elif [ "$with_indent" -ge 0 ]; then
       echo "::error file=${file},line=${line_num}::${key} is deprecated and ignored: remove it, the runner comes from org variables."
     else
