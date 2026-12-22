@@ -314,7 +314,7 @@ jobs:
             echo "Resolved base branch: ${base} (legacy=${legacy}, chart_tag=${tag:-none}, update_readme=${readme})"
           }
 
-          # Read a top-level scalar from a Chart.yaml reachable in git (avoids yq before setup).
+          # Read a top-level scalar from a Chart.yaml reachable in git.
           # A missing ref or path must yield an empty value, not abort the step: git show
           # exits 128 and pipefail would propagate it through the assignment. sed quits on
           # the first match instead of piping into head, which also removes a SIGPIPE path.
@@ -444,8 +444,11 @@ jobs:
             fi
           done
 
-      - name: Setup yq
-        uses: mikefarah/yq@f2944b823f84906a127dbd29e4c2a3e60c4e550e # v4
+      # The runner's own yq runs every yq call below. mikefarah/yq is a Docker action
+      # that only runs its `cmd` input: as a setup step it installed nothing and only
+      # started a third-party container next to this job's secrets.
+      - name: Check yq
+        run: yq --version
 
       - name: Process all components
         id: process

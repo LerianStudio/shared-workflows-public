@@ -140,7 +140,6 @@ updates:
           - "amannn/action-semantic-pull-request"
           - "actions/labeler"
           - "actions/github-script"
-          - "mikefarah/yq"
           - "crazy-max/ghaction-github-labeler"
           - "Mattraks/delete-workflow-runs"
         update-types:
