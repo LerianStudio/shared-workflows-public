@@ -12,9 +12,11 @@ interpolates `${{ }}` there. YAML comments count too, so a reference cannot sit
 in a comment and later move into code unchecked.
 
 The two Dependabot-gate forms are allowed in every in-scope file. The
-self-routine form (`github.event_name != 'pull_request' && secrets.X || ''`)
+self-routine form (`github.event_name != 'pull_request' &&
+!startsWith(github.head_ref || github.ref_name, 'dependabot/') && secrets.X || ''`)
 is allowed only in self-routine.yml. It empties secrets on every pull_request
-run, but not on a manual run, which that file says to start from main.
+run and on any run whose branch starts with dependabot/, a manual run started
+with --ref dependabot/... included.
 """
 
 import glob
@@ -38,7 +40,12 @@ DEPENDABOT_GATES = [
     re.compile(DEPENDABOT + r"secrets\." + NAME + r" \|\| ''", re.IGNORECASE),
     re.compile(DEPENDABOT + r"secrets\." + NAME + r" \|\| github\.token", re.IGNORECASE),
 ]
-ROUTINE_GATE = re.compile(r"github\.event_name != 'pull_request' && secrets\." + NAME + r" \|\| ''", re.IGNORECASE)
+ROUTINE_GATE = re.compile(
+    r"github\.event_name != 'pull_request' && "
+    r"!startsWith\(github\.head_ref \|\| github\.ref_name, 'dependabot/'\) && "
+    r"secrets\." + NAME + r" \|\| ''",
+    re.IGNORECASE,
+)
 EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
 SECRETS_WORD = re.compile(r"\bsecrets\b", re.IGNORECASE)
 INHERIT = re.compile(r"""^[ \t-]*secrets:[ \t]*["']?inherit\b""", re.MULTILINE | re.IGNORECASE)
@@ -104,7 +111,8 @@ class MatcherSelfCheck(unittest.TestCase):
         "github.event.pull_request.user.login != 'dependabot[bot]' && "
         "!startsWith(github.head_ref || github.ref_name, 'dependabot/') && "
     )
-    ROUTINE = "a: ${{ github.event_name != 'pull_request' && secrets.X || '' }}"
+    ROUTINE = "a: ${{ github.event_name != 'pull_request' && !startsWith(github.head_ref || github.ref_name, 'dependabot/') && secrets.X || '' }}"
+    OLD_ROUTINE = "a: ${{ github.event_name != 'pull_request' && secrets.X || '' }}"
 
     def test_flags_bad_forms(self):
         bad = [
@@ -159,6 +167,13 @@ class MatcherSelfCheck(unittest.TestCase):
         self.assertTrue(violations(self.ROUTINE, "other.yml"))
         gated = "a: ${{ " + self.GATE + "secrets.X || '' }}"
         self.assertFalse(violations(gated, "self-routine.yml"))
+        # The form without the dependabot/ ref term is refused even there.
+        self.assertTrue(violations(self.OLD_ROUTINE, "self-routine.yml"))
+        # The new form with a fallback is refused in self-routine.yml.
+        self.assertTrue(violations(self.ROUTINE.replace("|| '' }}", "|| github.token }}"), "self-routine.yml"))
+        self.assertTrue(violations(self.ROUTINE.replace("|| '' }}", "|| secrets.Y }}"), "self-routine.yml"))
+        # startsWith without the negation is refused.
+        self.assertTrue(violations(self.ROUTINE.replace("!startsWith", "startsWith"), "self-routine.yml"))
 
 
 class GateTest(unittest.TestCase):

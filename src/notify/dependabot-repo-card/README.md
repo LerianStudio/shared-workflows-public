@@ -7,7 +7,7 @@
 
 One sweep of the Dependabot repository card: a single Slack thread per repository, kept in step with the repository's open Dependabot pull requests. Hob-bot opens the card through Severino's normal conversation, lists the ready pull requests in it, hands them to the triage agent in batches, adds a line when a pull request is merged, closed or reopened, and asks Severino to close the card when no pull request is left.
 
-> **Not wired yet.** This composite only exists; nothing calls it. The reusable workflow and the callers that run it on a schedule come in a later pull request. Until then it can be run only from a workflow that someone writes by hand, with `dry-run: true` first.
+> Run it through the reusable workflow [`dependabot-card-sweep.yml`](../../../docs/dependabot-card-sweep.md), which checks the event, the ref and the configuration first; see [Usage through its reusable workflow](#usage-through-its-reusable-workflow). A hand-written caller, below, works too, with `dry-run: true` first.
 
 The repository is always `GITHUB_REPOSITORY`, never an input. The repository is public, so the log prints only actions, PR numbers and counts: no Slack text, no title, no name, no token.
 
@@ -95,9 +95,10 @@ permissions:
 
 jobs:
   sweep:
+    if: github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
     concurrency:
-      group: dependabot-repo-card-${{ github.repository }}
+      group: dependabot-card-${{ github.repository }}
       cancel-in-progress: false
     steps:
       - name: Sweep the Dependabot repository card
@@ -108,10 +109,20 @@ jobs:
           channel: ${{ vars.HOB_BOT_DEPENDABOT_CARD_CHANNEL }}
           agent: ${{ vars.HOB_BOT_DEPENDABOT_CARD_AGENT }}
           reviewer: ${{ vars.HOB_BOT_DEPENDABOT_CARD_REVIEWER }}
+          alert: ${{ vars.HOB_BOT_DEPENDABOT_CARD_ALERT }}
           dry-run: "true"
 ```
 
-A pull request branch can be tried the same way, with `@<branch>` in place of `@tier-1`. Run one sweep at a time per repository: the plan is idempotent, but two simultaneous sweeps can race on a post.
+A pull request branch can be tried the same way, with `@<branch>` in place of `@tier-1`. Run one sweep at a time per repository: keep the group `dependabot-card-${{ github.repository }}`, the one the reusable workflow uses, so a hand-written caller and the reusable workflow never sweep the same repository at once; the plan is idempotent, but two simultaneous sweeps can race on a post.
+
+## Usage through its reusable workflow
+
+[`dependabot-card-sweep.yml`](../../../docs/dependabot-card-sweep.md) runs this composite after it checks the event and the ref (a `schedule`, or a manual run from the default branch) and the configuration (the channel, the token and the agent; the reviewer and the alert on a real run). Its job holds `contents`, `pull-requests` and `issues` read, and its concurrency group is `dependabot-card-<owner/repo>`. This repository calls it from [`self-dependabot-card.yml`](../../../.github/workflows/self-dependabot-card.yml), on a manual run with `dry_run` defaulting to `true`:
+
+```bash
+gh workflow run self-dependabot-card.yml --ref main -f dry_run=true
+```
+
 
 ## Required permissions
 

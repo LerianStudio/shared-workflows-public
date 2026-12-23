@@ -1,0 +1,151 @@
+<table border="0" cellspacing="0" cellpadding="0">
+  <tr>
+    <td><img src="https://github.com/LerianStudio.png" width="72" alt="Lerian" /></td>
+    <td><h1>dependabot-card-sweep</h1></td>
+  </tr>
+</table>
+
+Reusable workflow that runs one sweep of the Dependabot repository card: a single Slack thread per repository, kept in step with the repository's open Dependabot pull requests. Hob-bot opens the card through Severino, lists the ready pull requests, hands them to the triage agent in batches, adds a line when a pull request is merged, closed or reopened, and asks Severino to close the card when none is left. The [`dependabot-repo-card`](../src/notify/dependabot-repo-card/README.md) composite does the work; its README has the step by step.
+
+It replaces [`dependabot-card.yml`](dependabot-card.md), which is deprecated. The `dependabot-card` routine of [`routine.yml`](routine.md#dependabot-card), which calls that workflow, is deprecated too.
+
+It sweeps only from the default branch, with an Actions secret. No run Dependabot triggers holds the token, so no Dependabot copy of it is needed.
+
+## What it does
+
+| Step | What |
+|------|------|
+| Event and ref | Goes on only on a `schedule`, or on a manual run (`workflow_dispatch`) whose ref is the default branch of the caller's repository. Anything else prints one `::notice::` and ends. It screens mistakes; it is not a security boundary |
+| Configuration | Checked in this order. An empty `channel`: a `::notice::` naming `HOB_BOT_DEPENDABOT_CARD_CHANNEL`, and nothing is swept (the feature is off), a dry run included. A token that is not available: a `::warning::`, and nothing is swept, a dry run included, because the dry run reads Slack. An empty `agent`: a `::error::` and the run fails, in both modes. An empty `reviewer` or `alert`: on a dry run one `::notice::` per missing variable and the run goes on, without retries and the watchdog or without alerts; on a real run one `::error::` per missing variable and the run fails after all the checks. A message names the variable, never a value. A dry run that passes prints one `::notice::` saying nothing is posted; a real run that passes prints nothing |
+| Sweep | Runs the composite at `@v1` with the run's `GITHUB_TOKEN` (read only). The run ends with exit code 1 when a card stopped; the next sweep resumes it |
+
+## Inputs
+
+| Input | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `channel` | `string` | No | `''` | Slack channel of the card: its id (`C...`, preferred: avoids a lookup on every sweep) or its `#name`. Empty ends with a notice and sweeps nothing |
+| `agent` | `string` | No | `''` | Triage agent tagged for every batch of pull requests (Noro): its user id (`U...`, preferred: avoids a lookup on every sweep) or its `@name`. Empty fails the run |
+| `reviewer` | `string` | No | `''` | Reviewer agent (Sarah): its user id or `@name`. Its `Resultado:` messages count as progress for retries and the watchdog. Empty: a dry run goes on without them, a real run fails |
+| `alert` | `string` | No | `''` | Slack user group id (`S...`) mentioned by alerts, without the `<!subteam^>` wrapper. Empty: a dry run goes on without alerts, a real run fails |
+| `version_updates_branch` | `string` | No | `''` | Branch Dependabot version updates target (e.g. `develop`); a pull request with another base is a security update (priority `high`). Empty: the repository has one branch |
+| `classification` | `string` | No | `security` | Label sent to Severino for every card; must not be empty |
+| `batch_max` | `number` | No | `5` | Most pull requests in one hand-off to the agent (1 to 20) |
+| `quiet_minutes` | `number` | No | `20` | Minutes without a new Dependabot pull request before the unplaced ones are ready (1 to 1440) |
+| `busy_hours` | `number` | No | `2` | Hours a hand-off keeps the card busy before a retry (1 to 72) |
+| `closed_lookback_hours` | `number` | No | `72` | How far back closed Dependabot pull requests are read (1 to 720) |
+| `history_days` | `number` | No | `90` | Days of channel history in which legacy cards and re-adoption are read (1 to 365) |
+| `dry_run` | `boolean` | No | `false` | Read GitHub and Slack and print the planned actions (types and pull request numbers only); post nothing |
+
+Severino's Slack user id is the composite default `U09L0EGCAGJ` and is not an input.
+
+## Outputs
+
+| Output | Description |
+|--------|-------------|
+| `acted` | `'true'` when the sweep posted at least one message; `'false'` on a dry run, with nothing to do, or when the configuration check stopped the run |
+
+## Secrets
+
+| Secret | Required | Description |
+|--------|----------|-------------|
+| `HOB_BOT_SLACK_TOKEN` | No | Hob-bot token. An Actions secret, never a Dependabot secret. The scopes are in [Slack app](../src/notify/dependabot-repo-card/README.md#slack-app). Without it the run ends with a `::warning::` and nothing is swept |
+
+Hob-bot and Severino must be members of the channel.
+
+## Permissions
+
+```yaml
+permissions:
+  contents: read        # the head commit message, for the priority
+  pull-requests: read
+  issues: read          # comments and events of a closed pull request
+```
+
+Nothing is written to GitHub.
+
+## Turning it on
+
+| Variable | Input | Meaning | Dry run | Real run |
+|----------|-------|---------|---------|----------|
+| `HOB_BOT_DEPENDABOT_CARD_CHANNEL` | `channel` | The card's channel, id or `#name` | Empty: a `::notice::`, nothing is swept | Same |
+| `HOB_BOT_DEPENDABOT_CARD_AGENT` | `agent` | The triage agent, id or `@name` | Empty: the run fails | Same |
+| `HOB_BOT_DEPENDABOT_CARD_REVIEWER` | `reviewer` | The reviewer agent, id or `@name` | Empty: a `::notice::`, the run goes on | Empty: the run fails |
+| `HOB_BOT_DEPENDABOT_CARD_ALERT` | `alert` | The user group alerts mention, `S...` | Empty: a `::notice::`, the run goes on | Empty: the run fails |
+
+A repository variable overrides an organization one of the same name. The Actions secret `HOB_BOT_SLACK_TOKEN` is passed by name. A caller:
+
+```yaml
+name: Dependabot Card Sweep
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Print the planned actions instead of posting
+        type: boolean
+        default: true
+  # schedule:
+  #   - cron: "7 * * * *"   # hourly, once a dry run and a real run look right
+
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    # a schedule, or a manual run from the default branch
+    if: github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    uses: LerianStudio/shared-workflows-public/.github/workflows/dependabot-card-sweep.yml@tier-1
+    with:
+      channel: ${{ vars.HOB_BOT_DEPENDABOT_CARD_CHANNEL }}     # a channel id, or "#name"
+      agent: ${{ vars.HOB_BOT_DEPENDABOT_CARD_AGENT }}         # a user id, or "@name"
+      reviewer: ${{ vars.HOB_BOT_DEPENDABOT_CARD_REVIEWER }}   # a user id, or "@name"
+      alert: ${{ vars.HOB_BOT_DEPENDABOT_CARD_ALERT }}         # a user group id (S...)
+      # version_updates_branch: develop   # when version updates target develop and security updates the default branch
+      dry_run: ${{ inputs.dry_run || false }}
+    secrets:
+      HOB_BOT_SLACK_TOKEN: ${{ secrets.HOB_BOT_SLACK_TOKEN }}   # an Actions secret
+```
+
+Go in this order: a dry run from the default branch first, then a real run, then a schedule.
+
+Do not trigger it on `pull_request` or `pull_request_target`. Do not set a workflow-level concurrency group named `dependabot-card-<owner/repo>` (the value of `${{ github.repository }}`) in the caller: the job holds that group, and an equal one in the caller deadlocks.
+
+## In this repository
+
+[`self-dependabot-card.yml`](../.github/workflows/self-dependabot-card.yml) calls it by local path, so a run uses the default branch's copy. It runs on a manual run only, with no schedule yet. A dispatch from another branch skips the job.
+
+| Input | Default | Description |
+|-------|---------|-------------|
+| `dry_run` | `true` | Read and print the planned actions instead of posting |
+| `closed_lookback_hours` | `72` | How far back closed Dependabot pull requests are read |
+| `channel` | `''` | Slack channel for one run only; empty uses the variable `HOB_BOT_DEPENDABOT_CARD_CHANNEL` |
+
+```bash
+gh workflow run self-dependabot-card.yml --ref main -f dry_run=true
+```
+
+It passes the four variables, `version_updates_branch: ""` (this repository has only `main`) and the secret by name.
+
+## Moving from dependabot-card.yml or the routine
+
+[`dependabot-card.yml`](dependabot-card.md) and the `dependabot-card` routine of [`routine.yml`](routine.md#dependabot-card) are deprecated and unchanged: they keep posting one card per pull request. To move, call this workflow directly, on a schedule and from the default branch, as in [Turning it on](#turning-it-on), and drop the Dependabot copy of `HOB_BOT_SLACK_TOKEN` once no caller relies on it.
+
+## Testing a change
+
+- Before the release, a caller repository pins `@<pr-branch>` and dispatches on its own default branch with `dry_run: true`. The composite stays at `@v1`, which already holds it.
+- To test a composite change, point the composite `uses:` at the branch temporarily and revert it to `@v1` before merging.
+- The static tests are in [`src/notify/slack-issue-card/test.py`](../src/notify/slack-issue-card/test.py).
+
+## Security
+
+- **Token placement:** an Actions secret only. The sweep step runs only after the event and ref check, on a schedule or a default-branch dispatch. A caller's job may start on another branch (a caller with no `if:`) and then ends with a notice; the job `if:` of [`self-dependabot-card.yml`](../.github/workflows/self-dependabot-card.yml) stops it earlier. There is no `pull_request` path. `self-routine.yml` passes no secret to a run on a `dependabot/` branch.
+- **Code next to the token:** no checkout, no install, no third-party action. The only `uses:` is the composite at `@v1`.
+- **Read-only GitHub permissions.** Nothing is written to GitHub, so no event chain starts from a run.
+- **Every value reaches a script through `env:`.**
+- **Public log:** only actions, pull request numbers and counts. The configuration check names variables, never values.
+- **One sweep at a time per repository:** the group is `dependabot-card-${{ github.repository }}`, shared by every caller, with `cancel-in-progress: false`. A newer waiting run replaces an older one, which is harmless because a sweep is idempotent.
+- **The event and ref check screens mistakes:** anyone who can push a branch can edit a caller there.

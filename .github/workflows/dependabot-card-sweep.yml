@@ -1,0 +1,223 @@
+name: Dependabot Card Sweep
+
+# One sweep of the Dependabot repository card (the dependabot-repo-card
+# composite): a single Slack thread per repository, kept in step with the
+# repository's open Dependabot pull requests. Hob-bot opens the card through
+# Severino, lists the ready pull requests, hands them to the triage agent in
+# batches, adds a line when one is merged, closed or reopened, and asks
+# Severino to close the card when none is left. It replaces the per-pull-request
+# dependabot-card.yml, now deprecated.
+#
+# It sweeps only from the default branch: on a schedule, or on a manual run
+# (workflow_dispatch) whose ref is the caller's default branch. Anything else
+# ends with a notice. That check screens mistakes; it is not a security
+# boundary. The caller passes HOB_BOT_SLACK_TOKEN from its Actions secrets: the
+# sweep never runs on an event Dependabot triggers, so it needs no Dependabot
+# copy of the token.
+#
+# Configuration. An empty channel ends with a notice and an unavailable token
+# with a warning, and nothing is swept. An empty agent fails the run. An empty
+# reviewer or alert fails a real run; a dry run goes on without retries and the
+# watchdog, or without alerts. The messages name the variables callers pass
+# (HOB_BOT_DEPENDABOT_CARD_*), never a value.
+#
+# Security. Nothing is checked out, installed or built, and there is no
+# third-party action: the only `uses:` is this repository's own composite. The
+# GitHub token only reads. Every value reaches a script through `env:`. The
+# repository is public, so the log prints only actions, pull request numbers
+# and counts.
+
+on:
+  workflow_call:
+    inputs:
+      channel:
+        description: 'Slack channel of the card: its id (C...) or its #name. Empty ends with a notice and sweeps nothing'
+        required: false
+        type: string
+        default: ''
+      agent:
+        description: 'Triage agent tagged for every batch of pull requests (Noro): its user id (U...) or its @name. Empty fails the run'
+        required: false
+        type: string
+        default: ''
+      reviewer:
+        description: >-
+          Reviewer agent (Sarah): its user id (U...) or its @name. Its "Resultado:"
+          messages count as progress for retries and the watchdog. Empty: a dry run
+          goes on without them, a real run fails
+        required: false
+        type: string
+        default: ''
+      alert:
+        description: >-
+          Slack user group id (S...) mentioned by alerts, without the <!subteam^>
+          wrapper. Empty: a dry run goes on without alerts, a real run fails
+        required: false
+        type: string
+        default: ''
+      version_updates_branch:
+        description: >-
+          Branch Dependabot version updates target (e.g. develop); a pull request
+          with another base is a security update (priority high). Empty: the
+          repository has one branch
+        required: false
+        type: string
+        default: ''
+      classification:
+        description: Label sent to Severino for every card; must not be empty
+        required: false
+        type: string
+        default: 'security'
+      batch_max:
+        description: Most pull requests in one hand-off to the agent (1 to 20)
+        required: false
+        type: number
+        default: 5
+      quiet_minutes:
+        description: Minutes without a new Dependabot pull request before the unplaced ones are ready (1 to 1440)
+        required: false
+        type: number
+        default: 20
+      busy_hours:
+        description: Hours a hand-off keeps the card busy before a retry (1 to 72)
+        required: false
+        type: number
+        default: 2
+      closed_lookback_hours:
+        description: How far back closed Dependabot pull requests are read (1 to 720)
+        required: false
+        type: number
+        default: 72
+      history_days:
+        description: Days of channel history in which legacy cards and re-adoption are read (1 to 365)
+        required: false
+        type: number
+        default: 90
+      dry_run:
+        description: Read GitHub and Slack and print the planned actions (types and pull request numbers only); post nothing
+        required: false
+        type: boolean
+        default: false
+    outputs:
+      acted:
+        description: 'Whether the sweep posted at least one message (true/false); false on a dry run, with nothing to do, or when the configuration check stopped the run'
+        value: ${{ jobs.sweep.outputs.acted }}
+    secrets:
+      HOB_BOT_SLACK_TOKEN:
+        description: >-
+          Hob-bot token from the Actions secrets (chat:write, channels:history,
+          groups:history; channels:read and groups:read for a #channel; users:read
+          for an @name agent or reviewer). Without it the run ends with a warning
+          and sweeps nothing
+        required: false
+
+# Least privilege: read by default, escalate per job.
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    name: Sweep Dependabot repository card
+    outputs:
+      acted: ${{ steps.sweep.outputs.acted == 'true' }}
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    # Covers the sweep's worst case: GitHub and Slack reads with up to 300 s of
+    # rate-limit waits, a 60 s wait for Severino at each step that talks to it,
+    # and 2 s between posts. A card that stops is resumed by the next sweep.
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    # One sweep at a time per repository, shared by every caller: a schedule and
+    # a manual run. A run in progress is never cancelled; a newer waiting run replaces an older one,
+    # which is harmless because a sweep is idempotent. A caller must not set a
+    # workflow-level concurrency group of the same name: that deadlocks.
+    concurrency:
+      group: dependabot-card-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      # ----------------- Configuration Check -----------------
+      # Event and ref first, then the channel and the token (nothing to do),
+      # then the agent, the reviewer and the alert. Names, never values.
+      - name: Check the event, the ref and the configuration
+        id: config
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          HAS_SLACK_TOKEN: ${{ secrets.HOB_BOT_SLACK_TOKEN != '' }}
+          CHANNEL: ${{ inputs.channel }}
+          AGENT: ${{ inputs.agent }}
+          REVIEWER: ${{ inputs.reviewer }}
+          ALERT: ${{ inputs.alert }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          skip_run() {
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          if [ "$EVENT_NAME" != "schedule" ] \
+            && ! { [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$DEFAULT_BRANCH" ] && [ "$REF" = "refs/heads/$DEFAULT_BRANCH" ]; }; then
+            echo "::notice::The Dependabot card sweep runs only on a schedule or on a manual run from the default branch; nothing is swept."
+            skip_run
+          fi
+          if [ -z "${CHANNEL//[[:space:]]/}" ]; then
+            echo "::notice::No Slack channel is configured (the channel input, normally the variable HOB_BOT_DEPENDABOT_CARD_CHANNEL); nothing is swept."
+            skip_run
+          fi
+          if [ "$HAS_SLACK_TOKEN" != "true" ]; then
+            echo "::warning::HOB_BOT_SLACK_TOKEN is not available to this run; nothing is swept."
+            skip_run
+          fi
+          failed=0
+          if [ -z "${AGENT//[[:space:]]/}" ]; then
+            echo "::error::The variable HOB_BOT_DEPENDABOT_CARD_AGENT is not set. The sweep needs the triage agent."
+            failed=1
+          fi
+          if [ -z "${REVIEWER//[[:space:]]/}" ]; then
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "::notice::The variable HOB_BOT_DEPENDABOT_CARD_REVIEWER is not set. The dry run plans without retries and the watchdog."
+            else
+              echo "::error::The variable HOB_BOT_DEPENDABOT_CARD_REVIEWER is not set. A real sweep needs it for retries and the watchdog; set it, or run with dry_run."
+              failed=1
+            fi
+          fi
+          if [ -z "${ALERT//[[:space:]]/}" ]; then
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "::notice::The variable HOB_BOT_DEPENDABOT_CARD_ALERT is not set. The dry run plans without alerts."
+            else
+              echo "::error::The variable HOB_BOT_DEPENDABOT_CARD_ALERT is not set. A real sweep needs it for alerts; set it, or run with dry_run."
+              failed=1
+            fi
+          fi
+          if [ "$failed" = 1 ]; then
+            exit 1
+          fi
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "::notice::Dry run: the sweep reads GitHub and Slack and prints the planned actions (types and pull request numbers only); nothing is posted."
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      # ----------------- Sweep -----------------
+      # Severino's id is the composite's default (task-bot-user-id).
+      - name: Sweep the Dependabot repository card
+        id: sweep
+        if: steps.config.outputs.skip != 'true'
+        uses: LerianStudio/shared-workflows-public/src/notify/dependabot-repo-card@v1
+        with:
+          slack-token: ${{ secrets.HOB_BOT_SLACK_TOKEN }}
+          github-token: ${{ github.token }}
+          channel: ${{ inputs.channel }}
+          agent: ${{ inputs.agent }}
+          reviewer: ${{ inputs.reviewer }}
+          alert: ${{ inputs.alert }}
+          version-updates-branch: ${{ inputs.version_updates_branch }}
+          classification: ${{ inputs.classification }}
+          batch-max: ${{ inputs.batch_max }}
+          quiet-minutes: ${{ inputs.quiet_minutes }}
+          busy-hours: ${{ inputs.busy_hours }}
+          closed-lookback-hours: ${{ inputs.closed_lookback_hours }}
+          history-days: ${{ inputs.history_days }}
+          dry-run: ${{ inputs.dry_run }}
