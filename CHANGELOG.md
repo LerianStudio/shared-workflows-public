@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.36.9](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.9)
+
+🧰 Maintenance:
+- The repository's own CI no longer passes a secret to `pull_request` runs of its self-routine check, and callers of `routine.yml` and `dependabot-card.yml` are not affected. (#143, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.36.8...v1.36.9)
+
+---
+
 ## [1.36.8](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.8)
 
 🛠️ Fixes:
