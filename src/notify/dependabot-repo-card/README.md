@@ -1,0 +1,127 @@
+<table border="0" cellspacing="0" cellpadding="0">
+  <tr>
+    <td><img src="https://github.com/LerianStudio.png" width="72" alt="Lerian" /></td>
+    <td><h1>dependabot-repo-card</h1></td>
+  </tr>
+</table>
+
+One sweep of the Dependabot repository card: a single Slack thread per repository, kept in step with the repository's open Dependabot pull requests. Hob-bot opens the card through Severino's normal conversation, lists the ready pull requests in it, hands them to the triage agent in batches, adds a line when a pull request is merged, closed or reopened, and asks Severino to close the card when no pull request is left.
+
+> **Not wired yet.** This composite only exists; nothing calls it. The reusable workflow and the callers that run it on a schedule come in a later pull request. Until then it can be run only from a workflow that someone writes by hand, with `dry-run: true` first.
+
+The repository is always `GITHUB_REPOSITORY`, never an input. The repository is public, so the log prints only actions, PR numbers and counts: no Slack text, no title, no name, no token.
+
+## What one sweep does
+
+1. **Reads GitHub** (REST, the `github-token`): the open pull requests, kept only when the author is `dependabot[bot]` (id `49699333`, type `Bot`) and head and base are this repository; the Dependabot pull requests closed within `closed-lookback-hours`; for a card member that is no longer open, the pull request, its comments (`Superseded by #M.` from Dependabot, whole body) and its close event. The head commit message is read for the priority only, never printed. Titles, bodies and release notes are never read. A GitHub error in the collect phase fails the run before the first Slack write; one in a card's re-plan or in the open-list re-read before an end stops only that card (warning, exit code 1). A comment or event list that fills its page cap for a member that just closed is not an error: it logs a count-free warning and the close line is plain. The closed list (any author) may also overflow its page cap, because outsiders can comment on closed PRs: the sweep keeps the Dependabot PRs read so far, logs a count-free warning and reads the Slack history for its whole `history-days` window; the open list stays a hard cap. Severino's emoji matchers accept the Unicode and the colon form (`:white_check_mark:`, `:bust_in_silhouette:`, `:memo:`), since Slack may return either; read a `Tarefa criada` back with `conversations.replies` in the #severino-bot-test pre-flight to confirm. A member already recorded closed is read through its pull request only; with no open and no recently closed pull request it ends without a Slack call.
+2. **Reads Slack**: Hob-bot's own id (`auth.test`), the channel, the channel history newest first (paged without a date limit: inside `history-days` every card root is kept, past it only this repository's new-format roots, so a live card older than the window is still found; it stops once the two newest repository cards are seen after the oldest relevant pull request minus 24 hours, so that a card a person ended can be read for re-adoption, or past the window once one is seen; 50 pages is a cap that warns) and every card thread with a cursor. A thread longer than the same 50-page cap fails only its own card: an ended card is dropped, a live one is skipped (its pull requests count as placed, nothing is planned for it, and it counts in `cards-failed`, so the run exits 1 after the other cards are done). While that live card is a repository card, no new card opens, so new pull requests wait without a card. Only the pull requests in the card's first message count as placed; ones that joined in replies past the cap do not. No Slack alert is sent: the red run is the only signal, and a person unblocks the repository by ending the card through Severino (terminal reaction) or by deleting its first message. Whether a flooded thread is ended is judged from the root's reactions only: a card that Severino ended in text but whose terminal reaction failed, and whose thread is then flooded, stays live and blocked until a person ends it or deletes its first message (reading the newest page would mean walking every page of a flooded thread, since replies come oldest first).
+3. **Plans** (a pure function, see `sweep.py`): which cards to resume, update, tag, end or open.
+4. **Executes** card by card (legacy per-PR cards first, then the repository card), 2 seconds between posts, each wait for Severino bounded at 60 seconds. A card stops at its first failure and the next sweep resumes it. The run ends with exit code 1 when a card stopped. Before closing a card it reads the open pull requests again, and skips the close when one is open. A card that Severino has not confirmed and labelled is recovered like a new card: the step (priority answer, `convert to task`, or the label) with a bounded wait for Severino's answer after each, then the card's update and first tag in the same sweep. Each card after the first is planned again from the first read plus a fresh read of that card's own thread and of its members, not from a new full read; commit messages are read once per head commit.
+
+The card follows the sequence Severino expects:
+
+```
+@Severino PRs do Dependabot em `owner/repo`: PR #139, PR #140     ← first message (links)
+Card do repositório: …
+  ├─ Severino: qual a prioridade desta tarefa? …
+  ├─ @Severino high
+  ├─ Severino: Tarefa criada ✅ • MAP-n …
+  ├─ @Severino label security
+  ├─ Severino: MAP-n classificada como `security`.
+  ├─ <lines: entrou neste card, mergeado, fechado sem merge, reaberto>
+  └─ @Noro faça a triagem destes PRs do Dependabot de `owner/repo` …
+```
+
+The priority follows a fixed rule: a base branch other than `version-updates-branch` is a security update (`high`); otherwise only the last strict `updated-dependencies:` block of the head commit decides, `low` when every record is a non-major update and `medium` otherwise.
+
+## Slack app
+
+The bot of `slack-token` (Hob-bot) needs:
+
+| Scope | Why |
+|-------|-----|
+| `chat:write` | Post the card and its messages |
+| `channels:history` | Read the card threads in a public channel |
+| `groups:history` | Read the card threads in a private channel |
+| `channels:read`, `groups:read` | Resolve a `#channel` name. Only when the channel is given by name |
+| `users:read` | Resolve an `@name` agent or reviewer. Only when given by name |
+
+The bot must be a member of the channel, and so must Severino.
+
+## Inputs
+
+| Input | Description | Required | Default |
+|-------|-------------|----------|---------|
+| `slack-token` | Hob-bot's token with the scopes above. Not Severino's own token | Yes | — |
+| `github-token` | Token that reads pull requests, issue comments and issue events | Yes | — |
+| `channel` | Channel id (`C...`) or `#name` | Yes | — |
+| `agent` | Triage agent (Noro): user id (preferred) or `@name`, matched by its exact Slack handle only | Yes | — |
+| `reviewer` | Reviewer agent (Sarah): user id (preferred) or `@name`, matched by its exact Slack handle only. Empty turns retries and the watchdog off | No | `''` |
+| `alert` | User group id (`S...`) for alerts, without `<!subteam^>`. Empty posts no alert | No | `''` |
+| `task-bot-user-id` | Severino's Slack user id (not a secret) | No | `U09L0EGCAGJ` |
+| `version-updates-branch` | Branch of Dependabot version updates; another base means a security update. Empty never marks `high` | No | `''` |
+| `classification` | Label sent to Severino for every card | No | `security` |
+| `batch-max` | Most pull requests per hand-off (1 to 20) | No | `5` |
+| `quiet-minutes` | Minutes without a new pull request before the unplaced ones are ready (1 to 1440) | No | `20` |
+| `busy-hours` | Hours a hand-off keeps the card busy before a retry (1 to 72) | No | `2` |
+| `closed-lookback-hours` | How far back closed pull requests are read (1 to 720) | No | `72` |
+| `history-days` | Days of channel history in which legacy cards and re-adoption are read (1 to 365) | No | `90` |
+| `dry-run` | `true` reads and prints the plan (types and PR numbers only) and posts nothing | No | `false` |
+
+Every input reaches `sweep.py` through `env:`, never through `run:`. An invalid value fails before any call.
+
+## Outputs
+
+| Output | Description |
+|--------|-------------|
+| `acted` | `true` when at least one message was posted; `false` on a dry run or with nothing to do. Use it to skip later steps |
+| `posts` | Number of messages posted |
+| `cards-opened` | Number of new cards opened |
+| `cards-failed` | Number of cards that stopped at a failure |
+| `planned-actions` | Number of actions planned, on a dry run too |
+
+## Usage as composite step
+
+```yaml
+on:
+  workflow_dispatch:
+  # schedule:
+  #   - cron: "7 * * * *"   # hourly, once the dry run looks right
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+jobs:
+  sweep:
+    runs-on: ${{ (github.event.repository.visibility == 'public' && vars.PUBLIC_RUNNERS) || (github.event.repository.visibility != 'public' && vars.LIGHT_RUNNERS) || vars.GENERAL_RUNNERS || vars.FALLBACK_RUNNERS }}
+    concurrency:
+      group: dependabot-repo-card-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - name: Sweep the Dependabot repository card
+        uses: LerianStudio/shared-workflows-public/src/notify/dependabot-repo-card@tier-1
+        with:
+          slack-token: ${{ secrets.HOB_BOT_SLACK_TOKEN }}
+          github-token: ${{ github.token }}
+          channel: ${{ vars.HOB_BOT_DEPENDABOT_CARD_CHANNEL }}
+          agent: ${{ vars.HOB_BOT_DEPENDABOT_CARD_AGENT }}
+          reviewer: ${{ vars.HOB_BOT_DEPENDABOT_CARD_REVIEWER }}
+          dry-run: "true"
+```
+
+A pull request branch can be tried the same way, with `@<branch>` in place of `@tier-1`. Run one sweep at a time per repository: the plan is idempotent, but two simultaneous sweeps can race on a post.
+
+## Required permissions
+
+```yaml
+permissions:
+  contents: read        # the head commit message, for the priority
+  pull-requests: read
+  issues: read          # comments and events of a closed pull request
+```
+
+## Tests
+
+`python3 -I src/notify/dependabot-repo-card/test.py` runs without network. It covers the texts, the priority rule, the thread parser, the plan (idempotence, resume after a crash, the hand-off gate, the end rule, re-adoption, legacy cards, Severino echoing other people's text, lost priority answers and converts, label retries, the history stop rule and thread paging) and the collect and execute layers against a fake GitHub and a fake Slack with a scripted Severino and a fake clock: pagination, the author, head and base filters, the supersede detection, a GitHub error before any Slack write, empty lists making no Slack call, a dry run that posts nothing and prints no Slack text, a failure that stops one card only, and bounded waits.
