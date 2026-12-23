@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.38.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.38.0)
+
+✨ Features:
+- Added a new composite, `src/notify/dependabot-repo-card`, that runs a repository-wide Dependabot card sweep. No workflow calls it yet, so nothing changes until you call it yourself. (#145, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.37.0...v1.38.0)
+
+---
+
 ## [1.37.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.37.0)
 
 ✨ Features:
