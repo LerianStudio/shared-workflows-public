@@ -539,6 +539,14 @@ class CrashAfterFirstMessage(unittest.TestCase):
         self.assertTrue(card.confirmed)
         self.assertEqual(card.key, "MAP-78")
 
+    def test_already_has_a_task_with_a_bare_map_id_counts_too(self):
+        # Severino's fallback for the Lerian Map backend when it cannot read the task: the bare numeric id.
+        self.sim.sev(self.root, "Esta thread já tem uma tarefa: 42")
+        card = sweep.parse_thread(CFG, self.sim.thread_list()[0])
+        self.assertTrue(card.confirmed)
+        self.assertEqual(card.key, "MAP-42")  # Map's display key, as Severino's own scrape names it
+        self.assertEqual(sweep.sev_confirmation("Esta thread já tem uma tarefa: `42`"), ("MAP-42", ""))
+
     def test_waiting_for_a_priority_does_not_confirm(self):
         self.sim.sev(self.root, "Esta thread já tem uma tarefa aguardando prioridade. Responda com `@severino low`")
         self.assertFalse(sweep.parse_thread(CFG, self.sim.thread_list()[0]).confirmed)
@@ -1072,7 +1080,7 @@ class Texts(unittest.TestCase):
         for text in tags:
             self.assertTrue(sweep.is_severino_safe(text, {f"<@{AGENT}>"}), text)
             self.assertNotIn(f"<@{SEV}>", text)
-        alerts = [sweep.alert_watchdog_text(CFG, [1, 2])] + [sweep.alert_command_text(CFG, k) for k in sweep.ALERT_WHAT]
+        alerts = [sweep.alert_watchdog_text(CFG, [1, 2])] + [sweep.alert_command_text(CFG, k) for k in (*sweep.ALERT_WHAT, "label")]
         alerts += [sweep.alert_command_text(CFG, "create", silent) for silent in (False, True)]
         for text in alerts:
             self.assertTrue(sweep.is_severino_safe(text, {f"<!subteam^{ALERT}>"}), text)
@@ -1512,13 +1520,9 @@ class CreateAlerts(unittest.TestCase):
         self.assertEqual(sweep._alert_key(text), "create")
         self.assertEqual(sim.plan(gh_of([pr(1, T0)])), [])
 
-    def test_both_variants_and_the_old_wording_parse_as_create(self):
+    def test_both_variants_parse_as_create(self):
         for silent in (True, False):
             self.assertEqual(sweep._alert_key(sweep.alert_command_text(CFG, "create", silent)), "create")
-        self.assertEqual(
-            sweep._alert_key(f"<!subteam^{ALERT}> o Severino não confirmou a criação do card deste card em três tentativas."),
-            "create",
-        )
 
 
 # =============================================================================================================
@@ -1566,6 +1570,9 @@ def gh_pr(n, created, user=BOT, head=REPO, base=REPO, base_ref="develop", update
     }
 
 
+SEV_HELP_TEXT = "🤖 *Comandos do Severino:*\n\n*Criação de Tarefas:*\n • `@severino [descrição da tarefa]` - Criar nova tarefa"
+
+
 class World:
     """A fake GitHub and a fake Slack (storage is `Sim`) with a scripted Severino and one clock for everything."""
 
@@ -1577,6 +1584,7 @@ class World:
         self.fail_path = None
         self.open_reads = 0
         self.on_open_read = None
+        self.priority_words = 0
         self.severino = "auto"  # auto | no_pending | has_task | no_label (any other value: Severino says nothing)
         self.fail_thread = None
         self.post_times = []
@@ -1641,6 +1649,7 @@ class World:
             messages = [thread["root"]] + thread["replies"]
             if params.get("oldest"):
                 messages = [m for m in messages if float(m["ts"]) > float(params["oldest"])]
+                messages = messages[: int(params["limit"])]  # Slack returns at most `limit`, oldest first
             elif self.reply_page:
                 start, size = int(params.get("cursor") or 0), self.reply_page
                 answer = {"ok": True, "messages": messages[start : start + size]}
@@ -1682,7 +1691,66 @@ class World:
             if not thread:
                 sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
             elif re.fullmatch(rf"<@{SEV}> (low|medium|high|urgent)", text):
+                sim.sev(root, SEV_HELP_TEXT)  # a mapped thread answers a priority word with the help text
+            elif re.fullmatch(rf"<@{SEV}> convert to task (low|medium|high|urgent)", text):
                 sim.sev(root, "Esta thread já tem uma tarefa: <https://map.example/t/1|MAP-1>")
+            elif text == f"<@{SEV}> label security":
+                sim.sev(root, "<https://map.example/t/1|MAP-1> classificada como `security`.")
+        elif self.severino == "person_help":
+            # A person mentions Severino and Severino helps them while the convert is in flight; then the task.
+            if re.fullmatch(rf"<@{SEV}> convert to task (low|medium|high|urgent)", text):
+                sim.reply(root, PERSON, f"<@{SEV}> help")
+                sim.sev(root, SEV_HELP_TEXT)
+                sim.sev(root, "Tarefa criada ✅\n• <https://map.example/t/1|MAP-1>")
+            elif text == f"<@{SEV}> label security":
+                sim.sev(root, "<https://map.example/t/1|MAP-1> classificada como `security`.")
+        elif self.severino == "pending_task":
+            # Severino holds the pending task: a convert is answered with "aguardando prioridade", a priority word
+            # creates the task.
+            if re.fullmatch(rf"<@{SEV}> convert to task (low|medium|high|urgent)", text):
+                sim.sev(root, PENDING)
+            elif re.fullmatch(rf"<@{SEV}> (low|medium|high|urgent)", text):
+                sim.sev(root, "Tarefa criada ✅\n• <https://map.example/t/1|MAP-1>")
+            elif text == f"<@{SEV}> label security":
+                sim.sev(root, "<https://map.example/t/1|MAP-1> classificada como `security`.")
+        elif self.severino == "person_no_pending":
+            # While the convert is in flight a person sends a priority word and Severino answers THEM with "Nenhuma
+            # tarefa pendente"; the convert itself is then confirmed.
+            if re.fullmatch(rf"<@{SEV}> convert to task (low|medium|high|urgent)", text):
+                sim.reply(root, PERSON, f"<@{SEV}> high")
+                sim.sev(root, NO_PENDING)
+                sim.sev(root, "Tarefa criada ✅\n• <https://map.example/t/1|MAP-1>")
+            elif text == f"<@{SEV}> label security":
+                sim.sev(root, "<https://map.example/t/1|MAP-1> classificada como `security`.")
+        elif self.severino == "slow_create_person_help":
+            # Hob-bot's priority word starts a slow create; meanwhile a person mentions Severino, who helps them,
+            # and only then does "Tarefa criada" land.
+            if re.fullmatch(rf"<@{SEV}> (low|medium|high|urgent)", text):
+                sim.reply(root, PERSON, f"<@{SEV}> help")
+                sim.sev(root, SEV_HELP_TEXT)
+                sim.sev(root, "Tarefa criada ✅\n• <https://map.example/t/1|MAP-1>")
+            elif text == f"<@{SEV}> label security":
+                sim.sev(root, "<https://map.example/t/1|MAP-1> classificada como `security`.")
+            elif re.fullmatch(rf"<@{SEV}> convert to task (low|medium|high|urgent)", text):
+                sim.sev(root, PENDING)
+        elif self.severino in ("slow_create_plain_help", "help_after_answer"):
+            # Severino's help for a person lands after Hob-bot's priority word (the person's plain-text `@severino
+            # help` came in mid-create, or just before the word), then the task.
+            if re.fullmatch(rf"<@{SEV}> (low|medium|high|urgent)", text):
+                if self.severino == "slow_create_plain_help":
+                    sim.reply(root, PERSON, "@Severino help")
+                sim.sev(root, SEV_HELP_TEXT)
+                sim.sev(root, "Tarefa criada ✅\n• <https://map.example/t/1|MAP-1>")
+            elif text == f"<@{SEV}> label security":
+                sim.sev(root, "<https://map.example/t/1|MAP-1> classificada como `security`.")
+        elif self.severino == "help_then_pending":
+            # The first priority word gets the help, the convert gets "aguardando prioridade" (a create still
+            # holds the pending entry), the next priority word creates the task.
+            if re.fullmatch(rf"<@{SEV}> convert to task (low|medium|high|urgent)", text):
+                sim.sev(root, PENDING)
+            elif re.fullmatch(rf"<@{SEV}> (low|medium|high|urgent)", text):
+                self.priority_words += 1
+                sim.sev(root, SEV_HELP_TEXT if self.priority_words == 1 else "Tarefa criada ✅\n• <https://map.example/t/1|MAP-1>")
             elif text == f"<@{SEV}> label security":
                 sim.sev(root, "<https://map.example/t/1|MAP-1> classificada como `security`.")
         elif self.severino == "no_label":
@@ -1834,11 +1902,11 @@ class Collect(unittest.TestCase):
 
 
 class Execute(unittest.TestCase):
-    def test_empty_lists_make_no_slack_call(self):
+    def test_empty_lists_post_nothing(self):
         w = World()
         code, outputs, log = w.run()
         self.assertEqual((code, outputs["acted"]), (0, "false"))
-        self.assertEqual(w.slack_methods, [])
+        self.assertNotIn("chat.postMessage", w.slack_methods)
 
     def test_github_error_comes_before_any_slack_call(self):
         w = World()
@@ -1953,6 +2021,15 @@ class Execute(unittest.TestCase):
         with mock.patch.object(sweep, "http_post", lambda *a, **k: calls.append(a)):
             with self.assertRaisesRegex(sweep.SweepError, "Refused to post"):
                 runner.post("@severino hello")
+        self.assertEqual(calls, [])
+
+    def test_a_text_over_the_limit_is_refused(self):
+        cfg = sweep.read_config(ENV) | {"channel_id": CHANNEL_ID, "agent": AGENT}
+        runner = sweep.Runner(cfg)
+        calls = []
+        with mock.patch.object(sweep, "http_post", lambda *a, **k: calls.append(a)):
+            with self.assertRaisesRegex(sweep.SweepError, "longer than"):
+                runner.post("a" * (sweep.MAX_TEXT + 1))
         self.assertEqual(calls, [])
 
 
@@ -2380,13 +2457,36 @@ class SeverinoSteps(unittest.TestCase):
         self.assertLessEqual(w.sim.clock - start, 2 * sweep.WAIT_SECONDS + 4 * sweep.POLL_SECONDS + 20)
 
     def test_a_thread_that_already_has_a_task_continues_to_the_label(self):
+        # Severino made the task and mapped the thread but lost "Tarefa criada": a priority word gets the help text,
+        # which leads to the convert ("Esta thread já tem uma tarefa"), then the label and the first tag.
         w = World()
-        w.add_open(1)
+        root = w.sim.root(sweep.first_message(CFG, [1]))
+        w.sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        w.sim.hob(root, f"<@{SEV}> medium")
+        w.sim.clock += 11 * MIN
+        w.add_open(1, age_min=300)
         w.severino = "has_task"
         code, outputs, _ = w.run()
-        texts = [t for _, t in w.posts]
-        self.assertEqual(texts[2], f"<@{SEV}> label security")
+        texts = [t for th, t in w.posts if th == root]
+        self.assertEqual(texts[:3], [f"<@{SEV}> medium", f"<@{SEV}> convert to task medium", f"<@{SEV}> label security"])
         self.assertTrue(texts[3].startswith(f"<@{AGENT}> faça a triagem destes PRs"))
+        self.assertEqual((code, outputs["cards-failed"]), (0, "0"))
+
+    def test_a_help_severino_gives_a_person_during_a_convert_does_not_end_the_wait(self):
+        # The convert step accepts "aguardando prioridade", not a help: the person's help lands before "Tarefa criada".
+        w = World()
+        root = w.sim.root(sweep.first_message(CFG, [1]))
+        w.sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        w.sim.hob(root, f"<@{SEV}> medium")
+        w.sim.sev(root, SEV_HELP_TEXT)  # the help that proves the task: the plan is a convert
+        w.sim.clock += 11 * MIN
+        w.add_open(1, age_min=300)
+        w.severino = "person_help"
+        code, outputs, log = w.run()
+        texts = [t for th, t in w.posts if th == root]
+        self.assertEqual(texts[:3], [f"<@{SEV}> convert to task medium", f"<@{SEV}> label security", texts[2]])
+        self.assertTrue(texts[2].startswith(f"<@{AGENT}> faça a triagem destes PRs"))
+        self.assertNotIn("did not take the answer", log)
         self.assertEqual((code, outputs["cards-failed"]), (0, "0"))
 
 
@@ -2966,6 +3066,659 @@ class ActionFile(unittest.TestCase):
     def test_dry_run_defaults_to_false_and_the_repo_is_not_an_input(self):
         self.assertRegex(self.text, r"dry-run:\n(?:    .*\n)*?    default: 'false'")
         self.assertNotIn("repository:", self.text.split("outputs:")[0])
+
+
+# ----------------- Probe tests for the PR 145 Radagast findings -----------------
+SLACK_LIMIT = 4000
+
+
+class TextLength(unittest.TestCase):
+    """F1: no text Hob-bot posts may pass Slack's 4,000 characters."""
+
+    def test_a_large_burst_keeps_the_first_message_under_the_limit_and_joins_the_rest(self):
+        sim = Sim(T0 + 600 * MIN)
+        numbers = list(range(1000, 1070))
+        gh = gh_of([pr(n, T0) for n in numbers[:-1]] + [pr(numbers[-1], T0, "high")])
+        open_card = actions(sim.plan(gh), "open_card")[0]
+        self.assertLessEqual(len(open_card["text"]), SLACK_LIMIT)
+        self.assertIn(numbers[-1], open_card["prs"])  # the highest priority is listed, so a resume answers it
+        self.assertEqual(open_card["priority"], "high")
+        self.assertEqual(sweep.classify_root(CFG, {"user": HOB, "text": open_card["text"]}), ("new", open_card["prs"]))
+        sim.sweep(gh)
+        card = sweep.parse_thread(CFG, sim.thread_list()[0])
+        self.assertEqual(sorted(card.members), numbers)  # the rest joined through the normal join path
+        self.assertEqual(len(sim.threads), 1)
+        sim.clock += HOUR
+        self.assertNotIn("open", [e["kind"] for e in sim.plan(gh)])
+
+    def test_a_long_update_is_posted_in_messages_under_the_limit(self):
+        w = World()
+        sim = w.sim
+        numbers = list(range(1000, 1060))
+        sim.clock -= 3 * HOUR
+        root = sim.new_card(numbers)
+        sim.tag(root, numbers[:5])
+        sim.clock += 3 * HOUR
+        for n in numbers:
+            w.pulls[n] = gh_pr(n, T0, state="closed", closed_at=sim.clock - HOUR)
+            w.events[n] = [{"event": "closed", "actor": BOT}]
+        w.closed.append(gh_pr(numbers[0], T0, state="closed", closed_at=sim.clock - HOUR, updated=sim.clock - HOUR))
+        w.run()
+        updates = [t for th, t in w.posts if th == root and not t.startswith("<@")]
+        self.assertGreater(len(updates), 1)
+        self.assertTrue(all(len(t) <= SLACK_LIMIT for _, t in w.posts))
+        self.assertTrue(updates[-1].endswith(sweep.END_DELETE))
+        self.assertFalse(any(sweep.END_DELETE in t for t in updates[:-1]))
+        card = sweep.parse_thread(CFG, sim.thread_list()[0])
+        self.assertTrue(all(card.members[n].state == "closed" for n in numbers))
+
+    def test_a_long_watchdog_alert_is_cut_and_the_rest_follow(self):
+        sim = Sim(T0 + 600 * MIN)
+        numbers = list(range(10000, 10070))
+        root = sim.new_card(numbers)
+        sim.tag(root, numbers)
+        sim.tag(root, numbers, "retry")
+        sim.clock += 3 * HOUR
+        gh = gh_of([pr(n, T0) for n in numbers])
+        alerted = []
+        for _ in range(3):
+            alert = actions(sim.plan(gh), "alert")
+            if not alert:
+                break
+            self.assertLessEqual(len(alert[0]["text"]), SLACK_LIMIT)
+            alerted += alert[0]["prs"]
+            sim.hob(root, alert[0]["text"])
+        self.assertEqual(sorted(alerted), numbers)
+
+
+class StrandedEnd(unittest.TestCase):
+    """F2: a live card whose last close left the lookback still ends."""
+
+    def test_a_card_whose_last_close_left_the_lookback_still_ends(self):
+        w = World()
+        sim = w.sim
+        root = sim.new_card([5])
+        sim.tag(root, [5])
+        closed_at = sim.clock
+        sim.hob(root, sweep.line_merged(CFG, 5))
+        sim.clock += 73 * HOUR  # past closed-lookback-hours (72)
+        w.pulls[5] = gh_pr(5, T0, state="closed", merged_at=closed_at, closed_at=closed_at)
+        code, _, _ = w.run()
+        texts = [t for _, t in w.posts]
+        self.assertEqual(code, 0)
+        self.assertIn(sweep.END_DONE, texts)
+        self.assertIn(f"<@{SEV}> done", texts)
+
+    def test_no_pr_and_no_card_posts_nothing(self):
+        w = World()
+        code, outputs, _ = w.run()
+        self.assertEqual((code, outputs["acted"], w.posts), (0, "false", []))
+
+    def test_a_quiet_repository_reads_a_bounded_history_and_does_not_warn(self):
+        """F2: no PR anchors the scan, so a long history without a card stops at the history-days window."""
+        w = World()
+        sim = w.sim
+        now = sim.clock
+        for day in range(100, 0, -1):
+            sim.clock = now - day * 86400
+            sim.root("chatter", user=PERSON)
+        sim.clock = now
+        with mock.patch.object(sweep, "HISTORY_PAGES", 20):
+            code, outputs, log = w.run(HISTORY_DAYS="3")
+        self.assertEqual((code, outputs["acted"], w.posts), (0, "false", []))
+        self.assertLessEqual(w.slack_methods.count("conversations.history"), 4)
+        self.assertNotIn("::warning::", log)
+
+    def test_a_quiet_repository_with_more_pages_than_the_cap_in_the_window_is_silent(self):
+        """The window holds more pages than HISTORY_PAGES and no repository root: no post, exit 0, no warning."""
+        w = World()
+        sim = w.sim
+        now = sim.clock
+        for i in range(12):
+            sim.clock = now - 60 - i * 60
+            sim.root("chatter", user=PERSON)
+        sim.clock = now
+        with mock.patch.object(sweep, "HISTORY_PAGES", 3):
+            code, outputs, log = w.run(HISTORY_DAYS="30")
+        self.assertEqual((code, outputs["acted"], w.posts), (0, "false", []))
+        self.assertEqual(w.slack_methods.count("conversations.history"), 3)
+        self.assertNotIn("::warning::", log)
+
+    def test_a_quiet_repository_stops_at_the_first_card_past_a_day(self):
+        w = World()
+        sim = w.sim
+        now = sim.clock
+        for day in range(60, 5, -1):
+            sim.clock = now - day * 86400
+            sim.root("chatter", user=PERSON)
+        sim.clock = now - 5 * 86400
+        sim.new_card([9])
+        sim.clock = now
+        sim.root("chatter", user=PERSON)
+        w.pulls[9] = gh_pr(9, T0, state="closed", closed_at=now - 5 * 86400)
+        code, _, log = w.run()
+        self.assertEqual(code, 0)
+        self.assertLessEqual(w.slack_methods.count("conversations.history"), 2)
+        self.assertNotIn("::warning::", log)
+
+
+class ReopenAtLookup(unittest.TestCase):
+    """F4: a member that the lookup reads open is open, never the record's stale close."""
+
+    def test_a_member_read_open_at_the_lookup_blocks_the_end(self):
+        w = World()
+        sim = w.sim
+        root = sim.new_card([5, 6])
+        sim.tag(root, [5, 6])
+        closed_at = sim.clock
+        sim.hob(root, f"{link(5)} fechado sem merge.\n{link(6)} fechado sem merge.")
+        sim.clock += 2 * HOUR
+        w.pulls[5] = gh_pr(5, T0)  # reopened after the open list was read
+        w.pulls[6] = gh_pr(6, T0, state="closed", closed_at=closed_at)
+        w.closed.append(gh_pr(6, T0, state="closed", closed_at=closed_at, updated=sim.clock - MIN))
+
+        def merged_before_reread(reads):
+            if reads == 2:
+                w.pulls[5] = gh_pr(5, T0, state="closed", merged_at=sim.clock, closed_at=sim.clock)
+
+        w.on_open_read = merged_before_reread
+        w.run()
+        texts = [t for _, t in w.posts]
+        self.assertNotIn(f"<@{SEV}> delete", texts)
+        self.assertFalse(any(sweep.END_DELETE in t for t in texts))
+        self.assertIn(sweep.line_reopened(CFG, 5), texts)
+
+
+class CaseOnlyRename(unittest.TestCase):
+    """F7: a case-only rename keeps the live card and its record."""
+
+    def test_old_casing_roots_lines_and_tags_still_parse(self):
+        old = dict(CFG, repo="LerianStudio/Example")
+        sim = Sim(T0 + 600 * MIN)
+        root = sim.root(sweep.first_message(old, [1, 2]))
+        sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        sim.hob(root, f"<@{SEV}> medium")
+        sim.sev(root, "Tarefa criada ✅\n• <https://map.example/t/7|MAP-7>")
+        sim.hob(root, f"<@{SEV}> label security")
+        sim.sev(root, "<https://map.example/t/7|MAP-7> classificada como `security`.")
+        sim.hob(root, sweep.tag_text(old, "first", [1, 2], "MAP-7"))
+        sim.hob(root, sweep.line_merged(old, 1))
+        card = sweep.parse_thread(CFG, sim.thread_list()[0])
+        self.assertIsNotNone(card)
+        self.assertEqual(card.members[1].state, "merged")
+        self.assertEqual(card.tags[0].prs, [1, 2])
+        sim.clock += 3 * HOUR
+        plans = sweep.plan(gh_of([pr(2, T0)], {1: merged(T0)}), sim.thread_list(), sim.clock, CFG)
+        self.assertNotIn("open", [e["kind"] for e in plans])
+
+
+class OwnerTagSkipsTrackedOnly(unittest.TestCase):
+    """L1: the owner-recovery tag names normal members first."""
+
+    def test_a_tracked_only_member_is_not_named(self):
+        cfg = dict(CFG, batch_max=1)
+        sim = Sim(T0 + 600 * MIN)
+        root = sim.new_card([200], assigned=False)
+        sim.hob(root, sweep.line_joined(cfg, 100, "medium", tracked_only=True))
+        sim.tag(root, [200])
+        sim.clock += HOUR
+        sim.hob(root, f"{link(100)} mergeado.\n{link(200)} mergeado.")
+        sim.clock += HOUR
+        gh = gh_of([], {100: merged(sim.clock - 2 * HOUR), 200: merged(sim.clock - 2 * HOUR)})
+        tags = actions(sweep.plan(gh, sim.thread_list(), sim.clock, cfg), "tag")
+        self.assertEqual([a["prs"] for a in tags], [[200]])
+
+
+class LabelAlertNamesTheClassification(unittest.TestCase):
+    """L2: the label alert names the label that was sent."""
+
+    def test_label_alert_uses_the_configured_classification(self):
+        cfg = dict(CFG, classification="dependencies")
+        text = sweep.alert_command_text(cfg, "label")
+        self.assertIn("a label dependencies", text)
+        self.assertNotIn("security", text)
+        self.assertEqual(sweep._alert_key(text), "label")
+        self.assertTrue(sweep.is_severino_safe(text, {f"<!subteam^{ALERT}>"}))
+
+
+HELP = ("🤖 *Comandos do Severino:*\n\n*Criação de Tarefas:*\n"
+        " • `@severino [descrição da tarefa]` - Criar nova tarefa (o bot perguntará a prioridade)")
+PENDING = ("Esta thread já tem uma tarefa aguardando prioridade. "
+           "Responda com `@severino low`, `medium`, `high` ou `urgent`.")
+CANCEL = "O card <https://map.example/t/7|MAP-7> foi movido para *CANCELED* :x:"
+START = "O card <https://map.example/t/7|MAP-7> foi movido para *IN PROGRESS* :hourglass-2:"
+REVIEW = "O card <https://map.example/t/7|MAP-7> foi movido para *TO REVIEW* :review:"
+DONE_SUM = "📝 *Resumo da atividade* <https://map.example/t/7|MAP-7>:\n\nok"
+DELETED = "O card <https://map.example/t/7|MAP-7> foi deletado :deleted:"
+
+
+class F3LostConfirmation(unittest.TestCase):
+    """Severino created the task and saved the thread mapping, but "Tarefa criada" was never posted. Real Severino
+    answers a priority word in a mapped thread with its help text (slack_events.py:231-236, 321-322)."""
+
+    def setUp(self):
+        self.sim = Sim(T0 + 600 * MIN)
+        self.root = self.sim.root(sweep.first_message(CFG, [1, 2]))
+        self.gh = gh_of([pr(1, T0, "low"), pr(2, T0, "high")])
+        self.sim.sev(self.root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        self.sim.hob(self.root, f"<@{SEV}> high")
+
+    def test_help_after_the_answer_leads_to_the_convert_and_then_the_label(self):
+        self.sim.sev(self.root, HELP)
+        self.sim.clock += 11 * MIN
+        act = self.sim.plan(self.gh)[0]["actions"]
+        self.assertEqual([(a["type"], a["text"]) for a in act], [("convert", f"<@{SEV}> convert to task high")])
+        self.sim.hob(self.root, act[0]["text"])
+        self.sim.sev(self.root, "Esta thread já tem uma tarefa: <https://map.example/tarefas/7|MAP-7>")
+        self.sim.clock += 11 * MIN
+        self.assertEqual(types(self.sim.plan(self.gh)), ["label"])
+
+    def test_no_create_alert_while_severino_answers_help(self):
+        for _ in range(3):
+            self.sim.clock += 11 * MIN
+            plans = self.sim.plan(self.gh)
+            for a in plans[0]["actions"]:
+                self.sim.hob(self.root, a["text"])
+                if a["type"] == "priority_answer":
+                    self.sim.sev(self.root, HELP)
+                elif a["type"] == "convert":
+                    self.sim.sev(self.root, "Esta thread já tem uma tarefa: <https://map.example/tarefas/7|MAP-7>")
+        card = sweep.parse_thread(CFG, self.sim.thread_list()[0])
+        self.assertTrue(card.confirmed)
+        self.assertEqual([k for _, k, _ in card.alerts], [])
+
+    def test_help_from_a_person_or_before_the_answer_does_not_count(self):
+        self.sim.reply(self.root, PERSON, HELP)
+        self.sim.clock += 11 * MIN
+        self.assertEqual(types(self.sim.plan(self.gh)), ["priority_answer"])
+        sim = Sim(T0 + 600 * MIN)
+        root = sim.root(sweep.first_message(CFG, [1]))
+        sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        sim.sev(root, HELP)  # someone asked Severino for help before Hob-bot answered
+        sim.hob(root, f"<@{SEV}> medium")
+        sim.clock += 11 * MIN
+        self.assertEqual(types(sim.plan(gh_of([pr(1, T0)]))), ["priority_answer"])
+
+    def test_help_that_answers_a_person_who_mentioned_severino_does_not_count(self):
+        """F3: Severino helps a person's `@severino help` or bare mention; that is no proof of a task."""
+        self.sim.reply(self.root, PERSON, f"<@{SEV}> help")
+        self.sim.sev(self.root, HELP)
+        self.sim.clock += 11 * MIN
+        self.assertEqual(types(self.sim.plan(self.gh)), ["priority_answer"])
+        # A mention before Hob-bot's newest answer does not hide the help that answers that answer.
+        sim = Sim(T0 + 600 * MIN)
+        root = sim.root(sweep.first_message(CFG, [1]))
+        sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        sim.reply(root, PERSON, f"<@{SEV}>")
+        sim.sev(root, HELP)  # Severino answered that mention before Hob-bot answered
+        sim.hob(root, f"<@{SEV}> medium")
+        sim.sev(root, HELP)
+        sim.clock += 11 * MIN
+        self.assertEqual(types(sim.plan(gh_of([pr(1, T0)]))), ["convert"])
+        # A mention after Severino's last message before the answer may own the help that follows the answer.
+        sim = Sim(T0 + 600 * MIN)
+        root = sim.root(sweep.first_message(CFG, [1]))
+        sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        sim.reply(root, PERSON, "@severino")
+        sim.hob(root, f"<@{SEV}> medium")
+        sim.sev(root, HELP)
+        sim.clock += 11 * MIN
+        self.assertEqual(types(sim.plan(gh_of([pr(1, T0)]))), ["priority_answer"])
+        # A help before any Hob-bot answer is no proof either.
+        sim = Sim(T0 + 600 * MIN)
+        root = sim.root(sweep.first_message(CFG, [1]))
+        sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        sim.sev(root, HELP)
+        sim.clock += 11 * MIN
+        self.assertEqual(types(sim.plan(gh_of([pr(1, T0)]))), ["priority_answer"])
+
+    def test_severinos_waiting_for_priority_reply_to_a_convert_leads_to_the_priority_answer(self):
+        self.sim.sev(self.root, "Nenhuma tarefa pendente encontrada para definir prioridade. :error-win:")
+        self.sim.hob(self.root, f"<@{SEV}> convert to task high")
+        self.sim.sev(self.root, PENDING)
+        self.sim.clock += 11 * MIN
+        act = self.sim.plan(self.gh)[0]["actions"]
+        self.assertEqual([(a["type"], a["text"]) for a in act], [("priority_answer", f"<@{SEV}> high")])
+
+    def test_the_resume_answers_the_priority_when_the_convert_gets_the_waiting_reply(self):
+        w = World()
+        root = w.sim.root(sweep.first_message(CFG, [1]))
+        w.sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        w.sim.hob(root, f"<@{SEV}> medium")
+        w.sim.sev(root, "Nenhuma tarefa pendente encontrada para definir prioridade. :error-win:")
+        w.sim.clock += 11 * MIN
+        w.add_open(1, age_min=300)
+        w.severino = "pending_task"
+        code, outputs, _ = w.run()
+        texts = [t for th, t in w.posts if th == root]
+        self.assertEqual(
+            texts[:3], [f"<@{SEV}> convert to task medium", f"<@{SEV}> medium", f"<@{SEV}> label security"]
+        )
+        self.assertEqual((code, outputs["cards-failed"]), (0, "0"))
+
+    def test_a_no_pending_severino_gives_a_person_during_a_convert_does_not_end_the_wait(self):
+        w = World()
+        root = w.sim.root(sweep.first_message(CFG, [1]))
+        w.sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        w.sim.hob(root, f"<@{SEV}> medium")
+        w.sim.sev(root, SEV_HELP_TEXT)  # the plan is a convert
+        w.sim.clock += 11 * MIN
+        w.add_open(1, age_min=300)
+        w.severino = "person_no_pending"
+        code, outputs, log = w.run()
+        texts = [t for th, t in w.posts if th == root]
+        self.assertEqual(texts[:2], [f"<@{SEV}> convert to task medium", f"<@{SEV}> label security"])
+        self.assertNotIn("did not take the answer", log)
+        self.assertEqual((code, outputs["cards-failed"]), (0, "0"))
+
+    def test_a_persons_help_during_a_slow_create_does_not_start_a_convert(self):
+        """Severino answers a person's `@severino help` while Hob-bot's priority answer is still creating the task.
+        That help is not for Hob-bot: no convert, no second priority answer, and the card finishes on 'Tarefa criada'."""
+        w = World()
+        root = w.sim.root(sweep.first_message(CFG, [1]))
+        w.sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        w.sim.clock += 11 * MIN
+        w.add_open(1, age_min=300)
+        w.severino = "slow_create_person_help"
+        code, outputs, log = w.run()
+        texts = [t for th, t in w.posts if th == root]
+        self.assertEqual(texts[:2], [f"<@{SEV}> medium", f"<@{SEV}> label security"])
+        self.assertFalse([t for t in texts if "convert" in t])
+        self.assertEqual(len([t for t in texts if t == f"<@{SEV}> medium"]), 1)
+        self.assertNotIn("::warning::", log)
+        self.assertEqual((code, outputs["cards-failed"]), (0, "0"))
+
+    def test_a_card_in_a_thread_longer_than_one_page_of_replies_finishes_in_one_run(self):
+        """The wait reads only the replies after Hob-bot's post (one page), so a long thread does not hide Severino's
+        answer; the help guard takes what was read before the post from the plan."""
+        w = World()
+        root = w.sim.root(sweep.first_message(CFG, [1]))
+        w.sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        for i in range(1200):
+            w.sim.reply(root, "U0CHATTY", f"chatter {i}")
+        w.sim.clock += 11 * MIN
+        w.add_open(1, age_min=300)
+        code, outputs, log = w.run()
+        texts = [t for th, t in w.posts if th == root]
+        self.assertEqual(texts[:2], [f"<@{SEV}> medium", f"<@{SEV}> label security"])
+        self.assertNotIn("::warning::", log)
+        self.assertEqual((code, outputs["cards-failed"]), (0, "0"))
+
+    def test_a_plain_text_mention_of_severino_mid_create_does_not_start_a_convert(self):
+        """Severino reacts to a plain-text `@severino` too (is_bot_mentioned), so its help may be a person's."""
+        w = World()
+        root = w.sim.root(sweep.first_message(CFG, [1]))
+        w.sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        w.sim.clock += 11 * MIN
+        w.add_open(1, age_min=300)
+        w.severino = "slow_create_plain_help"
+        code, outputs, log = w.run()
+        texts = [t for th, t in w.posts if th == root]
+        self.assertEqual(texts[:2], [f"<@{SEV}> medium", f"<@{SEV}> label security"])
+        self.assertFalse([t for t in texts if "convert" in t])
+        self.assertEqual((code, outputs["cards-failed"]), (0, "0"))
+
+    def test_a_mention_just_before_the_answer_owns_the_help_just_after_it(self):
+        """A person mentions Severino after its prompt and before Hob-bot's answer; the help that lands after the
+        answer may be for the person, so the wait goes on to 'Tarefa criada' and no convert is posted."""
+        w = World()
+        root = w.sim.root(sweep.first_message(CFG, [1]))
+        w.sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        w.sim.reply(root, PERSON, f"<@{SEV}> help")
+        w.sim.clock += 11 * MIN
+        w.add_open(1, age_min=300)
+        w.severino = "help_after_answer"
+        code, outputs, log = w.run()
+        texts = [t for th, t in w.posts if th == root]
+        self.assertEqual(texts[:2], [f"<@{SEV}> medium", f"<@{SEV}> label security"])
+        self.assertFalse([t for t in texts if "convert" in t])
+        self.assertEqual((code, outputs["cards-failed"]), (0, "0"))
+
+    def test_a_help_triggered_convert_answered_with_waiting_for_priority_stops_the_card_until_the_next_sweep(self):
+        """The first create may still be running, so the run does not answer the priority a second time; the next
+        sweep, after the resend gap, answers it once."""
+        w = World()
+        root = w.sim.root(sweep.first_message(CFG, [1]))
+        w.sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        w.sim.clock += 11 * MIN
+        w.add_open(1, age_min=300)
+        w.severino = "help_then_pending"
+        code, outputs, log = w.run()
+        texts = [t for th, t in w.posts if th == root]
+        self.assertEqual(texts, [f"<@{SEV}> medium", f"<@{SEV}> convert to task medium"])
+        self.assertEqual((code, outputs["cards-failed"]), (1, "1"))
+        self.assertIn("still creating", log)
+        w.sim.clock += 11 * MIN
+        code, outputs, log = w.run()
+        texts = [t for th, t in w.posts if th == root]
+        self.assertEqual(
+            texts[:4],
+            [f"<@{SEV}> medium", f"<@{SEV}> convert to task medium", f"<@{SEV}> medium", f"<@{SEV}> label security"],
+        )
+        self.assertEqual(len([t for t in texts if t == f"<@{SEV}> medium"]), 2)
+        self.assertEqual((code, outputs["cards-failed"]), (0, "0"))
+
+    def test_the_colon_form_of_the_help_emoji_counts(self):
+        self.sim.sev(self.root, HELP.replace("🤖", ":robot_face:"))
+        self.sim.clock += 11 * MIN
+        self.assertEqual(types(self.sim.plan(self.gh)), ["convert"])
+
+
+class RacesAfterThePlanRead(unittest.TestCase):
+    """What lands in a card's thread after the sweep read it and before Hob-bot's first post."""
+
+    def world(self, severino):
+        """A World that runs `inject(world, root)` once, in the window after the newest read of the card's thread;
+        `when` says which read opens the window: "first" (the snapshot read) or "last" (any read, right before the
+        post that closes it)."""
+        outer = self
+
+        class Raced(World):
+            def __init__(self):
+                super().__init__()
+                self.inject = None
+                self.when = "first"
+                self.root = None
+                self.reads = 0
+                self.armed = False
+
+            def http_post(self, method, token, params):
+                answer = super().http_post(method, token, params)
+                if method == "conversations.replies" and not params.get("oldest") and params.get("ts") == self.root:
+                    self.reads += 1
+                    if self.inject and (self.when == "last" or self.reads == 1):
+                        if self.when == "first":
+                            self.inject(self, self.root)
+                            self.inject = None
+                        else:
+                            self.armed = True
+                return answer
+
+            def _post(self, params):
+                if self.armed and params.get("thread_ts") == self.root:
+                    self.armed = False
+                    inject, self.inject = self.inject, None
+                    inject(self, self.root)
+                return super()._post(params)
+
+        w = Raced()
+        w.severino = severino
+        return w
+
+    def test_a_convert_a_person_posts_after_the_read_is_not_followed_by_a_second_one(self):
+        """The first entry is planned again right before its first post, like every later one: the person's convert
+        (and Severino's task) that landed after the sweep's read is seen, so no second convert (second Map task)."""
+        w = self.world("auto")
+        root = w.root = w.sim.root(sweep.first_message(CFG, [1]))
+        w.sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        w.sim.hob(root, f"<@{SEV}> medium")
+        w.sim.sev(root, NO_PENDING)
+        w.sim.clock += 40 * MIN
+        w.add_open(1, age_min=600)
+
+        def inject(world, thread):
+            world.sim.reply(thread, PERSON, f"<@{SEV}> convert to task high")
+            world.sim.sev(thread, "Tarefa criada ✅\n• <https://map.example/t/1|MAP-1>")
+
+        w.inject = inject
+        code, outputs, log = w.run()
+        texts = [t for th, t in w.posts if th == root]
+        self.assertFalse([t for t in texts if "convert" in t], texts)
+        self.assertEqual(texts[:1], [f"<@{SEV}> label security"])
+        self.assertEqual((code, outputs["cards-failed"]), (0, "0"))
+
+    def test_a_mention_between_the_read_and_the_answer_owns_the_help_just_after_it(self):
+        """A person mentions Severino after the card's newest read and before Hob-bot's priority answer, and
+        Severino's help for them lands after the answer: the wait sees the mention (its poll starts at the read),
+        so that help is not Hob-bot's and no convert goes out."""
+        w = self.world("help_after_answer")
+        root = w.root = w.sim.root(sweep.first_message(CFG, [1]))
+        w.sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        w.sim.clock += 11 * MIN
+        w.add_open(1, age_min=300)
+        w.when = "last"
+        w.inject = lambda world, thread: world.sim.reply(thread, PERSON, f"<@{SEV}> help")
+        code, outputs, log = w.run()
+        texts = [t for th, t in w.posts if th == root]
+        self.assertEqual(texts[:2], [f"<@{SEV}> medium", f"<@{SEV}> label security"])
+        self.assertFalse([t for t in texts if "convert" in t], texts)
+        self.assertNotIn("::warning::", log)
+        self.assertEqual((code, outputs["cards-failed"]), (0, "0"))
+
+    def test_a_help_for_a_person_after_the_read_moves_the_floor_so_hob_bots_own_help_counts(self):
+        """A person's `@severino help` is in the thread at the read; Severino's help for them lands after the read
+        and before Hob-bot's priority answer. That help is already answered: the floor moves past it, the mention
+        no longer covers Hob-bot's own help, and the convert follows."""
+        w = self.world("has_task")
+        root = w.root = w.sim.root(sweep.first_message(CFG, [1]))
+        w.sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        w.sim.hob(root, f"<@{SEV}> medium")
+        w.sim.reply(root, PERSON, f"<@{SEV}> help")
+        w.sim.clock += 11 * MIN
+        w.add_open(1, age_min=300)
+        w.when = "last"
+        w.inject = lambda world, thread: world.sim.sev(thread, SEV_HELP_TEXT)
+        code, outputs, log = w.run()
+        texts = [t for th, t in w.posts if th == root]
+        self.assertEqual(texts[:3], [f"<@{SEV}> medium", f"<@{SEV}> convert to task medium", f"<@{SEV}> label security"])
+        self.assertNotIn("::warning::", log)
+        self.assertEqual((code, outputs["cards-failed"]), (0, "0"))
+
+
+class PersonCommandResendGap(unittest.TestCase):
+    """A person's Severino command in the card thread may still be creating the task: the resend gap holds after it,
+    and it is never one of Hob-bot's attempts."""
+
+    def setUp(self):
+        self.sim = Sim(T0 + 600 * MIN)
+        self.root = self.sim.root(sweep.first_message(CFG, [1]))
+        self.gh = gh_of([pr(1, T0, "low")])
+
+    def test_g1_the_sweep_does_not_answer_the_prompt_meant_for_the_person(self):
+        self.sim.reply(self.root, PERSON, f"<@{SEV}> convert to task")
+        self.sim.sev(self.root, f"<@{PERSON}> qual a prioridade desta tarefa?\n\nEscolha uma opção:")
+        self.sim.clock += 2
+        self.assertEqual(types(self.sim.plan(self.gh)), [])
+        self.sim.clock += 11 * MIN
+        self.assertEqual(types(self.sim.plan(self.gh)), ["priority_answer"])
+
+    def test_g2_the_sweep_does_not_convert_inside_a_persons_create(self):
+        self.sim.sev(self.root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        self.sim.hob(self.root, f"<@{SEV}> medium")
+        self.sim.sev(self.root, NO_PENDING)
+        self.sim.clock += 40 * MIN
+        self.sim.reply(self.root, PERSON, f"<@{SEV}> convert to task high")
+        self.sim.clock += 1
+        self.assertEqual(types(self.sim.plan(self.gh)), [])
+        self.sim.clock += 11 * MIN
+        self.assertEqual(types(self.sim.plan(self.gh)), ["convert"])
+
+    def test_the_silent_create_alert_waits_for_a_persons_create_in_flight(self):
+        self.sim.clock += 3 * HOUR
+        self.sim.reply(self.root, PERSON, f"<@{SEV}> convert to task high")
+        self.sim.clock += 5
+        self.assertEqual(types(self.sim.plan(self.gh)), [])
+        self.sim.clock += 11 * MIN
+        self.assertEqual([(a["type"], a["key"]) for e in self.sim.plan(self.gh) for a in e["actions"]], [("alert", "create")])
+
+    def test_a_persons_command_is_not_one_of_the_three_attempts(self):
+        self.sim.sev(self.root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        for _ in range(2):
+            self.sim.hob(self.root, f"<@{SEV}> medium")
+            self.sim.sev(self.root, NO_PENDING)
+        self.sim.reply(self.root, PERSON, f"<@{SEV}> convert to task high")
+        self.sim.clock += 11 * MIN
+        self.assertEqual(types(self.sim.plan(self.gh)), ["convert"])  # two attempts so far: not an alert yet
+
+
+class F6Reopened(unittest.TestCase):
+    def card(self, replies, reactions):
+        sim = Sim(T0 + 600 * MIN)
+        root = sim.new_card([1, 2])
+        sim.tag(root, [1, 2])
+        for text in replies:
+            sim.sev(root, text)
+        for name in reactions:
+            sim.react(root, name)
+        return sim, root
+
+    def parse(self, sim):
+        return sweep.parse_thread(CFG, sim.thread_list()[0])
+
+    def test_cancel_then_start_is_live(self):
+        sim, _ = self.card([CANCEL, START], ["hourglass-2"])
+        card = self.parse(sim)
+        self.assertFalse(card.terminal)
+        self.assertEqual(card.status, "IN PROGRESS")
+
+    def test_done_then_review_is_live_even_if_the_old_reaction_stayed(self):
+        sim, _ = self.card([DONE_SUM, REVIEW], ["done-2", "review"])
+        self.assertFalse(self.parse(sim).terminal)
+
+    def test_cancel_start_cancel_is_terminal(self):
+        sim, _ = self.card([CANCEL, START, CANCEL], ["x"])
+        self.assertTrue(self.parse(sim).terminal)
+
+    def test_ack_after_cancel_stays_terminal(self):
+        sim, _ = self.card([CANCEL], ["noted"])  # ack swaps the reaction, the Map task stays CANCELED
+        self.assertTrue(self.parse(sim).terminal)
+
+    def test_deleted_is_final(self):
+        sim, _ = self.card([DELETED, START], ["hourglass-2"])
+        self.assertTrue(self.parse(sim).terminal)
+        sim, _ = self.card([START], ["deleted"])
+        self.assertTrue(self.parse(sim).terminal)
+
+    def test_a_terminal_reaction_without_terminal_text_stays_terminal(self):
+        sim, _ = self.card([START], ["x"])  # the CANCELED reply was not read, the reaction was
+        self.assertTrue(self.parse(sim).terminal)
+
+    def test_a_reopened_card_takes_the_next_pr_instead_of_a_second_card(self):
+        sim, root = self.card([CANCEL, START], ["hourglass-2"])
+        sim.clock += 3 * HOUR
+        gh = gh_of([pr(1, T0), pr(2, T0), pr(3, sim.clock - 90 * MIN)])
+        plans = sim.plan(gh)
+        self.assertNotIn("open_card", types(plans))
+        self.assertEqual([e["card"] for e in plans], [root])
+        lines = [l for a in actions(plans, "update") for l in a["lines"]]
+        self.assertEqual(lines, [sweep.line_joined(CFG, 3, "medium")])
+
+    def test_a_card_restarted_after_a_confirmed_done_is_ended_again_without_a_false_alert(self):
+        """F6 follow-on: only the end commands after the latest end confirmation or reopen count."""
+        sim = Sim(T0 + 600 * MIN)
+        root = sim.new_card([5])
+        sim.tag(root, [5])
+        sim.clock += HOUR
+        gh = gh_of([], {5: merged(sim.clock - 40 * MIN)})
+        self.assertEqual([k for k, _ in sim.sweep(gh)], ["update", "end"])
+        for _ in range(4):
+            sim.clock += HOUR
+            sim.sev(root, START)  # a person or a late hand-off makes the finished card live again
+            sim.clock += HOUR
+            done = sim.sweep(gh)
+            self.assertEqual([(k, a.get("attempt")) for k, a in done], [("end", 1)])
+        card = self.parse(sim)
+        self.assertEqual([k for _, k, _ in card.alerts], [])
 
 
 if __name__ == "__main__":

@@ -51,7 +51,8 @@ Data shapes (the contract between layers 2 and 3)
     priority_answer {text, priority}       "<@SEV> low|medium|high|urgent"
     convert         {text, priority}       "<@SEV> convert to task <p>" (recovery only)
     label           {text}                 "<@SEV> label <classification>"
-    update          {lines, text, end_line, prs}  one message; see `compose_update`
+    update          {lines, text, end_line, prs}  one text that the executor posts as one or more messages cut at
+                    line boundaries (`split_lines`); see `compose_update`
     tag             {kind, prs, text}      kind first | later | retry
     alert           {key, prs, text}       mention of the user group, once per key
     end             {command, text, members, check_unplaced, placed_elsewhere, attempt}  see `end_still_valid`
@@ -81,6 +82,9 @@ CAP_HOURS = 3  # the oldest unplaced PR makes every unplaced PR ready after this
 BUSY_HARD_HOURS = 8  # IN PROGRESS counts as busy only when its last move is younger than this
 RESEND_SECONDS = 600  # a step (answer, convert, label, end command) is not repeated sooner than this
 MAX_ATTEMPTS = 3
+# Slack advises at most 4,000 characters in `text` and may split a longer one into several messages; a split first
+# message is no longer a card. Every text Hob-bot posts stays at or under this.
+MAX_TEXT = 3800
 PRIORITIES = ("low", "medium", "high", "urgent")
 PRIORITY_RANK = {p: i for i, p in enumerate(PRIORITIES)}
 
@@ -109,7 +113,6 @@ PRIORITY_WORD = {
 ALERT_WHAT = {
     "delete": "o delete",
     "done": "o done",
-    "label": "a label security",
 }
 # The two ways out of a card that has no Map task (the "create" alert): a person creates the task in the thread, or
 # deletes the first message, which makes the card's PRs unplaced again, so the next sweep opens another card.
@@ -126,13 +129,29 @@ _LINK = r"<([^|>\s]+)\|(" + _KEY + r")>"
 _LINK_ANY = r"<[^|>\s]+\|" + _KEY + r">"
 SEV_ASK = re.compile(r"<@[UW][A-Z0-9]+> qual a prioridade desta tarefa\?")  # re.match
 SEV_NO_PENDING = re.compile(r"Nenhuma tarefa pendente encontrada para definir prioridade\. :error-win:")  # fullmatch
-# Slack may return a Unicode emoji of a published message in its colon form, so the three emoji matchers take both.
+# Slack may return a Unicode emoji of a published message in its colon form, so the four matchers that carry an
+# emoji (task created, assigned, help, done summary) take both.
 SEV_TASK_CREATED = re.compile(r"Tarefa criada (?:✅|:white_check_mark:)\n• " + _LINK)  # re.match
-SEV_HAS_TASK = re.compile(r"Esta thread já tem uma tarefa: (?:" + _LINK + r"|`?(" + _KEY + r")`?)")  # fullmatch
+SEV_HAS_TASK = re.compile(r"Esta thread já tem uma tarefa: (?:" + _LINK + r"|`?(" + _KEY + r"|\d+)`?)")  # fullmatch; Map's fallback names the bare task id
 SEV_LABELLED = re.compile(_LINK_ANY + r" classificada como `([^`\n]+)`\.")  # fullmatch
 SEV_MOVED = re.compile(r"O card " + _LINK_ANY + r" foi movido para \*([^*\n]+)\* :[A-Za-z0-9_+-]+:")  # fullmatch
 SEV_DELETED = re.compile(r"O card (?:" + _LINK_ANY + r"|`[^`\n]+`) foi deletado :deleted:")  # fullmatch
 SEV_ASSIGNED = re.compile(_LINK_ANY + r" atribuída para: <@[UW][A-Z0-9]+> (?:👤|:bust_in_silhouette:)")  # fullmatch
+# Severino's help text (utils/messages.py create_help_message): the reply to a priority word in a thread that already
+# has a task.
+SEV_NAME = "severino"  # Severino's BOT_NAME (utils/messages.py is_bot_mentioned: a plain-text "@name", any case)
+
+
+def mentions_severino(text, sev):
+    """Severino's own rule (is_bot_mentioned): a plain-text `@severino` in any case, or its `<@id>` mention."""
+    text = text or ""
+    return f"@{SEV_NAME}" in text.lower() or f"<@{sev}>" in text
+
+
+SEV_HELP = re.compile(r"(?:🤖|:robot_face:) \*Comandos do [^*\n]+:\*\n")  # re.match
+# Severino's reply to a convert while it still holds the pending task (slack_events.py thread_task): the priority
+# answer is what it wants.
+SEV_PENDING = re.compile(r"Esta thread já tem uma tarefa aguardando prioridade\. ")  # re.match
 SEV_DONE = re.compile(r"(?:📝|:memo:) \*Resumo da atividade\* " + _LINK_ANY + r":")  # re.match
 TERMINAL_STATUS = ("DONE", "CANCELED", "CANCELLED")
 
@@ -172,9 +191,34 @@ def pr_link(repo, number):
 
 
 def first_message(cfg, numbers):
-    """The card's first message: it mentions Severino and lists every ready PR (numbers and links only)."""
+    """The card's first message: it mentions Severino and lists the PRs given (numbers and links only); `plan` passes
+    the ready PRs that fit (`fit_prs`)."""
     links = ", ".join(pr_link(cfg["repo"], n) for n in sorted(numbers))
     return f"<@{cfg['severino']}> PRs do Dependabot em `{cfg['repo']}`: {links}\n{FIRST_LINE2}"
+
+
+def fit_prs(render, numbers, limit=MAX_TEXT):
+    """The leading PRs of `numbers` (at least one) whose `render(prs)` text stays within `limit` characters."""
+    out = []
+    for n in numbers:
+        if out and len(render(out + [n])) > limit:
+            break
+        out.append(n)
+    return out
+
+
+def split_lines(text, limit=MAX_TEXT):
+    """A multi-line text cut at line boundaries into parts of at most `limit` characters (a line is never cut)."""
+    parts, current = [], ""
+    for line in text.split("\n"):
+        if current and len(current) + 1 + len(line) > limit:
+            parts.append(current)
+            current = line
+        else:
+            current = f"{current}\n{line}" if current else line
+    if current:
+        parts.append(current)
+    return parts
 
 
 def cmd_priority(cfg, priority):
@@ -256,7 +300,8 @@ def alert_command_text(cfg, key, silent=False):
             f"{group} o Severino não confirmou a criação da tarefa deste card depois de três tentativas. "
             f"{CREATE_WAYS_OUT}"
         )
-    return f"{group} o Severino não confirmou {ALERT_WHAT[key]} deste card em três tentativas. Uma pessoa precisa encerrá-lo."
+    what = f"a label {cfg['classification']}" if key == "label" else ALERT_WHAT[key]
+    return f"{group} o Severino não confirmou {what} deste card em três tentativas. Uma pessoa precisa encerrá-lo."
 
 
 def is_severino_safe(text, allow_mentions=()):
@@ -354,6 +399,13 @@ class Card:
         self.moves = []  # [(ts, STATUS)] Severino's "foi movido para"
         self.asks = []  # ts of Severino's priority prompts
         self.no_pending = []  # ts of "Nenhuma tarefa pendente"
+        self.helps = []  # ts of Severino's help text
+        self.waiting_replies = []  # ts of "Esta thread já tem uma tarefa aguardando prioridade"
+        self.mentions = []  # ts of messages by anyone but Hob-bot and Severino that mention Severino
+        self.sev_msgs = []  # ts of every Severino message
+        self.newest = 0.0  # ts of the newest message of the thread read (the root when it has no replies)
+        self.ends = []  # ts of every move to DONE/CANCELED and every done summary
+        self.deleted = False
         self.key = ""
         self.confirmed = False
         self.assigned = False  # Severino said "atribuída para: <@user>": the card has an owner
@@ -362,6 +414,7 @@ class Card:
         self.last_event_ts = 0.0  # last member line or listing
         self.end_lines = []  # [(ts, "done"|"delete")]
         self.end_commands = []  # [ts] of "<@SEV> done|delete"
+        self.end_floor = 0.0  # ts of the latest end confirmation or reopen: the end attempts count from there
         self.priority_answers = []  # [(ts, priority)]
         self.converts = []  # [(ts, priority)]
         self.labels = []  # [ts]
@@ -407,14 +460,19 @@ def _ts(message):
         return 0.0
 
 
+def _repo_re(repo):
+    """GitHub names are case-insensitive: a case-only rename keeps the old casing in Slack."""
+    return "(?i:" + re.escape(repo) + ")"
+
+
 def _pull_link_re(repo):
-    return re.compile(r"<https://github\.com/" + re.escape(repo) + r"/pull/(\d{1,9})\|PR #\1>")
+    return re.compile(r"<https://github\.com/" + _repo_re(repo) + r"/pull/(\d{1,9})\|PR #\1>")
 
 
 def _pull_url_numbers(repo, text, boundary=r"(?=[|> \t\r\n]|$)"):
     """PR numbers of `github.com/<repo>/pull/N` URLs in a text, each followed by `boundary` (for progress: |, >, a
     space or the end; a tag's raw URLs are followed by a comma, a parenthesis or a full stop as well)."""
-    pattern = r"github\.com/" + re.escape(repo) + r"/pull/(\d{1,9})" + boundary
+    pattern = r"github\.com/" + _repo_re(repo) + r"/pull/(\d{1,9})" + boundary
     return [int(n) for n in re.findall(pattern, text)]
 
 
@@ -424,9 +482,9 @@ def classify_root(cfg, root):
         return None, []
     text = root.get("text") or ""
     sev, repo = cfg["severino"], cfg["repo"]
-    loose = r"<https://github\.com/" + re.escape(repo) + r"/pull/\d{1,9}\|PR #\d{1,9}>"
+    loose = r"<https://github\.com/" + _repo_re(repo) + r"/pull/\d{1,9}\|PR #\d{1,9}>"
     new_head = re.compile(
-        r"<@" + re.escape(sev) + r"> PRs do Dependabot em `" + re.escape(repo) + r"`: " + f"{loose}(?:, {loose})*"
+        r"<@" + re.escape(sev) + r"> PRs do Dependabot em `" + _repo_re(repo) + r"`: " + f"{loose}(?:, {loose})*"
     )
     lines = text.split("\n")
     if len(lines) == 2 and new_head.fullmatch(lines[0]) and lines[1] == FIRST_LINE2:
@@ -443,7 +501,8 @@ def classify_root(cfg, root):
 def parse_thread(cfg, thread):
     """A `Card`, or None when the root is not a card of this repository. Only Hob-bot's id counts for the record,
     only Severino's for status and confirmations, only the reviewer's for progress; text by anyone else changes
-    nothing."""
+    nothing, with one exception: a message by another user that mentions Severino is recorded (`card.mentions`)
+    only to rule out a Severino help reply as proof of a task, since Severino also helps a person who mentions it."""
     root = thread.get("root") or {}
     kind, root_prs = classify_root(cfg, root)
     if not kind:
@@ -455,14 +514,17 @@ def parse_thread(cfg, thread):
     for n in root_prs:
         card.members[n] = Member(n, "open", root_ts)
     card.last_event_ts = root_ts
+    card.newest = max([root_ts] + [_ts(m) for m in thread.get("replies") or []])
 
     reaction_status = ""
+    reaction_end = False
     for reaction in root.get("reactions") or []:
         if sev not in (reaction.get("users") or []):
             continue
         name = reaction.get("name")
         if name in TERMINAL_REACTIONS:
-            card.terminal = True
+            reaction_end = True
+            card.deleted = card.deleted or name == "deleted"
         elif name in STATUS_REACTIONS:
             reaction_status = STATUS_REACTIONS[name]
 
@@ -470,11 +532,22 @@ def parse_thread(cfg, thread):
     for msg in sorted(thread.get("replies") or [], key=_ts):
         ts, user, text = _ts(msg), msg.get("user"), msg.get("text") or ""
         if user == sev:
+            card.sev_msgs.append(ts)
             _read_severino(card, ts, text, cfg)
         elif user == hob:
             _read_hob(card, ts, text, cfg, link_re)
         elif reviewer and user == reviewer and text.startswith("Resultado:"):
             card.results.append((ts, set(_pull_url_numbers(repo, text))))
+        if user not in (sev, hob) and mentions_severino(text, sev):
+            card.mentions.append(ts)
+
+    # A card is over when Severino said so (text or reaction) and no later move reopened it; a deletion is final.
+    ended = max(card.ends) if card.ends else None
+    reopened = ended is not None and any(t > ended and s not in TERMINAL_STATUS for t, s in card.moves)
+    card.terminal = card.deleted or ((ended is not None or reaction_end) and not reopened)
+    # The end commands that count are those after the latest end confirmation or reopen: a card restarted after a
+    # confirmed done is ended again with a fresh set of attempts.
+    card.end_floor = max([ended] + [t for t, s in card.moves if t > ended and s not in TERMINAL_STATUS]) if ended else 0.0
 
     if reaction_status:
         card.status = reaction_status
@@ -498,7 +571,8 @@ def sev_confirmation(text):
         return made.group(2), made.group(1)
     has = SEV_HAS_TASK.fullmatch(text)
     if has:
-        return (has.group(2) or has.group(3)), (has.group(1) or "")
+        key = has.group(2) or has.group(3)
+        return (f"MAP-{key}" if key.isdigit() else key), (has.group(1) or "")
     return None
 
 
@@ -513,13 +587,19 @@ def _read_severino(card, ts, text, cfg):
         status = " ".join(moved.group(1).upper().split())
         card.moves.append((ts, status))
         if status in TERMINAL_STATUS:
-            card.terminal = True
-    if SEV_DELETED.fullmatch(text) or SEV_DONE.match(text):
-        card.terminal = True
+            card.ends.append(ts)
+    if SEV_DONE.match(text):
+        card.ends.append(ts)
+    if SEV_DELETED.fullmatch(text):
+        card.deleted = True
     if sev_asks(text):
         card.asks.append(ts)
     if sev_no_pending(text):
         card.no_pending.append(ts)
+    if SEV_HELP.match(text):
+        card.helps.append(ts)
+    if SEV_PENDING.match(text):
+        card.waiting_replies.append(ts)
     confirmation = sev_confirmation(text)
     if confirmation:
         card.confirmed, card.key = True, confirmation[0]
@@ -607,9 +687,9 @@ def _read_line(card, ts, line, link_re):
 def _alert_key(text):
     if "não respondeu à primeira mensagem" in text or "não confirmou a criação da tarefa" in text:
         return "create"
-    m = re.search(r"não confirmou (o delete|o done|a label|a criação do card)", text)
-    if m:  # "a criação do card" is the wording of the first version of this alert
-        return {"o delete": "delete", "o done": "done", "a label": "label", "a criação do card": "create"}[m.group(1)]
+    m = re.search(r"não confirmou (o delete|o done|a label)", text)
+    if m:
+        return {"o delete": "delete", "o done": "done", "a label": "label"}[m.group(1)]
     return "watchdog"
 
 
@@ -682,6 +762,8 @@ class _Ctx:
         if number in self.open:
             return "open"
         known = self.known.get(number)
+        if known and known.get("state") == "open":
+            return "open"
         if known and known.get("state") in ("closed", "merged"):
             return known["state"]
         if member.state in ("closed", "merged"):
@@ -776,12 +858,20 @@ def plan(gh, threads, now, cfg):
         is_target = card is ctx.target
         actions = _plan_card(ctx, card, is_target, ready if is_target else [])
         if actions:
-            result.append({"card": _fmt_ts(card.ts), "kind": card.kind, "actions": actions})
+            entry = {"card": _fmt_ts(card.ts), "kind": card.kind, "actions": actions}
+            if card.kind == "new" and not (card.confirmed and card.labelled):
+                # What the wait for Severino's answer needs from this read (it must not page the thread itself).
+                entry["seen"] = {"sev": list(card.sev_msgs), "mentions": list(card.mentions), "newest": card.newest}
+            result.append(entry)
     # A card that only re-adopted (tracked-only) PRs would never be tagged, so Severino would refuse its done: those
     # PRs wait for a card that a normal PR opens.
     no_new = not any(c.kind == "new" for c in ctx.live) and not any(k == "new" for k, _ in ctx.blocked)
     if ctx.target is None and any(n not in ctx.readopt for n in ready) and no_new:
         priority = max_priority(ctx.open[n]["priority"] for n in ready)
+        # The highest priority first, so the root holds the card's priority. The PRs cut from the message are placed by
+        # the next plan like any new PR: they join through the normal join path, after the quiet window if they are
+        # newer than it.
+        listed = fit_prs(lambda prs: first_message(cfg, prs), sorted(ready, key=ctx.sort_key))
         result.append(
             {
                 "card": None,
@@ -789,9 +879,9 @@ def plan(gh, threads, now, cfg):
                 "actions": [
                     {
                         "type": "open_card",
-                        "prs": ready,
+                        "prs": sorted(listed),
                         "priority": priority,
-                        "text": first_message(cfg, ready),
+                        "text": first_message(cfg, listed),
                     }
                 ],
             }
@@ -827,9 +917,24 @@ def _resume(ctx, card):
     priority = card_priority(card, ctx)
     if not card.confirmed:
         attempts = len(card.priority_answers) + len(card.converts)
-        last_attempt = max([t for t, _ in card.priority_answers + card.converts] or [None], key=lambda t: t or 0)
-        lost = [t for t in card.no_pending if not any(c > t for c, _ in card.converts)]
-        asked = [t for t in card.asks if not any(a > t for a, _ in card.priority_answers)]
+        # A person's Severino command counts as an attempt for the resend gap only: its create may still be
+        # running, so a step must not land inside it. It is never one of Hob-bot's `attempts`.
+        last_attempt = max(
+            [t for t, _ in card.priority_answers + card.converts] + card.mentions or [None], key=lambda t: t or 0
+        )
+        newest_answer = max([t for t, _ in card.priority_answers] or [0])
+        # The mention that makes a help the person's starts after Severino's newest message before Hob-bot's answer.
+        floor = max([t for t in card.sev_msgs if t < newest_answer] or [0])
+        # Help text after the newest answer: the thread already has a task, so only the convert can confirm it.
+        # Severino also posts help for a person (`@severino help`, a bare mention), so a help counts only when
+        # Hob-bot answered before it and nobody else mentioned Severino since Severino's newest message before
+        # that answer (a mention just before the answer gets its help just after it).
+        helped = [
+            t for t in card.helps if t > newest_answer > 0 and not any(floor < m < t for m in card.mentions)
+        ]
+        lost = [t for t in card.no_pending + helped if not any(c > t for c, _ in card.converts)]
+        # Severino's "aguardando prioridade" reply to a convert asks for the priority again, like its prompt.
+        asked = [t for t in card.asks + card.waiting_replies if not any(a > t for a, _ in card.priority_answers)]
         step = None
         if lost:
             step = {"type": "convert", "priority": priority, "text": cmd_convert(cfg, priority)}
@@ -838,8 +943,8 @@ def _resume(ctx, card):
         elif attempts:
             # The last attempt got no confirmation and no "Nenhuma tarefa pendente": Severino lost the event or
             # answered with an error. Repeat that attempt after the resend gap; an answer that finds no pending
-            # task makes Severino say so, which then leads to the convert.
-            newest_answer = max([t for t, _ in card.priority_answers] or [0])
+            # task, or finds a thread that already has a task (the help text), makes Severino say so, which then
+            # leads to the convert.
             newest_convert = max([t for t, _ in card.converts] or [0])
             if newest_convert > newest_answer:
                 step = {"type": "convert", "priority": priority, "text": cmd_convert(cfg, priority)}
@@ -847,6 +952,8 @@ def _resume(ctx, card):
                 step = {"type": "priority_answer", "priority": priority, "text": cmd_priority(cfg, priority)}
         elif now - card.ts > ctx.busy:
             # Severino never answered the first message: no attempt was made and there is no Map task.
+            if _recent(now, last_attempt):
+                return []  # a person's Severino command may still be creating the task
             alert = _alert(ctx, card, "create", silent=True)
             return [alert] if alert else []
         if step is None or _recent(now, last_attempt):
@@ -958,7 +1065,7 @@ def _plan_end(ctx, card, is_target, states, has_lines):
     current = [ts for ts, kind in card.end_lines if kind == command and ts >= epoch]
     post_line = not current or has_lines
     actions = []
-    commands = [ts for ts in card.end_commands if ts > epoch]
+    commands = [ts for ts in card.end_commands if ts > max(epoch, card.end_floor)]
     attempts = len(commands)
     if attempts >= MAX_ATTEMPTS:
         alert = _alert(ctx, card, command, since=epoch)
@@ -990,7 +1097,9 @@ def _plan_owner_tag(ctx, card, epoch):
     if tags and ctx.now - max(t.ts for t in tags) < ctx.busy:
         return []
     kind = "retry" if card.tags else "first"
-    prs = sorted(card.members)[: ctx.batch_max]
+    members = sorted(card.members)
+    normal = [n for n in members if not ctx.tracked(card, n)]
+    prs = (normal or members)[: ctx.batch_max]
     return [{"type": "tag", "kind": kind, "prs": prs, "text": tag_text(ctx.cfg, kind, prs, card.key)}]
 
 
@@ -1065,6 +1174,7 @@ def _plan_alerts(ctx, card, states, tracked_now):
             stuck.append(n)
     if not stuck:
         return []
+    stuck = fit_prs(lambda prs: alert_watchdog_text(cfg, prs), stuck)  # the rest are alerted at the next sweep
     return [_alert(ctx, card, "watchdog", stuck)]
 
 
@@ -1318,14 +1428,18 @@ def collect_known(cfg, gh, threads):
 
 
 def lookup_known(cfg, numbers, recorded_closed=frozenset()):
-    """{number: facts} for the given PRs that are no longer open (the open ones are left out). A number in
-    `recorded_closed` (its close line is already in the record) is read through pulls/N only: the record supplies
+    """{number: facts} for the given PRs. One read open since the open list was taken is recorded as
+    {"state": "open", ...}: the plan treats it as open, so it blocks the end (do not filter those entries out).
+    A number in `recorded_closed` (its close line is already in the record) is read through pulls/N only: the record supplies
     the supersede and who closed it, so no comment or event page of it is ever read."""
     token, repo = cfg["github_token"], cfg["repo"]
     known = {}
     for number in numbers:
         pull = gh_get(token, f"/repos/{repo}/pulls/{number}")
-        if not isinstance(pull, dict) or pull.get("state") == "open":
+        if not isinstance(pull, dict):
+            continue
+        if pull.get("state") == "open":  # reopened since the open list was read: GitHub's newer fact wins
+            known[number] = {"state": "open", "closed_at": None, "superseded_by": None, "by_dependabot": False}
             continue
         if pull.get("merged_at"):
             known[number] = {
@@ -1433,14 +1547,16 @@ def setup_slack(cfg):
     cfg["reviewer"] = resolve_user(cfg, cfg["reviewer_input"], "reviewer")
 
 
-def read_history(cfg, stop_before, now):
+def read_history(cfg, stop_before, now, anchored=True):
     """Card roots, newest first, from conversations.history paged without `oldest`. Inside the window
     (now - history_days) every card root is kept; past it only this repository's new-format roots, so a live card
     older than history-days is still found. Stops when (a) the two newest new-format roots are seen and the scan has
     passed `stop_before` (the target and the card before it, which tracked-only re-adoption reads), (b) the scan is
-    past the window and one new-format root was seen, (c) the cursor ends, or (d) HISTORY_PAGES is reached."""
+    past the window and one new-format root was seen, (c) the cursor ends, or (d) HISTORY_PAGES is reached.
+    With no PR to anchor the scan (`anchored` False) only a live card matters, so the scan also stops at the window
+    start, or at the first new-format root older than `stop_before`, and the page-cap warnings stay silent."""
     window_start = now - cfg["history_days"] * 86400
-    roots, cursor, seen_new = [], "", 0
+    roots, cursor, seen_new, seen_past = [], "", 0, 0
     for _ in range(HISTORY_PAGES):
         params = {"channel": cfg["channel_id"], "limit": str(HISTORY_LIMIT)}
         if cursor:
@@ -1452,17 +1568,23 @@ def read_history(cfg, stop_before, now):
             if kind and (kind == "new" or _ts(message) >= window_start):
                 roots.append(message)
                 seen_new += kind == "new"
+                if kind == "new" and _ts(message) < stop_before:
+                    seen_past += 1
         if messages:
             floor = min(_ts(m) for m in messages)
+            if not anchored and (seen_past or floor < window_start):
+                return roots
             if seen_new >= 2 and floor < stop_before:
                 return roots
             if seen_new >= 1 and floor < window_start:
                 return roots
         cursor = (answer.get("response_metadata") or {}).get("next_cursor") or ""
         if not cursor:
-            if stop_before < window_start and seen_new < 2:
+            if anchored and stop_before < window_start and seen_new < 2:
                 log("::warning::The history window (history-days) ended before the stop rule was met.")
             return roots
+    if not anchored:
+        return roots
     if not seen_new:
         log(f"::warning::No repository card was found within {HISTORY_PAGES} pages of channel history.")
     log(f"::warning::The channel history was cut at {HISTORY_PAGES} pages.")
@@ -1486,9 +1608,9 @@ def read_replies(cfg, root_ts):
     return [m for m in read_thread(cfg, root_ts) if m.get("ts") != root_ts]
 
 
-def collect_slack(cfg, stop_before, now):
+def collect_slack(cfg, stop_before, now, anchored=True):
     threads = []
-    for root in read_history(cfg, stop_before, now):
+    for root in read_history(cfg, stop_before, now, anchored):
         try:
             replies = [] if root.get("reply_count") == 0 else read_replies(cfg, root["ts"])
         except ListTooLong:
@@ -1560,6 +1682,8 @@ class Runner:
     def post(self, text, thread_ts=None, what="a message"):
         if not is_severino_safe(text, self.allowed):
             raise SweepError(f"Refused to post a text that Severino could misread ({what}).")
+        if len(text) > MAX_TEXT:
+            raise SweepError(f"Refused to post a text longer than {MAX_TEXT} characters ({what}).")
         if self.last_post is not None:
             wait = POST_GAP_SECONDS - (monotonic() - self.last_post)
             if wait > 0:
@@ -1579,25 +1703,55 @@ class Runner:
         self.posts += 1
         return answer["ts"]
 
-    def wait_severino(self, root_ts, after_ts, matches, step, soft=False):
-        """The text of the first Severino reply after `after_ts` that `matches`; bounded by WAIT_SECONDS."""
+    def wait_severino(self, root_ts, after_ts, matches, step, soft=False, guard_help=False, seen=None):
+        """The text of the first Severino reply after `after_ts` that `matches`; bounded by WAIT_SECONDS. With
+        `guard_help`, a help text does not count once someone but Hob-bot and Severino mentioned Severino, after
+        Severino's newest message at or before `after_ts` (Hob-bot's post) and before the help: Severino helps a
+        person too (the rule `_resume` applies with `card.mentions`). `seen` is what the caller read before the
+        post, `{"sev": [ts of Severino's messages], "mentions": [ts of the people's mentions], "newest": ts of the
+        newest message}` (the parsed card, which pages correctly). The poll reads one small page from the older of
+        `seen["newest"]` and `after_ts`, so what landed between that read and Hob-bot's post is not blind: those
+        messages (at or before `after_ts`) only move the floor and set `mentioned`; a reply is matched only when it
+        is after `after_ts`."""
         deadline = monotonic() + WAIT_SECONDS
-        sev = self.cfg["severino"]
+        sev, hob = self.cfg["severino"], self.cfg.get("hob")
+        after = float(after_ts)
+        late_mention = False  # a person mentioned Severino after Hob-bot's post
+        sev_seen = {t for t in (seen or {}).get("sev") or [] if t <= after}
+        mention_seen = {t for t in (seen or {}).get("mentions") or [] if t <= after}
+        oldest = after_ts
+        newest = (seen or {}).get("newest")
+        if newest and float(newest) < after:
+            oldest = _fmt_ts(float(newest))
         while True:
             answer = http_post(
                 "conversations.replies",
                 self.cfg["slack_token"],
-                {"channel": self.cfg["channel_id"], "ts": root_ts, "oldest": after_ts, "limit": "100"},
+                {"channel": self.cfg["channel_id"], "ts": root_ts, "oldest": oldest, "limit": "100"},
             )
             messages = []
             if answer.get("ok"):
                 messages = answer.get("messages") or []
             elif answer.get("error") != "ratelimited":
                 raise SweepError(f"Slack refused to read the thread: {_safe(answer.get('error', 'unknown'))}.")
-            for message in messages:
+            for message in sorted(messages, key=_ts):
                 text = message.get("text") or ""
-                if message.get("user") == sev and _ts(message) > float(after_ts) and matches(text):
-                    return text
+                if _ts(message) <= after:
+                    # Posted between the plan read and Hob-bot's post: it only moves the floor or sets `mentioned`.
+                    if message.get("user") == sev:
+                        sev_seen.add(_ts(message))
+                    elif message.get("user") != hob and mentions_severino(text, sev):
+                        mention_seen.add(_ts(message))
+                    continue
+                if message.get("user") == sev:
+                    floor = max(sev_seen or [0.0])
+                    mentioned = late_mention or any(floor < t <= after for t in mention_seen)
+                    if guard_help and mentioned and SEV_HELP.match(text):
+                        continue
+                    if matches(text):
+                        return text
+                elif message.get("user") != hob and mentions_severino(text, sev):
+                    late_mention = True
             if monotonic() >= deadline:
                 if soft:
                     return None
@@ -1605,7 +1759,8 @@ class Runner:
             sleep(POLL_SECONDS)
 
     def open_card(self, action, replan):
-        """The Severino sequence of a new card; the re-plan then gives the first update and tag."""
+        """The Severino sequence of a new card; the re-plan then gives the update and tag. PRs cut from the first
+        message join only when the re-plan finds them ready (quiet window and cap), otherwise in a later sweep."""
         cfg = self.cfg
         root = self.post(action["text"], None, "the card's first message")
         self.opened += 1
@@ -1637,10 +1792,41 @@ class Runner:
         step = entry["actions"][0]
         if step["type"] in ("priority_answer", "convert"):
             last = self.post(step["text"], root, "the priority answer" if step["type"] == "priority_answer" else "the convert")
+            convert = step["type"] == "convert"
+            # Each step accepts the replies Severino really gives to it. A convert gets a confirmation or "waiting
+            # for priority" (its handler never says "Nenhuma tarefa pendente": that is Severino answering a person's
+            # priority word). A priority answer gets a confirmation, "Nenhuma tarefa pendente" or the help. Any other
+            # reply may be Severino answering a person, so the wait goes on to "Tarefa criada".
             reply = self.wait_severino(
-                root, last, lambda t: bool(sev_confirmation(t)) or sev_no_pending(t), "the task creation"
+                root,
+                last,
+                (lambda t: bool(sev_confirmation(t) or SEV_PENDING.match(t)))
+                if convert
+                else (lambda t: bool(sev_confirmation(t) or sev_no_pending(t) or SEV_HELP.match(t))),
+                "the task creation",
+                guard_help=not convert,
+                seen=entry.get("seen"),
             )
-            if sev_no_pending(reply):
+            helped = False
+            if SEV_HELP.match(reply) and not convert:
+                # The thread already has a task: the convert is what Severino confirms (or holds as pending).
+                last = self.post(cmd_convert(cfg, step["priority"]), root, "the convert")
+                reply = self.wait_severino(
+                    root, last, lambda t: bool(sev_confirmation(t) or SEV_PENDING.match(t)), "the task creation"
+                )
+                convert = helped = True
+            if SEV_PENDING.match(reply) and convert and helped:
+                # This run already answered the priority and the first create may still be running, so a second
+                # answer now could create a second task. The next sweep answers after the resend gap.
+                raise SweepError("Severino is still creating the task; the next sweep recovers the card.")
+            if SEV_PENDING.match(reply) and convert:
+                # The planned convert (its previous attempt is at least RESEND_SECONDS old, see _resume): Severino
+                # still holds the pending task and wants the priority answer.
+                last = self.post(cmd_priority(cfg, step["priority"]), root, "the priority answer")
+                reply = self.wait_severino(
+                    root, last, lambda t: bool(sev_confirmation(t)) or sev_no_pending(t), "the task creation"
+                )
+            if sev_no_pending(reply) or SEV_HELP.match(reply) or SEV_PENDING.match(reply):
                 raise SweepError("Severino did not take the answer; the next sweep recovers the card.")
         last = self.post(cmd_label(cfg), root, "the label")
         self.wait_severino(root, last, lambda t: sev_labelled_as(t, cfg["classification"]), "the label confirmation")
@@ -1656,8 +1842,7 @@ class Runner:
                 if end:
                     end_valid = end_still_valid(end, open_numbers(self.cfg))
                     include_end = end_valid
-                text = compose_update(action, include_end)
-                if text:
+                for text in split_lines(compose_update(action, include_end)):
                     self.post(text, card_ts, "an update")
             elif kind == "end":
                 if end_valid is None:
@@ -1674,13 +1859,16 @@ class Runner:
 
 def execute(cfg, plans, replan):
     """Run the plan card by card (legacy first). A card stops at its first failure; the others go on. Every card
-    after the first is planned again, with its own thread read fresh, before its first write."""
+    after the first is planned again, with its own thread read fresh, before its first write; so is the first when
+    it talks to Severino on a card Severino has not confirmed and labelled (a person's command may have landed
+    since the read)."""
     runner = Runner(cfg)
     first = True
     for entry in plans:
         label = entry["card"] or "new"
         try:
-            if not first:
+            talks = entry["kind"] == "new" and entry["actions"][0]["type"] in ("priority_answer", "convert", "label")
+            if not first or talks:
                 fresh = [e for e in replan(entry["card"]) if e["card"] == entry["card"] and e["kind"] == entry["kind"]]
                 entry = fresh[0] if fresh else None
             first = False
@@ -1759,15 +1947,12 @@ def run(cfg):
     now = clock()
     gh, closed = collect_github(cfg, now)
     log(f"github: {len(gh['open'])} open and {len(closed)} recently closed Dependabot PR(s)")
-    if not gh["open"] and not closed and not gh.get("closed_truncated"):
-        log("::notice::No Dependabot pull request to track; nothing to do.")
-        return 0, outputs
     setup_slack(cfg)
     starts = [p["created_at"] for p in gh["open"]] + [c["created_at"] for c in closed]
     if gh.get("closed_truncated"):
         starts.append(now - cfg["history_days"] * 86400 + 86400)  # stop_before lands on the window start
-    stop_before = min(starts) - 86400
-    threads = collect_slack(cfg, stop_before, now)
+    stop_before = (min(starts) if starts else now) - 86400
+    threads = collect_slack(cfg, stop_before, now, anchored=bool(starts))
     collect_known(cfg, gh, threads)
     log(f"slack: {len(threads)} card thread(s)")
     unreadable = sum(1 for t in threads if t.get("unreadable"))
