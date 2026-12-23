@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.36.10](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.10)
+
+🧰 Maintenance:
+- Tightened the repository's own pull request validation CI so its secrets are no longer available to Dependabot runs, with no changes to any reusable workflow or composite. (#144, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.36.9...v1.36.10)
+
+---
+
 ## [1.36.9](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.9)
 
 🧰 Maintenance:
