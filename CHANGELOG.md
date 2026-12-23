@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.36.8](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.8)
+
+🛠️ Fixes:
+- The `helm-update-chart`, `version-propagation` and `helm-image-refs` workflows no longer start the `mikefarah/yq` container. They use the runner's yq, as they already did. (#141, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.36.7...v1.36.8)
+
+---
+
 ## [1.36.7](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.7)
 
 ⚠️ Breaking changes / action required:
