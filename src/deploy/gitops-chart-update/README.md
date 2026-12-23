@@ -22,6 +22,7 @@ Only releases whose `chart:` matches `chart-ref` **exactly** are touched. That i
 | `chart-ref` | Full OCI reference; only this exact chart is touched | yes | — |
 | `gitops-repository` | Target repo, validated against `^LerianStudio/<name>-gitops$` | yes | — |
 | `gitops-token` | Token with write access to the GitOps repository and read access to `LerianStudio/github-actions-shared-workflows` (the deployment matrix) | yes | — |
+| `registry-token` | Token for the `ghcr.io` login that precedes the chart pull; empty falls back to `gitops-token` | no | `''` |
 | `gpg-private-key` | CI GPG private key; the target ruleset requires signed commits | yes | — |
 | `gpg-passphrase` | Passphrase for the CI GPG private key | yes | — |
 | `git-user-name` | Committer name matching the CI GPG identity | yes | — |
@@ -34,6 +35,14 @@ Only releases whose `chart:` matches `chart-ref` **exactly** are touched. That i
 | `argocd-url` | ArgoCD server; required when the sync is enabled | no | `''` |
 | `argocd-token` | ArgoCD auth token; required when the sync is enabled | no | `''` |
 | `argocd-sync-timeout` | Seconds each ArgoCD wait may take per application (a running operation, the sync, the health check) | no | `600` |
+
+### `registry-token`
+
+GitHub Packages documents only a classic PAT or a `GITHUB_TOKEN` as its credential, and `gitops-token` is usually a fine-grained PAT. When the chart is not public, pass the job's `GITHUB_TOKEN` (with `packages: read`) as `registry-token`. That token reads a package its repository published, or one whose **Manage Actions access** lists that repository. The render gate reuses the same login, so every `ghcr.io` chart in the changed helmfile has to be readable with it. Leave it unset otherwise: the login keeps using `gitops-token`, as before.
+
+```yaml
+    registry-token: ${{ secrets.GITHUB_TOKEN }}
+```
 
 ## Outputs
 
@@ -193,4 +202,6 @@ permissions:
 
 Write access to the GitOps repository, and read access to the deployment matrix in `LerianStudio/github-actions-shared-workflows`, come from `gitops-token`, not from the job's `GITHUB_TOKEN`. A token scoped to the GitOps repository alone (a GitHub App installation token limited to it, for instance) fails at the matrix checkout. The token is never persisted in the checkout: `helmfile` can execute release hooks against it, so credentials are supplied to git only at push time.
 
-The `ghcr.io` login made with `gitops-token` is not persisted on the runner either. It goes to a copy of the Helm registry config under `RUNNER_TEMP`, seeded from the caller's, and `HELM_REGISTRY_CONFIG` points at that copy for the rest of the job. On a self-hosted runner whose home directory survives between jobs, a login written there outlives its token, and every later Helm call to `ghcr.io` on that machine then fails with `403 denied`, public charts included.
+A caller that passes the job's `GITHUB_TOKEN` as `registry-token` also grants `packages: read`.
+
+The `ghcr.io` login made with `registry-token` (or `gitops-token` when it is empty) is not persisted on the runner either. It goes to a copy of the Helm registry config under `RUNNER_TEMP`, seeded from the caller's, and `HELM_REGISTRY_CONFIG` points at that copy for the rest of the job. On a self-hosted runner whose home directory survives between jobs, a login written there outlives its token, and every later Helm call to `ghcr.io` on that machine then fails with `403 denied`, public charts included.

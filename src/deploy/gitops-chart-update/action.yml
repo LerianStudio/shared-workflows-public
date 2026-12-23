@@ -17,6 +17,20 @@ inputs:
   gitops-token:
     description: Token with write access to the GitOps repository and read access to `LerianStudio/github-actions-shared-workflows`, where the deployment matrix lives
     required: true
+  registry-token:
+    # GitHub Packages documents only a classic PAT or a GITHUB_TOKEN as its
+    # credential, and gitops-token is usually a fine-grained PAT that also
+    # writes to the GitOps repository. The job token of the repository that
+    # publishes the chart keeps reading it whatever its visibility, and it
+    # keeps the GitOps write token out of the registry config the render gate
+    # hands to helmfile.
+    description: >-
+      Token used to log in to `ghcr.io` before pulling the chart; the render gate reuses that login
+      through `HELM_REGISTRY_CONFIG`. Empty falls back to `gitops-token`. For a chart that is not
+      public, pass the job's `GITHUB_TOKEN` (with `packages: read`) from the repository that
+      publishes it
+    required: false
+    default: ''
   gpg-private-key:
     description: CI GPG private key. The GitOps repository ruleset requires signed commits
     required: true
@@ -211,7 +225,7 @@ runs:
       id: chart
       shell: bash
       env:
-        REGISTRY_TOKEN: ${{ inputs.gitops-token }}
+        REGISTRY_TOKEN: ${{ inputs.registry-token || inputs.gitops-token }}
         CHART_REF: ${{ inputs.chart-ref }}
         CHART_VERSION: ${{ inputs.chart-version }}
       run: |
