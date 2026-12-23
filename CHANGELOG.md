@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.36.7](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.7)
+
+⚠️ Breaking changes / action required:
+- Signing jobs now use the `RELEASE_RUNNERS` chain and no longer read `GENERAL_RUNNERS`, `PUBLISH_RUNNERS` or `PUBLIC_RUNNERS`, which keeps signing keys off Blacksmith runners. If you customized those variables for signing, move that setting to `RELEASE_RUNNERS` and keep it defined and visible to every caller. If you enable `runner_labels_check`, also switch your own signing jobs to the release chain. Workflow inputs, outputs and secret names are unchanged. (#138, @fredcamaral)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.36.6...v1.36.7)
+
+---
+
 ## [1.36.6](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.6)
 
 ⚠️ Breaking changes / action required:

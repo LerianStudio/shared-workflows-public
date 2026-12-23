@@ -353,8 +353,7 @@ jobs:
           persist-credentials: false
 
       # No yq setup step: the tests use the runner image's preinstalled yq, the same
-      # binary helm-update-chart's own step ends up calling (its mikefarah/yq "Setup
-      # yq" step is a docker action that runs a command, it installs nothing).
+      # binary helm-update-chart calls (its "Check yq" step only prints the version).
       - name: Show yq version
         run: yq --version
 
