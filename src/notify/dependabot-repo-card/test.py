@@ -1743,6 +1743,25 @@ class World:
                 sim.sev(root, "Tarefa criada ✅\n• <https://map.example/t/1|MAP-1>")
             elif text == f"<@{SEV}> label security":
                 sim.sev(root, "<https://map.example/t/1|MAP-1> classificada como `security`.")
+        elif self.severino == "person_answers_pending":
+            # The convert gets "aguardando prioridade" while a person's own priority answer is creating the task.
+            if re.fullmatch(rf"<@{SEV}> convert to task (low|medium|high|urgent)", text):
+                sim.reply(root, PERSON, f"<@{SEV}> high")
+                sim.sev(root, PENDING)
+            elif re.fullmatch(rf"<@{SEV}> (low|medium|high|urgent)", text):
+                sim.sev(root, "Tarefa criada ✅\n• <https://map.example/t/1|MAP-1>")
+            elif text == f"<@{SEV}> label security":
+                sim.sev(root, "<https://map.example/t/1|MAP-1> classificada como `security`.")
+        elif self.severino == "pending_then_person":
+            # The convert gets "aguardando prioridade" and a person's priority answer lands right after it, before
+            # the next poll: both are in one poll page, Severino's first.
+            if re.fullmatch(rf"<@{SEV}> convert to task (low|medium|high|urgent)", text):
+                sim.sev(root, PENDING)
+                sim.reply(root, PERSON, f"<@{SEV}> high")
+            elif re.fullmatch(rf"<@{SEV}> (low|medium|high|urgent)", text):
+                sim.sev(root, "Tarefa criada ✅\n• <https://map.example/t/1|MAP-1>")
+            elif text == f"<@{SEV}> label security":
+                sim.sev(root, "<https://map.example/t/1|MAP-1> classificada como `security`.")
         elif self.severino == "help_then_pending":
             # The first priority word gets the help, the convert gets "aguardando prioridade" (a create still
             # holds the pending entry), the next priority word creates the task.
@@ -3069,11 +3088,11 @@ class ActionFile(unittest.TestCase):
 
 
 # ----------------- Probe tests for the PR 145 Radagast findings -----------------
-SLACK_LIMIT = 4000
+SLACK_LIMIT = sweep.MAX_TEXT  # Runner.post refuses anything longer
 
 
 class TextLength(unittest.TestCase):
-    """F1: no text Hob-bot posts may pass Slack's 4,000 characters."""
+    """F1: no text Hob-bot posts may pass the 3,800 characters Runner.post allows."""
 
     def test_a_large_burst_keeps_the_first_message_under_the_limit_and_joins_the_rest(self):
         sim = Sim(T0 + 600 * MIN)
@@ -3474,6 +3493,72 @@ class F3LostConfirmation(unittest.TestCase):
         self.assertFalse([t for t in texts if "convert" in t])
         self.assertEqual((code, outputs["cards-failed"]), (0, "0"))
 
+    def test_a_person_answering_the_pending_entry_stops_the_planned_convert_from_answering_too(self):
+        """R2: Severino drops the pending entry only after a create returns, so when a person mentioned Severino
+        after the plan read and the convert gets 'aguardando prioridade', Hob-bot's priority answer could create a
+        second task. The card stops, content-free, and counts as failed like the help case."""
+        w = World()
+        root = w.sim.root(sweep.first_message(CFG, [1]))
+        w.sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        w.sim.hob(root, f"<@{SEV}> medium")
+        w.sim.sev(root, NO_PENDING)
+        w.sim.clock += 11 * MIN
+        w.add_open(1, age_min=300)
+        w.severino = "person_answers_pending"
+        code, outputs, log = w.run()
+        texts = [t for th, t in w.posts if th == root]
+        self.assertEqual(texts, [f"<@{SEV}> convert to task medium"])
+        self.assertEqual((code, outputs["cards-failed"]), (1, "1"))
+        self.assertIn("A person mentioned Severino while the task was pending", log)
+        self.assertNotIn("high", log)
+
+    def test_a_person_answering_in_the_same_poll_page_after_the_waiting_reply_stops_the_card(self):
+        """R2: Severino's 'aguardando prioridade' and a person's '@severino high' sit in one poll page; the wait
+        returns on the first, so the person's mention must still be recorded: no second priority answer."""
+        w = World()
+        root = w.sim.root(sweep.first_message(CFG, [1]))
+        w.sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        w.sim.hob(root, f"<@{SEV}> medium")
+        w.sim.sev(root, NO_PENDING)
+        w.sim.clock += 11 * MIN
+        w.add_open(1, age_min=300)
+        w.severino = "pending_then_person"
+        code, outputs, log = w.run()
+        texts = [t for th, t in w.posts if th == root]
+        self.assertEqual(texts, [f"<@{SEV}> convert to task medium"])
+        self.assertEqual((code, outputs["cards-failed"]), (1, "1"))
+        self.assertIn("A person mentioned Severino while the task was pending", log)
+
+    def test_a_person_answering_after_the_wait_returned_stops_the_card_before_the_inline_answer(self):
+        """R2: the person's answer lands after the wait read its page and before Hob-bot's inline priority answer;
+        the card reads the thread once more and stops."""
+
+        class Late(World):
+            injected = False
+
+            def http_post(self, method, token, params):
+                answer = super().http_post(method, token, params)
+                if method == "conversations.replies" and params.get("oldest") and not self.injected:
+                    if any(m.get("text") == PENDING for m in answer.get("messages") or []):
+                        self.injected = True
+                        self.sim.reply(params["ts"], PERSON, f"<@{SEV}> high")
+                return answer
+
+        w = Late()
+        root = w.sim.root(sweep.first_message(CFG, [1]))
+        w.sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        w.sim.hob(root, f"<@{SEV}> medium")
+        w.sim.sev(root, NO_PENDING)
+        w.sim.clock += 11 * MIN
+        w.add_open(1, age_min=300)
+        w.severino = "pending_task"
+        code, outputs, log = w.run()
+        self.assertTrue(w.injected)
+        texts = [t for th, t in w.posts if th == root]
+        self.assertEqual(texts, [f"<@{SEV}> convert to task medium"])
+        self.assertEqual((code, outputs["cards-failed"]), (1, "1"))
+        self.assertIn("A person mentioned Severino while the task was pending", log)
+
     def test_a_help_triggered_convert_answered_with_waiting_for_priority_stops_the_card_until_the_next_sweep(self):
         """The first create may still be running, so the run does not answer the priority a second time; the next
         sweep, after the resend gap, answers it once."""
@@ -3584,6 +3669,24 @@ class RacesAfterThePlanRead(unittest.TestCase):
         self.assertFalse([t for t in texts if "convert" in t], texts)
         self.assertNotIn("::warning::", log)
         self.assertEqual((code, outputs["cards-failed"]), (0, "0"))
+
+    def test_a_person_answering_between_the_read_and_the_convert_stops_the_card_before_the_priority_answer(self):
+        """R2: a person's '@severino high' lands after the card's newest read and before Hob-bot's convert; the
+        convert gets 'aguardando prioridade', but the person's answer may be creating the task: no second answer."""
+        w = self.world("pending_task")
+        root = w.root = w.sim.root(sweep.first_message(CFG, [1]))
+        w.sim.sev(root, f"<@{HOB}> qual a prioridade desta tarefa?")
+        w.sim.hob(root, f"<@{SEV}> medium")
+        w.sim.sev(root, NO_PENDING)
+        w.sim.clock += 11 * MIN
+        w.add_open(1, age_min=300)
+        w.when = "last"
+        w.inject = lambda world, thread: world.sim.reply(thread, PERSON, f"<@{SEV}> high")
+        code, outputs, log = w.run()
+        texts = [t for th, t in w.posts if th == root]
+        self.assertEqual(texts, [f"<@{SEV}> convert to task medium"])
+        self.assertEqual((code, outputs["cards-failed"]), (1, "1"))
+        self.assertIn("A person mentioned Severino while the task was pending", log)
 
     def test_a_help_for_a_person_after_the_read_moves_the_floor_so_hob_bots_own_help_counts(self):
         """A person's `@severino help` is in the thread at the read; Severino's help for them lands after the read
@@ -3719,6 +3822,33 @@ class F6Reopened(unittest.TestCase):
             self.assertEqual([(k, a.get("attempt")) for k, a in done], [("end", 1)])
         card = self.parse(sim)
         self.assertEqual([k for _, k, _ in card.alerts], [])
+
+    def test_a_restarted_card_whose_ends_fail_again_gets_its_own_alert(self):
+        """R1: the alert de-duplication counts from the same point as the end attempts (the latest end confirmation
+        or reopen), not from the end epoch, so an earlier alert does not silence the second one."""
+        sim = Sim(T0 + 600 * MIN)
+        root = sim.new_card([5])
+        sim.tag(root, [5])
+        sim.sev_end = "refuse"
+        sim.clock += HOUR
+        gh = gh_of([], {5: merged(sim.clock - 40 * MIN)})
+        self.assertEqual([k for k, _ in sim.sweep(gh)], ["update", "end"])
+        for _ in range(2):
+            sim.clock += HOUR
+            self.assertEqual([k for k, _ in sim.sweep(gh)], ["end"])
+        sim.clock += HOUR
+        self.assertEqual([(k, a["key"]) for k, a in sim.sweep(gh)], [("alert", "done")])
+        sim.sev_end = "ok"
+        sim.clock += HOUR
+        sim._severino_end(root, "done")  # a person finishes the card by hand
+        sim.clock += HOUR
+        sim.sev(root, START)  # and restarts it
+        sim.sev_end = "refuse"
+        for attempt in (1, 2, 3):
+            sim.clock += HOUR
+            self.assertEqual([(k, a.get("attempt")) for k, a in sim.sweep(gh)], [("end", attempt)])
+        sim.clock += HOUR
+        self.assertEqual([(k, a["key"]) for k, a in sim.sweep(gh)], [("alert", "done")])
 
 
 if __name__ == "__main__":

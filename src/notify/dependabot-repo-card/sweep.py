@@ -1065,10 +1065,11 @@ def _plan_end(ctx, card, is_target, states, has_lines):
     current = [ts for ts, kind in card.end_lines if kind == command and ts >= epoch]
     post_line = not current or has_lines
     actions = []
-    commands = [ts for ts in card.end_commands if ts > max(epoch, card.end_floor)]
+    since = max(epoch, card.end_floor)
+    commands = [ts for ts in card.end_commands if ts > since]
     attempts = len(commands)
     if attempts >= MAX_ATTEMPTS:
-        alert = _alert(ctx, card, command, since=epoch)
+        alert = _alert(ctx, card, command, since=since)
         if alert:
             actions.append(alert)
         return {"actions": actions, "end_line": end_line_text, "post_line": False} if actions else None
@@ -1673,6 +1674,8 @@ class Runner:
         self.cfg = cfg
         self.posts = 0
         self.opened = 0
+        self.person_mentioned = False
+        self.newest_seen = 0.0
         self.failed = 0
         self.last_post = None
         self.allowed = {f"<@{cfg['severino']}>", f"<@{cfg['agent']}>"}
@@ -1719,6 +1722,9 @@ class Runner:
         late_mention = False  # a person mentioned Severino after Hob-bot's post
         sev_seen = {t for t in (seen or {}).get("sev") or [] if t <= after}
         mention_seen = {t for t in (seen or {}).get("mentions") or [] if t <= after}
+        read_mentions = set(mention_seen)  # the people's mentions the caller's plan read already counted
+        self.person_mentioned = False  # a person mentioned Severino after the plan read (set when the wait returns)
+        self.newest_seen = max([float((seen or {}).get("newest") or 0), after])  # newest message this wait has seen
         oldest = after_ts
         newest = (seen or {}).get("newest")
         if newest and float(newest) < after:
@@ -1734,6 +1740,13 @@ class Runner:
                 messages = answer.get("messages") or []
             elif answer.get("error") != "ratelimited":
                 raise SweepError(f"Slack refused to read the thread: {_safe(answer.get('error', 'unknown'))}.")
+            for message in messages:
+                # The whole page first, so a person's mention that sits after the reply this wait returns on is
+                # recorded too (`person_mentioned`), and the newest message seen is known to the caller.
+                self.newest_seen = max(self.newest_seen, _ts(message))
+                if message.get("user") not in (sev, hob) and mentions_severino(message.get("text") or "", sev):
+                    if _ts(message) not in read_mentions:
+                        self.person_mentioned = True
             for message in sorted(messages, key=_ts):
                 text = message.get("text") or ""
                 if _ts(message) <= after:
@@ -1757,6 +1770,21 @@ class Runner:
                     return None
                 raise SweepError(f"Timed out after {WAIT_SECONDS}s waiting for Severino ({step}).")
             sleep(POLL_SECONDS)
+
+    def person_mentioned_since_wait(self, root_ts):
+        """One more read of the thread, from the newest message the last wait saw: True when someone but Hob-bot and
+        Severino mentions Severino there (a person's answer that landed after the wait returned)."""
+        answer = slack_call(
+            self.cfg,
+            "conversations.replies",
+            {"channel": self.cfg["channel_id"], "ts": root_ts, "oldest": _fmt_ts(self.newest_seen), "limit": "100"},
+            "reading the thread",
+        )
+        sev, hob = self.cfg["severino"], self.cfg.get("hob")
+        return any(
+            m.get("user") not in (sev, hob) and mentions_severino(m.get("text") or "", sev)
+            for m in answer.get("messages") or []
+        )
 
     def open_card(self, action, replan):
         """The Severino sequence of a new card; the re-plan then gives the update and tag. PRs cut from the first
@@ -1819,6 +1847,11 @@ class Runner:
                 # This run already answered the priority and the first create may still be running, so a second
                 # answer now could create a second task. The next sweep answers after the resend gap.
                 raise SweepError("Severino is still creating the task; the next sweep recovers the card.")
+            if SEV_PENDING.match(reply) and convert and (self.person_mentioned or self.person_mentioned_since_wait(root)):
+                # A person mentioned Severino after the plan read: their priority answer may be creating the task
+                # (Severino drops the pending entry only after the create returns), so a second answer could create
+                # a second task. Like the help case, the next sweep reads the thread again.
+                raise SweepError("A person mentioned Severino while the task was pending; the next sweep recovers the card.")
             if SEV_PENDING.match(reply) and convert:
                 # The planned convert (its previous attempt is at least RESEND_SECONDS old, see _resume): Severino
                 # still holds the pending task and wants the priority answer.
