@@ -12,21 +12,21 @@ name: Self — Repository Routines
 # which hands it to the domain agent. A repository variable overrides an
 # organization one of the same name.
 #
-# The dependabot-card routine is not triggered by a pull request here. It runs
-# only on a manual run (routine dependabot-card, pr_numbers); run it from the
-# default branch (--ref main). Nothing enforces that. It opens a Severino task
-# card in the channel of the variable HOB_BOT_DEPENDABOT_CARD_CHANNEL, tagging
-# the agent of the variable HOB_BOT_DEPENDABOT_CARD_AGENT (@name or user id) to
-# triage it. Without the secret HOB_BOT_SLACK_TOKEN or the channel variable
-# HOB_BOT_DEPENDABOT_CARD_CHANNEL the routine posts nothing.
+# The Dependabot repository card does not run from here: this repository runs
+# it from self-dependabot-card.yml, through dependabot-card-sweep.yml, from the
+# default branch only. The dependabot-card routine of routine.yml is deprecated
+# and this file no longer names it.
 #
 # A pull request event runs only for a closed pull request not authored by
 # Dependabot, for the merged-branch cleanup. A pull_request run gets neither
 # MANAGE_TOKEN, HOB_BOT_SLACK_TOKEN nor SLACK_BOT_SEVERINO (each is passed
-# empty), while its github.token is unchanged. A pull_request run uses the pull
-# request's own copies of self-routine.yml and routine.yml, so those copies must
-# never run next to those secrets. Nothing here checks out or runs the pull
-# request, and there is no pull_request_target.
+# empty), and neither does a run on a branch whose name starts with dependabot/
+# (a manual run started with --ref dependabot/...), while its github.token is
+# unchanged. A pull_request run uses the pull request's own copies of
+# self-routine.yml and routine.yml, and a dependabot/ branch may carry
+# Dependabot's edits of them, so those copies must never run next to those
+# secrets. Nothing here checks out or runs the pull request, and there is no
+# pull_request_target.
 
 on:
   issues:
@@ -52,7 +52,6 @@ on:
           - labels-sync
           - workflow-runs-cleanup
           - issue-card
-          - dependabot-card
         default: all
       dry_run:
         description: Preview changes without applying them
@@ -60,10 +59,6 @@ on:
         default: true
       issue_number:
         description: Issue to post (routine issue-card only)
-        type: string
-        default: ""
-      pr_numbers:
-        description: Dependabot pull requests to post, numbers separated by commas or spaces (routine dependabot-card only)
         type: string
         default: ""
       protected_branches:
@@ -84,7 +79,8 @@ permissions:
 jobs:
   routine:
     # On a pull request the job runs only for a closed one not authored by
-    # Dependabot (the merged-branch cleanup), and gets no secret.
+    # Dependabot (the merged-branch cleanup), and gets no secret; nor does a
+    # run on a dependabot/ branch.
     if: >-
       github.event_name != 'pull_request'
       || (github.event.action == 'closed'
@@ -99,11 +95,7 @@ jobs:
       issue_number: ${{ github.event_name == 'issues' && format('{0}', github.event.issue.number) || inputs.issue_number || '' }}
       issue_card_channel: ${{ vars.HOB_BOT_ISSUE_CARD_CHANNEL }}
       issue_card_agent: ${{ vars.HOB_BOT_ISSUE_CARD_AGENT }}
-      pr_numbers: ${{ inputs.pr_numbers || '' }}
-      dependabot_card_channel: ${{ vars.HOB_BOT_DEPENDABOT_CARD_CHANNEL }}
-      dependabot_card_agent: ${{ vars.HOB_BOT_DEPENDABOT_CARD_AGENT }}
-      dependabot_card_version_updates_branch: ""
     secrets:
-      MANAGE_TOKEN: ${{ github.event_name != 'pull_request' && secrets.MANAGE_TOKEN || '' }}
-      HOB_BOT_SLACK_TOKEN: ${{ github.event_name != 'pull_request' && secrets.HOB_BOT_SLACK_TOKEN || '' }}
-      SLACK_BOT_SEVERINO: ${{ github.event_name != 'pull_request' && secrets.SLACK_BOT_SEVERINO || '' }}
+      MANAGE_TOKEN: ${{ github.event_name != 'pull_request' && !startsWith(github.head_ref || github.ref_name, 'dependabot/') && secrets.MANAGE_TOKEN || '' }}
+      HOB_BOT_SLACK_TOKEN: ${{ github.event_name != 'pull_request' && !startsWith(github.head_ref || github.ref_name, 'dependabot/') && secrets.HOB_BOT_SLACK_TOKEN || '' }}
+      SLACK_BOT_SEVERINO: ${{ github.event_name != 'pull_request' && !startsWith(github.head_ref || github.ref_name, 'dependabot/') && secrets.SLACK_BOT_SEVERINO || '' }}
