@@ -2147,7 +2147,9 @@ class DependabotCardSweepCallerTest(unittest.TestCase):
                 "reviewer": "${{ vars.HOB_BOT_DEPENDABOT_CARD_REVIEWER }}",
                 "alert": "${{ vars.HOB_BOT_DEPENDABOT_CARD_ALERT }}",
                 "version_updates_branch": "",
-                "closed_lookback_hours": "${{ inputs.closed_lookback_hours || 72 }}",
+                # a workflow_dispatch number can reach the expression as a string; fromJSON
+                # makes it the number the sweep's `type: number` input needs
+                "closed_lookback_hours": "${{ fromJSON(inputs.closed_lookback_hours || '72') }}",
                 "dry_run": "${{ inputs.dry_run || false }}",
             },
         )

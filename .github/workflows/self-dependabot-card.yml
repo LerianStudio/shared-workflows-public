@@ -54,7 +54,7 @@ jobs:
       reviewer: ${{ vars.HOB_BOT_DEPENDABOT_CARD_REVIEWER }}
       alert: ${{ vars.HOB_BOT_DEPENDABOT_CARD_ALERT }}
       version_updates_branch: ""
-      closed_lookback_hours: ${{ inputs.closed_lookback_hours || 72 }}
+      closed_lookback_hours: ${{ fromJSON(inputs.closed_lookback_hours || '72') }}
       dry_run: ${{ inputs.dry_run || false }}
     secrets:
       HOB_BOT_SLACK_TOKEN: ${{ secrets.HOB_BOT_SLACK_TOKEN }}
