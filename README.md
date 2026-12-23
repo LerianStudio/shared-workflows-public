@@ -90,16 +90,15 @@ This repository runs a consolidated weekly routine (`.github/workflows/self-rout
 | Trigger | When | What it runs |
 |---|---|---|
 | `schedule` | Mondays 03:00 UTC | Branch cleanup, stale PRs, stale issues, labels sync, workflow runs cleanup |
-| `pull_request: closed` | On every PR merge | Delete the merged feature branch |
+| `pull_request: closed` | On every PR merge, except pull requests Dependabot opened (Dependabot removes its own branches; the weekly stale cleanup covers the rest) | Delete the merged feature branch |
 | `push` to `main` (`.github/labels.yml`) | On label config change | Sync labels to the repo |
 | `issues: opened` | On every issue opened here | Post the issue card (routine `issue-card` only), for members, owners and collaborators |
-| `pull_request: opened` | On every pull request opened here | Post the Dependabot card (routine `dependabot-card` only), for pull requests opened by `dependabot[bot]`; any other author runs nothing |
 | `workflow_dispatch` | Manual | Run any single routine or all of them, with a `dry_run` toggle; `issue-card` also takes `issue_number` and `dependabot-card` takes `pr_numbers` |
 
 ### Jobs
 
 #### Branch cleanup (`branch_cleanup_stale`)
-Deletes branches with no commits for **20 days**. Protected patterns (`main`, `master`, `hotfix/*`, `tier-*`) are never touched. A separate job (`branch_cleanup_merged`) deletes feature branches the moment a PR is merged.
+Deletes branches with no commits for **20 days**. Protected patterns (`main`, `master`, `hotfix/*`, `tier-*`) are never touched. A separate job (`branch_cleanup_merged`) deletes feature branches the moment a PR is merged, except pull requests Dependabot opened (Dependabot removes its own branches; the weekly stale cleanup covers the rest).
 
 #### Stale PRs (`stale_pr`)
 - A PR with no activity for **20 days** receives a comment and the `stale` label.
@@ -127,7 +126,7 @@ The minimum-runs floor protects rarely-triggered workflows (e.g. release backmer
 Posts an issue to the DevOps Slack channel so Severino opens a task card for it — see [Issue Cards](#issue-cards). Triggers: an issue opened here (bots excluded), or a dispatch with `routine: issue-card` and `issue_number`. Only issues opened by a member or owner of the organization or a collaborator of this repository are posted; anything else ends with a notice. It never runs on the schedule, on a push, or as part of `all`.
 
 #### Dependabot card (`dependabot_card`)
-Posts a pull request opened by Dependabot to the DevOps Slack channel so Severino opens a task card for it. A prep job, `dependabot_card_prs`, parses `pr_numbers` first (digits only, each at most 9 digits and greater than 0, at most 20 numbers, otherwise one error before any Slack call). Triggers: a pull request opened by `dependabot[bot]` (only the `opened` action posts a card, so mapping other `pull_request` types does not repost), or a dispatch with `routine: dependabot-card` and `pr_numbers`. It never runs on the schedule, on a push, or as part of `all`. See [Dependabot Cards](#dependabot-cards).
+Posts a pull request opened by Dependabot to the DevOps Slack channel so Severino opens a task card for it. A prep job, `dependabot_card_prs`, parses `pr_numbers` first (digits only, each at most 9 digits and greater than 0, at most 20 numbers, otherwise one error before any Slack call). Trigger: only a dispatch with `routine: dependabot-card` and `pr_numbers`. It never runs on the schedule, on a push, or as part of `all`. See [Dependabot Cards](#dependabot-cards).
 
 ### Effective windows
 
@@ -162,7 +161,7 @@ The `issue-card` routine of [`routine.yml`](docs/routine.md#issue-card), run by 
 
 ## Dependabot Cards
 
-A pull request Dependabot opens here gets a Severino task card, from the `dependabot-card` routine of [`routine.yml`](docs/routine.md#dependabot-card), run by `.github/workflows/self-routine.yml` on `pull_request: opened` (gated on the pull request's author, so any other author runs nothing), through the reusable [`dependabot-card.yml`](docs/dependabot-card.md), which also stays callable directly. The routine is off by default and runs only when named; here it does nothing until the secret and the variable below exist. The card is the `kind: dependabot-pr` of [`slack-issue-card`](src/notify/slack-issue-card/README.md#kind-dependabot-pr). Hob-bot posts it to the channel of the variable `HOB_BOT_DEPENDABOT_CARD_CHANNEL` and tags the agent of `HOB_BOT_DEPENDABOT_CARD_AGENT` to triage the pull request; a repository variable overrides an organization one, which is how another team routes its own repositories. The workflow never checks out or runs the pull request, uses no third-party action and never reads its body. A run Dependabot triggers sees only Dependabot secrets, so `HOB_BOT_SLACK_TOKEN` must exist as a Dependabot secret too. A manual run: `gh workflow run self-routine.yml --ref <branch> -f routine=dependabot-card -f pr_numbers="1423 1424" -f dry_run=false` (one or more numbers).
+A pull request Dependabot opens here gets a Severino task card only from a manual run of `self-routine.yml` with the `dependabot-card` routine of [`routine.yml`](docs/routine.md#dependabot-card), until the repository-card sweep exists: `self-routine.yml` has no `pull_request: opened` trigger and passes no secret to any `pull_request` run. The routine calls the reusable [`dependabot-card.yml`](docs/dependabot-card.md), which also stays callable directly. The routine is off by default and runs only when named; here it does nothing until the Actions secret `HOB_BOT_SLACK_TOKEN` (a manual run is not triggered by Dependabot, so this repository needs no Dependabot copy of it) and the variable `HOB_BOT_DEPENDABOT_CARD_CHANNEL` exist. The card is the `kind: dependabot-pr` of [`slack-issue-card`](src/notify/slack-issue-card/README.md#kind-dependabot-pr). Hob-bot posts it to the channel of the variable `HOB_BOT_DEPENDABOT_CARD_CHANNEL` and tags the agent of `HOB_BOT_DEPENDABOT_CARD_AGENT` to triage the pull request; a repository variable overrides an organization one, which is how another team routes its own repositories. The workflow never checks out or runs the pull request, uses no third-party action and never reads its body. A manual run, from the default branch: `gh workflow run self-routine.yml --ref main -f routine=dependabot-card -f pr_numbers="1423 1424" -f dry_run=false` (one or more numbers).
 
 ## AI Assistant Support
 
