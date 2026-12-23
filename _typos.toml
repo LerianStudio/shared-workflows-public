@@ -1,8 +1,11 @@
 # typos-cli configuration, read by src/lint/typos (crate-ci/typos finds it at the root).
 #
 # Portuguese words that typos reads as English misspellings. They appear in
-# src/notify/slack-issue-card, which matches Severino's pt-BR replies.
+# src/notify/slack-issue-card and src/notify/dependabot-repo-card, which match Severino's pt-BR replies and post
+# pt-BR texts ("vai" and "ser" are Portuguese for "goes" and "to be").
 [default.extend-words]
 comandos = "comandos"
 correspondente = "correspondente"
 erro = "erro"
+vai = "vai"
+ser = "ser"
