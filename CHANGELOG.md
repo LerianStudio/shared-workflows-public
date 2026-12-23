@@ -1,5 +1,32 @@
 # Shared-workflows-public Changelog
 
+## [1.36.10](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.10)
+
+🧰 Maintenance:
+- Tightened the repository's own pull request validation CI so its secrets are no longer available to Dependabot runs, with no changes to any reusable workflow or composite. (#144, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.36.9...v1.36.10)
+
+---
+
+## [1.36.9](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.9)
+
+🧰 Maintenance:
+- The repository's own CI no longer passes a secret to `pull_request` runs of its self-routine check, and callers of `routine.yml` and `dependabot-card.yml` are not affected. (#143, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.36.8...v1.36.9)
+
+---
+
+## [1.36.8](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.8)
+
+🛠️ Fixes:
+- The `helm-update-chart`, `version-propagation` and `helm-image-refs` workflows no longer start the `mikefarah/yq` container. They use the runner's yq, as they already did. (#141, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.36.7...v1.36.8)
+
+---
+
 ## [1.36.7](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.7)
 
 ⚠️ Breaking changes / action required:

@@ -12,16 +12,21 @@ name: Self — Repository Routines
 # which hands it to the domain agent. A repository variable overrides an
 # organization one of the same name.
 #
-# A pull request opened by Dependabot runs only the dependabot-card routine,
-# which opens a Severino task card in the channel of the variable
-# HOB_BOT_DEPENDABOT_CARD_CHANNEL and tags the agent of the variable
-# HOB_BOT_DEPENDABOT_CARD_AGENT (@name or user id) to triage it, for real. A
-# pull request opened by anyone else runs no job here: the job's `if:` gates on
-# the pull request's author, not the actor. A run Dependabot triggers gets only
-# Dependabot secrets, so HOB_BOT_SLACK_TOKEN must exist as a Dependabot secret
-# too. Nothing here checks out or runs the pull request, and there is no
-# pull_request_target. A closed pull request keeps the merged-branch cleanup.
-# Without the secret or the channel variable the routine posts nothing.
+# The dependabot-card routine is not triggered by a pull request here. It runs
+# only on a manual run (routine dependabot-card, pr_numbers); run it from the
+# default branch (--ref main). Nothing enforces that. It opens a Severino task
+# card in the channel of the variable HOB_BOT_DEPENDABOT_CARD_CHANNEL, tagging
+# the agent of the variable HOB_BOT_DEPENDABOT_CARD_AGENT (@name or user id) to
+# triage it. Without the secret HOB_BOT_SLACK_TOKEN or the channel variable
+# HOB_BOT_DEPENDABOT_CARD_CHANNEL the routine posts nothing.
+#
+# A pull request event runs only for a closed pull request not authored by
+# Dependabot, for the merged-branch cleanup. A pull_request run gets neither
+# MANAGE_TOKEN, HOB_BOT_SLACK_TOKEN nor SLACK_BOT_SEVERINO (each is passed
+# empty), while its github.token is unchanged. A pull_request run uses the pull
+# request's own copies of self-routine.yml and routine.yml, so those copies must
+# never run next to those secrets. Nothing here checks out or runs the pull
+# request, and there is no pull_request_target.
 
 on:
   issues:
@@ -29,7 +34,7 @@ on:
   schedule:
     - cron: "0 3 * * 1"
   pull_request:
-    types: [opened, closed]
+    types: [closed]
   push:
     branches: [main]
     paths:
@@ -78,15 +83,15 @@ permissions:
 
 jobs:
   routine:
-    # A pull request opened by anyone but Dependabot runs nothing; a closed one
-    # keeps the merged-branch cleanup.
+    # On a pull request the job runs only for a closed one not authored by
+    # Dependabot (the merged-branch cleanup), and gets no secret.
     if: >-
       github.event_name != 'pull_request'
-      || github.event.action == 'closed'
-      || github.event.pull_request.user.login == 'dependabot[bot]'
+      || (github.event.action == 'closed'
+      && github.event.pull_request.user.login != 'dependabot[bot]')
     uses: ./.github/workflows/routine.yml
     with:
-      routine: ${{ github.event_name == 'issues' && 'issue-card' || (github.event_name == 'pull_request' && github.event.action == 'opened') && 'dependabot-card' || inputs.routine || 'all' }}
+      routine: ${{ github.event_name == 'issues' && 'issue-card' || inputs.routine || 'all' }}
       dry_run: ${{ inputs.dry_run || false }}
       merged_branch: ${{ github.head_ref }}
       protected_branches: ${{ inputs.protected_branches || 'main,master,hotfix/*,tier-*' }}
@@ -99,6 +104,6 @@ jobs:
       dependabot_card_agent: ${{ vars.HOB_BOT_DEPENDABOT_CARD_AGENT }}
       dependabot_card_version_updates_branch: ""
     secrets:
-      MANAGE_TOKEN: ${{ secrets.MANAGE_TOKEN }}
-      HOB_BOT_SLACK_TOKEN: ${{ secrets.HOB_BOT_SLACK_TOKEN }}
-      SLACK_BOT_SEVERINO: ${{ secrets.SLACK_BOT_SEVERINO }}
+      MANAGE_TOKEN: ${{ github.event_name != 'pull_request' && secrets.MANAGE_TOKEN || '' }}
+      HOB_BOT_SLACK_TOKEN: ${{ github.event_name != 'pull_request' && secrets.HOB_BOT_SLACK_TOKEN || '' }}
+      SLACK_BOT_SEVERINO: ${{ github.event_name != 'pull_request' && secrets.SLACK_BOT_SEVERINO || '' }}
