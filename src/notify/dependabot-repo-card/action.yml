@@ -1,0 +1,106 @@
+name: Dependabot Repo Card
+description: One sweep of the Dependabot repository card, a single Slack thread per repository kept in step with the repository's open Dependabot pull requests.
+
+inputs:
+  slack-token:
+    description: 'Hob-bot token (scopes in the README), member of the channel. Not the task bot''s own token: it ignores its own messages'
+    required: true
+  github-token:
+    description: 'GitHub token that reads pull requests, issue comments and issue events of the repository (permissions: contents read, pull-requests read, issues read)'
+    required: true
+  channel:
+    description: 'Slack channel of the cards: its id (C...) or its #name'
+    required: true
+  agent:
+    description: 'The triage agent tagged for every batch of pull requests (Noro): its user id (U...) or its @name (exact Slack handle)'
+    required: true
+  reviewer:
+    description: 'The reviewer agent (Sarah): its user id (U...) or @name (exact Slack handle). Her "Resultado:" messages count as progress. Empty turns retries and the watchdog off'
+    required: false
+    default: ''
+  alert:
+    description: 'Slack user group id (S...) mentioned by alerts, without the <!subteam^> wrapper. Empty posts no alert'
+    required: false
+    default: ''
+  task-bot-user-id:
+    description: 'Slack user id of the task bot (Severino). A user id is not a secret'
+    required: false
+    default: 'U09L0EGCAGJ'
+  version-updates-branch:
+    description: 'Branch Dependabot version updates target. When set, a pull request whose base differs is a security update (high priority). Empty never marks a pull request high'
+    required: false
+    default: ''
+  classification:
+    description: 'Label sent to the task bot for every card'
+    required: false
+    default: 'security'
+  batch-max:
+    description: 'Most pull requests in one hand-off to the agent (1 to 20)'
+    required: false
+    default: '5'
+  quiet-minutes:
+    description: 'Minutes without a new Dependabot pull request before the unplaced ones are ready (1 to 1440)'
+    required: false
+    default: '20'
+  busy-hours:
+    description: 'Hours a hand-off keeps the card busy before a retry (1 to 72)'
+    required: false
+    default: '2'
+  closed-lookback-hours:
+    description: 'How far back closed Dependabot pull requests are read (1 to 720)'
+    required: false
+    default: '72'
+  history-days:
+    description: 'Days of channel history in which legacy cards and re-adoption are read; repository cards are searched past it, up to 50 pages (1 to 365)'
+    required: false
+    default: '90'
+  dry-run:
+    description: 'Read GitHub and Slack and print the planned actions (types and PR numbers only), posting nothing'
+    required: false
+    default: 'false'
+
+outputs:
+  acted:
+    description: 'true when the sweep posted at least one message; false on a dry run or when there was nothing to do. A boolean for callers that skip later steps'
+    value: ${{ steps.sweep.outputs.acted }}
+  posts:
+    description: 'Number of messages posted'
+    value: ${{ steps.sweep.outputs.posts }}
+  cards-opened:
+    description: 'Number of new cards opened'
+    value: ${{ steps.sweep.outputs.cards-opened }}
+  cards-failed:
+    description: 'Number of cards that stopped at a failure (the next sweep resumes them)'
+    value: ${{ steps.sweep.outputs.cards-failed }}
+  planned-actions:
+    description: 'Number of actions planned, on a dry run too'
+    value: ${{ steps.sweep.outputs.planned-actions }}
+
+runs:
+  using: composite
+  steps:
+    # Every value reaches the script through `env:`. The repository comes from
+    # GITHUB_REPOSITORY, never from an input. The log of a public repository is
+    # public: the script prints only actions, PR numbers and counts.
+    # ----------------- Sweep -----------------
+    - name: Sweep the Dependabot repository card
+      id: sweep
+      shell: bash
+      env:
+        SLACK_TOKEN: ${{ inputs.slack-token }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        CHANNEL: ${{ inputs.channel }}
+        AGENT: ${{ inputs.agent }}
+        REVIEWER: ${{ inputs.reviewer }}
+        ALERT: ${{ inputs.alert }}
+        SEVERINO: ${{ inputs.task-bot-user-id }}
+        VERSION_UPDATES_BRANCH: ${{ inputs.version-updates-branch }}
+        CLASSIFICATION: ${{ inputs.classification }}
+        BATCH_MAX: ${{ inputs.batch-max }}
+        QUIET_MINUTES: ${{ inputs.quiet-minutes }}
+        BUSY_HOURS: ${{ inputs.busy-hours }}
+        CLOSED_LOOKBACK_HOURS: ${{ inputs.closed-lookback-hours }}
+        HISTORY_DAYS: ${{ inputs.history-days }}
+        DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/sweep.py"

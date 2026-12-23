@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.37.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.37.0)
+
+✨ Features:
+- The `gitops-chart-update` workflow accepts an optional `registry-token` input for the `ghcr.io` login. If you leave it unset, the login keeps using `gitops-token` as before. (#146, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.36.10...v1.37.0)
+
+---
+
 ## [1.36.10](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.36.10)
 
 🧰 Maintenance:
