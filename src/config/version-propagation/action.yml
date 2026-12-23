@@ -78,8 +78,12 @@ runs:
           exit 0
         fi
 
-    - name: Install yq
-      uses: mikefarah/yq@751d8ad57b84f1794661bc70c0afb92a22ad7b3c # v4.53.2
+    # The runner's own yq runs the yq calls below. mikefarah/yq is a Docker action
+    # that only runs its `cmd` input: as a setup step it installed nothing and only
+    # started a third-party container next to the caller's token and GPG key.
+    - name: Check yq
+      shell: bash
+      run: yq --version
 
     - name: Resolve targets
       id: targets

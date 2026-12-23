@@ -59,8 +59,11 @@ runs:
   using: composite
   steps:
     # ----------------- Render -----------------
-    - name: Setup yq
-      uses: mikefarah/yq@c14f446382944492701b16c1ddb48bb9dbe683e3 # v4
+    # The runner's own yq runs the yq calls below. mikefarah/yq is a Docker action
+    # that only runs its `cmd` input: as a setup step it installed nothing.
+    - name: Check yq
+      shell: bash
+      run: yq --version
 
     - name: Render chart
       id: render
