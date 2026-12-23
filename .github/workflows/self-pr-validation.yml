@@ -1,5 +1,15 @@
 name: Self — PR Validation
 
+# Secrets and Dependabot: events a person triggers on a Dependabot pull request
+# (edit, reopen, "Update branch") run with the full Actions secrets (organization
+# secrets included), and the run uses the pull request's own copy of the workflow
+# files, which may carry action pins Dependabot bumped. So every secrets reference
+# here is empty when the author is dependabot[bot] or the branch starts with
+# dependabot/. The three github-token inputs fall back to github.token instead.
+# github.token itself still flows with each job's permissions, as on any pull
+# request run. tests/pr-validation-secrets/test_dependabot_gate.py fails on an
+# ungated one.
+
 on:
   pull_request:
     branches:
@@ -42,8 +52,8 @@ jobs:
       # into main because it assumes the rest was gated on the way into develop.
       breaking_change_scope_rules: '{"main": "*"}'
     secrets:
-      MANAGE_TOKEN: ${{ secrets.MANAGE_TOKEN }}
-      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+      MANAGE_TOKEN: ${{ github.event.pull_request.user.login != 'dependabot[bot]' && !startsWith(github.head_ref || github.ref_name, 'dependabot/') && secrets.MANAGE_TOKEN || '' }}
+      SLACK_WEBHOOK_URL: ${{ github.event.pull_request.user.login != 'dependabot[bot]' && !startsWith(github.head_ref || github.ref_name, 'dependabot/') && secrets.SLACK_WEBHOOK_URL || '' }}
 
   # ----------------- Changed Files Detection -----------------
   changed-files:
@@ -94,7 +104,7 @@ jobs:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           CHANGED_FILES: ${{ needs.changed-files.outputs.all_files }}
         with:
-          github-token: ${{ secrets.MANAGE_TOKEN || github.token }}
+          github-token: ${{ github.event.pull_request.user.login != 'dependabot[bot]' && !startsWith(github.head_ref || github.ref_name, 'dependabot/') && secrets.MANAGE_TOKEN || github.token }}
           script: |
             const marker = '<!-- branch-test-instructions -->';
             const repo = `${context.repo.owner}/${context.repo.repo}`;
@@ -688,6 +698,9 @@ jobs:
       - name: Run workflow-secrets-contract tests
         run: python3 src/lint/workflow-secrets-contract/test.py
 
+      - name: Check secrets are gated for Dependabot pull requests
+        run: python3 tests/pr-validation-secrets/test_dependabot_gate.py
+
   # ----------------- Dependency Denylist Tests -----------------
   dependency-denylist-tests:
     name: Dependency Denylist Tests
@@ -926,7 +939,7 @@ jobs:
         if: always() && github.event_name == 'pull_request' && steps.codeql-config.outputs.skip != 'true'
         uses: ./src/security/codeql-reporter
         with:
-          github-token: ${{ secrets.MANAGE_TOKEN || github.token }}
+          github-token: ${{ github.event.pull_request.user.login != 'dependabot[bot]' && !startsWith(github.head_ref || github.ref_name, 'dependabot/') && secrets.MANAGE_TOKEN || github.token }}
           languages: actions
 
   # ----------------- Lint Report -----------------
@@ -948,7 +961,7 @@ jobs:
       - name: Post Lint Report
         uses: ./src/notify/pr-lint-reporter
         with:
-          github-token: ${{ secrets.MANAGE_TOKEN || github.token }}
+          github-token: ${{ github.event.pull_request.user.login != 'dependabot[bot]' && !startsWith(github.head_ref || github.ref_name, 'dependabot/') && secrets.MANAGE_TOKEN || github.token }}
           yamllint-result: ${{ needs.yamllint.result }}
           yamllint-files: ${{ needs.changed-files.outputs.yaml_files }}
           actionlint-result: ${{ needs.actionlint.result }}
@@ -1130,7 +1143,7 @@ jobs:
         continue-on-error: true
         uses: ./src/notify/slack-run-summary
         with:
-          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          webhook-url: ${{ github.event.pull_request.user.login != 'dependabot[bot]' && !startsWith(github.head_ref || github.ref_name, 'dependabot/') && secrets.SLACK_WEBHOOK_URL || '' }}
           github-token: ${{ github.token }}
           # yamllint disable-line rule:line-length
           status: ${{ (job.status == 'cancelled' || contains(needs.*.result, 'cancelled')) && 'cancelled' || (steps.verdict.outputs.passed == 'true' && 'success' || 'failure') }}
