@@ -1653,19 +1653,19 @@ class DependabotCardRoutineTest(unittest.TestCase):
     def test_the_self_caller_triggers(self):
         triggers = self.self["on"]
         self.assertNotIn("pull_request_target", triggers)
-        self.assertEqual(triggers["pull_request"], {"types": ["opened", "closed"]})
+        self.assertEqual(triggers["pull_request"], {"types": ["closed"]})
         inputs = triggers["workflow_dispatch"]["inputs"]
         self.assertIn("dependabot-card", inputs["routine"]["options"])
         self.assertEqual((inputs["pr_numbers"]["type"], inputs["pr_numbers"]["default"]), ("string", ""))
         self.assertNotIn("pr_number", inputs)
         self.assertEqual((inputs["dry_run"]["type"], inputs["dry_run"]["default"]), ("boolean", True))
 
-    def test_a_pull_request_opened_by_anyone_but_dependabot_runs_no_job(self):
+    def test_a_pull_request_runs_the_job_only_when_closed_and_not_by_dependabot(self):
         cond = one_line(self.caller["if"])
         self.assertEqual(
             cond,
-            "github.event_name != 'pull_request' || github.event.action == 'closed' || "
-            "github.event.pull_request.user.login == 'dependabot[bot]'",
+            "github.event_name != 'pull_request' || (github.event.action == 'closed' && "
+            "github.event.pull_request.user.login != 'dependabot[bot]')",
         )
         self.assertNotIn("github.actor", cond)
 
@@ -1674,10 +1674,10 @@ class DependabotCardRoutineTest(unittest.TestCase):
         self.assertEqual(
             one_line(given["routine"]),
             "${{ github.event_name == 'issues' && 'issue-card' || "
-            "(github.event_name == 'pull_request' && github.event.action == 'opened') && 'dependabot-card' || "
             "inputs.routine || 'all' }}",
         )
         self.assertEqual(given["dry_run"], "${{ inputs.dry_run || false }}")
+        self.assertEqual(given["merged_branch"], "${{ github.head_ref }}")
         self.assertEqual(given["pr_numbers"], "${{ inputs.pr_numbers || '' }}")
         self.assertNotIn("pr_number", given)
         self.assertEqual(given["dependabot_card_channel"], "${{ vars.HOB_BOT_DEPENDABOT_CARD_CHANNEL }}")
@@ -1690,11 +1690,16 @@ class DependabotCardRoutineTest(unittest.TestCase):
         self.assertEqual(
             self.caller["secrets"],
             {
-                "MANAGE_TOKEN": "${{ secrets.MANAGE_TOKEN }}",
-                "HOB_BOT_SLACK_TOKEN": "${{ secrets.HOB_BOT_SLACK_TOKEN }}",
-                "SLACK_BOT_SEVERINO": "${{ secrets.SLACK_BOT_SEVERINO }}",
+                name: f"${{{{ github.event_name != 'pull_request' && secrets.{name} || '' }}}}"
+                for name in ("MANAGE_TOKEN", "HOB_BOT_SLACK_TOKEN", "SLACK_BOT_SEVERINO")
             },
         )
+
+    def test_no_secret_reaches_a_pull_request_run_of_the_self_caller(self):
+        for name, value in self.caller["secrets"].items():
+            self.assertTrue(value.startswith("${{ github.event_name != 'pull_request' && secrets."), name)
+        self.assertNotIn("'opened'", SELF_ROUTINE.read_text().split("jobs:")[1])
+        self.assertNotIn("opened, closed", SELF_ROUTINE.read_text())
 
     def test_the_old_self_workflow_is_gone_and_no_workflow_uses_pull_request_target_or_inherit_for_the_card(self):
         self.assertFalse((HERE.parents[2] / ".github" / "workflows" / "self-dependabot-card.yml").exists())
