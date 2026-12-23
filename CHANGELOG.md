@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.39.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.39.0)
+
+✨ Features:
+- Added the reusable workflow `dependabot-card-sweep.yml`, which posts one Slack card per repository for its Dependabot pull requests. It sweeps from the default branch with an Actions secret, so no Dependabot copy of `HOB_BOT_SLACK_TOKEN` is needed. `dependabot-card.yml` and the `dependabot-card` routine of `routine.yml` are now deprecated but keep working as before. (#147, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.38.0...v1.39.0)
+
+---
+
 ## [1.38.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.38.0)
 
 ✨ Features:
