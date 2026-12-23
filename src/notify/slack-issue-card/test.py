@@ -1293,6 +1293,9 @@ class DependabotKindTest(unittest.TestCase):
 
 DEPENDABOT_CARD = HERE.parents[2] / ".github" / "workflows" / "dependabot-card.yml"
 SELF_ROUTINE = HERE.parents[2] / ".github" / "workflows" / "self-routine.yml"
+DEPENDABOT_CARD_SWEEP = HERE.parents[2] / ".github" / "workflows" / "dependabot-card-sweep.yml"
+SELF_DEPENDABOT_CARD = HERE.parents[2] / ".github" / "workflows" / "self-dependabot-card.yml"
+REPO_CARD_ACTION = HERE.parent / "dependabot-repo-card" / "action.yml"
 FAKE_GH_PR = """#!/bin/sh
 echo "$*" >> "$FAKE_GH_LOG"
 case "$2" in
@@ -1310,6 +1313,21 @@ def load_workflow(path):
     doc = yaml.safe_load(path.read_text())
     doc["on"] = doc.get("on", doc.get(True))  # PyYAML reads the bare key `on` as True
     return doc
+
+
+def run_script(script, env):
+    """Run a workflow step's bash script with a scrubbed environment; return (process, parsed GITHUB_OUTPUT)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "step.sh").write_text(script)
+        (tmp / "output").touch()
+        full = {"PATH": os.environ.get("PATH", ""), "GITHUB_OUTPUT": str(tmp / "output")}
+        full.update(env)
+        proc = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(tmp / "step.sh")],
+            env=full, capture_output=True, text=True, check=False,
+        )
+        return proc, read_outputs((tmp / "output").read_text())
 
 
 def pr_json(**extra):
@@ -1354,9 +1372,18 @@ class DependabotCardWorkflowTest(unittest.TestCase):
         self.assertEqual(
             secret["description"],
             "Hob-bot token (chat:write, channels:history, groups:history; channels:read and groups:read "
-            "for a #channel; users:read for an @agent). A Dependabot-triggered run needs it as a Dependabot secret",
+            "for a #channel; users:read for an @agent)",
         )
         self.assertFalse(secret["required"])
+
+    def test_the_workflow_is_marked_deprecated(self):
+        self.assertEqual(self.doc["name"], "Dependabot Card (deprecated)")
+        self.assertIn("Deprecated — use dependabot-card-sweep.yml", self.text)
+        self.assertIn("routine.yml, which calls this file, is deprecated too", self.text.replace("\n# ", " "))
+        self.assertNotIn("alias", self.text.lower())
+        for advice in ("create it as a Dependabot secret", "must exist as a Dependabot secret",
+                       "needs it as a Dependabot secret"):
+            self.assertNotIn(advice, self.text)
 
     def test_the_contract(self):
         call = self.doc["on"]
@@ -1464,7 +1491,8 @@ class DependabotCardWorkflowTest(unittest.TestCase):
         proc, out, _ = self.config(token="")
         self.assertEqual((proc.returncode, out), (0, {"skip": "true"}))
         self.assertIn("::warning::HOB_BOT_SLACK_TOKEN", proc.stdout)
-        self.assertIn("Dependabot secret", proc.stdout)
+        self.assertIn("dependabot-card-sweep.yml", proc.stdout)
+        self.assertNotIn("create it as a Dependabot secret", proc.stdout)
         proc, out, _ = self.config(token="", dry_run="true")
         self.assertEqual(out, {"skip": "false"})
         proc, out, _ = self.config(token="", channel="", dry_run="true")
@@ -1583,7 +1611,7 @@ class DependabotCardWorkflowTest(unittest.TestCase):
 
 
 class DependabotCardRoutineTest(unittest.TestCase):
-    """The dependabot-card routine of routine.yml and its self caller: off by default, author-gated, one explicit secret."""
+    """The dependabot-card routine of routine.yml (deprecated, unchanged) and its self caller: off by default, author-gated, one explicit secret."""
 
     @classmethod
     def setUpClass(cls):
@@ -1637,6 +1665,12 @@ class DependabotCardRoutineTest(unittest.TestCase):
         for name in ("pr_numbers", "dependabot_card_channel", "dependabot_card_agent", "dependabot_card_version_updates_branch"):
             self.assertEqual((inputs[name]["type"], inputs[name]["required"], inputs[name]["default"]), ("string", False, ""), name)
         self.assertIn("dependabot-card", inputs["routine"]["description"])
+        self.assertIn("deprecated", inputs["routine"]["description"])
+        self.assertIn("dependabot-card-sweep.yml", inputs["routine"]["description"])
+        for name in ("pr_numbers", "dependabot_card_channel", "dependabot_card_agent", "dependabot_card_version_updates_branch"):
+            self.assertTrue(inputs[name]["description"].startswith("Deprecated (use dependabot-card-sweep.yml)."), name)
+        self.assertNotIn("dependabot_card_reviewer", inputs)
+        self.assertNotIn("dependabot_card_alert", inputs)
         self.assertFalse(self.routine["on"]["workflow_call"]["secrets"]["HOB_BOT_SLACK_TOKEN"]["required"])
 
     def test_no_other_job_names_the_slack_token_and_inheriting_jobs_never_run_on_a_pull_request(self):
@@ -1650,13 +1684,26 @@ class DependabotCardRoutineTest(unittest.TestCase):
                 self.assertNotIn("pull_request", cond, name)
                 self.assertIn("github.event_name == 'schedule'", cond, name)
 
+    def test_the_routine_still_calls_the_per_pull_request_workflow_and_never_the_sweep(self):
+        # `@v1` does not hold the sweep until a release moves it: a reference here would fail every run at startup.
+        self.assertEqual(
+            self.job["uses"],
+            "LerianStudio/shared-workflows-public/.github/workflows/dependabot-card.yml@v1",
+        )
+        for name, job in self.routine["jobs"].items():
+            self.assertNotIn("dependabot-card-sweep.yml", str(job.get("uses", "")), name)
+            self.assertNotIn("dependabot-card-sweep", str(job), name)
+
     def test_the_self_caller_triggers(self):
         triggers = self.self["on"]
         self.assertNotIn("pull_request_target", triggers)
         self.assertEqual(triggers["pull_request"], {"types": ["closed"]})
         inputs = triggers["workflow_dispatch"]["inputs"]
-        self.assertIn("dependabot-card", inputs["routine"]["options"])
-        self.assertEqual((inputs["pr_numbers"]["type"], inputs["pr_numbers"]["default"]), ("string", ""))
+        self.assertEqual(
+            inputs["routine"]["options"],
+            ["all", "branch-cleanup-stale", "stale-pr", "stale-issue", "labels-sync", "workflow-runs-cleanup", "issue-card"],
+        )
+        self.assertNotIn("pr_numbers", inputs)
         self.assertNotIn("pr_number", inputs)
         self.assertEqual((inputs["dry_run"]["type"], inputs["dry_run"]["default"]), ("boolean", True))
 
@@ -1678,11 +1725,11 @@ class DependabotCardRoutineTest(unittest.TestCase):
         )
         self.assertEqual(given["dry_run"], "${{ inputs.dry_run || false }}")
         self.assertEqual(given["merged_branch"], "${{ github.head_ref }}")
-        self.assertEqual(given["pr_numbers"], "${{ inputs.pr_numbers || '' }}")
-        self.assertNotIn("pr_number", given)
-        self.assertEqual(given["dependabot_card_channel"], "${{ vars.HOB_BOT_DEPENDABOT_CARD_CHANNEL }}")
-        self.assertEqual(given["dependabot_card_agent"], "${{ vars.HOB_BOT_DEPENDABOT_CARD_AGENT }}")
-        self.assertEqual(given["dependabot_card_version_updates_branch"], "")  # this repository has only main
+        self.assertEqual(
+            set(given),
+            {"routine", "dry_run", "merged_branch", "protected_branches", "extra_protected_branches",
+             "issue_number", "issue_card_channel", "issue_card_agent"},
+        )
 
     def test_the_self_caller_passes_secrets_by_name_never_inherit(self):
         self.assertEqual(self.caller["uses"], "./.github/workflows/routine.yml")
@@ -1690,20 +1737,26 @@ class DependabotCardRoutineTest(unittest.TestCase):
         self.assertEqual(
             self.caller["secrets"],
             {
-                name: f"${{{{ github.event_name != 'pull_request' && secrets.{name} || '' }}}}"
+                name: f"${{{{ github.event_name != 'pull_request' && "
+                      f"!startsWith(github.head_ref || github.ref_name, 'dependabot/') && secrets.{name} || '' }}}}"
                 for name in ("MANAGE_TOKEN", "HOB_BOT_SLACK_TOKEN", "SLACK_BOT_SEVERINO")
             },
         )
 
-    def test_no_secret_reaches_a_pull_request_run_of_the_self_caller(self):
+    def test_no_secret_reaches_a_pull_request_run_or_a_dependabot_ref_of_the_self_caller(self):
         for name, value in self.caller["secrets"].items():
-            self.assertTrue(value.startswith("${{ github.event_name != 'pull_request' && secrets."), name)
+            self.assertTrue(
+                value.startswith(
+                    "${{ github.event_name != 'pull_request' && "
+                    "!startsWith(github.head_ref || github.ref_name, 'dependabot/') && secrets."
+                ),
+                name,
+            )
         self.assertNotIn("'opened'", SELF_ROUTINE.read_text().split("jobs:")[1])
         self.assertNotIn("opened, closed", SELF_ROUTINE.read_text())
 
-    def test_the_old_self_workflow_is_gone_and_no_workflow_uses_pull_request_target_or_inherit_for_the_card(self):
-        self.assertFalse((HERE.parents[2] / ".github" / "workflows" / "self-dependabot-card.yml").exists())
-        for path in (ROUTINE, SELF_ROUTINE, DEPENDABOT_CARD):
+    def test_no_card_workflow_uses_pull_request_target_or_inherit_for_the_card(self):
+        for path in (ROUTINE, SELF_ROUTINE, DEPENDABOT_CARD, DEPENDABOT_CARD_SWEEP, SELF_DEPENDABOT_CARD):
             self.assertNotIn("pull_request_target:", path.read_text(), path.name)
         self.assertNotEqual(self.job.get("secrets"), "inherit")
 
@@ -1794,6 +1847,325 @@ class DependabotCardMatrixTests(unittest.TestCase):
         proc, out = self.parse("7 8 junk", event="pull_request", number="42")
         self.assertEqual(proc.returncode, 0, proc.stdout)
         self.assertEqual(out, 'numbers=["42"]')
+
+
+
+class DependabotCardSweepWorkflowTest(unittest.TestCase):
+    """dependabot-card-sweep.yml: its contract, its mapping to the composite and its configuration check, run in bash."""
+
+    @classmethod
+    def setUpClass(cls):
+        import yaml  # the CI job installs PyYAML; the rest of this file does not need it
+
+        cls.text = DEPENDABOT_CARD_SWEEP.read_text()
+        cls.doc = load_workflow(DEPENDABOT_CARD_SWEEP)
+        cls.job = cls.doc["jobs"]["sweep"]
+        cls.steps = {step["id"]: step for step in cls.job["steps"]}
+        cls.action = yaml.safe_load(REPO_CARD_ACTION.read_text())
+
+    DEFAULTS = {
+        "EVENT_NAME": "schedule",
+        "REF": "refs/heads/main",
+        "DEFAULT_BRANCH": "main",
+        "HAS_SLACK_TOKEN": "true",
+        "CHANNEL": "C06RBGTLE92",
+        "AGENT": "U0CJ1U7KDFW",
+        "REVIEWER": "U0CHGSYTEF9",
+        "ALERT": "S06RDMH1WCF",
+        "DRY_RUN": "false",
+    }
+    VALUES = ("C06RBGTLE92", "U0CJ1U7KDFW", "U0CHGSYTEF9", "S06RDMH1WCF", "refs/heads")
+
+    def check(self, **over):
+        proc, out = run_script(self.steps["config"]["run"], {**self.DEFAULTS, **over})
+        return proc, out
+
+    def test_the_contract(self):
+        call = self.doc["on"]
+        self.assertEqual(list(call), ["workflow_call"])
+        inputs = call["workflow_call"]["inputs"]
+        expected = {
+            "channel": ("string", False, ""),
+            "agent": ("string", False, ""),
+            "reviewer": ("string", False, ""),
+            "alert": ("string", False, ""),
+            "version_updates_branch": ("string", False, ""),
+            "classification": ("string", False, "security"),
+            "batch_max": ("number", False, 5),
+            "quiet_minutes": ("number", False, 20),
+            "busy_hours": ("number", False, 2),
+            "closed_lookback_hours": ("number", False, 72),
+            "history_days": ("number", False, 90),
+            "dry_run": ("boolean", False, False),
+        }
+        self.assertEqual({k: (v["type"], v["required"], v.get("default")) for k, v in inputs.items()}, expected)
+        outputs = call["workflow_call"]["outputs"]
+        self.assertEqual(set(outputs), {"acted"})
+        self.assertEqual(outputs["acted"]["value"], "${{ jobs.sweep.outputs.acted }}")
+        self.assertEqual(self.job["outputs"]["acted"], "${{ steps.sweep.outputs.acted == 'true' }}")
+        secrets = call["workflow_call"]["secrets"]
+        self.assertEqual(set(secrets), {"HOB_BOT_SLACK_TOKEN"})
+        self.assertFalse(secrets["HOB_BOT_SLACK_TOKEN"]["required"])
+        self.assertEqual(
+            one_line(secrets["HOB_BOT_SLACK_TOKEN"]["description"]),
+            "Hob-bot token from the Actions secrets (chat:write, channels:history, groups:history; channels:read "
+            "and groups:read for a #channel; users:read for an @name agent or reviewer). Without it the run ends "
+            "with a warning and sweeps nothing",
+        )
+
+    def test_the_defaults_match_the_composite(self):
+        declared = self.action["inputs"]
+        inputs = self.doc["on"]["workflow_call"]["inputs"]
+        for name in ("classification", "version_updates_branch", "reviewer", "alert", "batch_max", "quiet_minutes",
+                     "busy_hours", "closed_lookback_hours", "history_days"):
+            self.assertEqual(str(inputs[name]["default"]), declared[name.replace("_", "-")]["default"], name)
+        self.assertEqual(str(inputs["dry_run"]["default"]).lower(), declared["dry-run"]["default"])
+
+    def test_every_composite_input_but_severinos_id_is_passed(self):
+        given = self.steps["sweep"]["with"]
+        expected = {"slack-token": "${{ secrets.HOB_BOT_SLACK_TOKEN }}", "github-token": "${{ github.token }}"}
+        for name in ("channel", "agent", "reviewer", "alert", "version_updates_branch", "classification", "batch_max",
+                     "quiet_minutes", "busy_hours", "closed_lookback_hours", "history_days", "dry_run"):
+            expected[name.replace("_", "-")] = "${{ inputs." + name + " }}"
+        self.assertEqual(given, expected)
+        self.assertEqual(set(given), set(self.action["inputs"]) - {"task-bot-user-id"})
+
+    def test_least_privilege_runner_timeout_and_concurrency(self):
+        self.assertEqual(self.doc["permissions"], {"contents": "read"})
+        self.assertEqual(self.job["permissions"], {"contents": "read", "pull-requests": "read", "issues": "read"})
+        self.assertEqual(self.job["runs-on"], load_workflow(DEPENDABOT_CARD)["jobs"]["dependabot_card"]["runs-on"])
+        self.assertEqual(self.job["timeout-minutes"], 30)
+        self.assertEqual(
+            self.job["concurrency"],
+            {"group": "dependabot-card-${{ github.repository }}", "cancel-in-progress": False},
+        )
+
+    def test_no_third_party_action_no_checkout_no_inherit(self):
+        uses = [step["uses"] for step in self.job["steps"] if "uses" in step]
+        self.assertEqual(uses, ["LerianStudio/shared-workflows-public/src/notify/dependabot-repo-card@v1"])
+        for word in ("actions/checkout", "secrets: inherit", "pull_request_target"):
+            self.assertNotIn(word, self.text)
+        self.assertNotIn("workflow_dispatch", self.doc["on"])
+
+    def test_nothing_is_interpolated_into_a_script(self):
+        for step in self.job["steps"]:
+            self.assertNotIn("${{", step.get("run", ""))
+
+    def test_the_sweep_runs_only_after_the_check(self):
+        self.assertEqual([step["id"] for step in self.job["steps"]], ["config", "sweep"])
+        self.assertEqual(self.steps["sweep"]["if"], "steps.config.outputs.skip != 'true'")
+        env = self.steps["config"]["env"]
+        self.assertEqual(
+            env,
+            {
+                "EVENT_NAME": "${{ github.event_name }}",
+                "REF": "${{ github.ref }}",
+                "DEFAULT_BRANCH": "${{ github.event.repository.default_branch }}",
+                "HAS_SLACK_TOKEN": "${{ secrets.HOB_BOT_SLACK_TOKEN != '' }}",
+                "CHANNEL": "${{ inputs.channel }}",
+                "AGENT": "${{ inputs.agent }}",
+                "REVIEWER": "${{ inputs.reviewer }}",
+                "ALERT": "${{ inputs.alert }}",
+                "DRY_RUN": "${{ inputs.dry_run }}",
+            },
+        )
+        for value in env.values():
+            self.assertNotIn("HOB_BOT_SLACK_TOKEN }}", value)
+
+    def test_a_schedule_and_a_default_branch_dispatch_go_on_silently(self):
+        proc, out = self.check()
+        self.assertEqual((proc.returncode, out, proc.stdout), (0, {"skip": "false"}, ""))
+        proc, out = self.check(EVENT_NAME="workflow_dispatch")
+        self.assertEqual((proc.returncode, out, proc.stdout), (0, {"skip": "false"}, ""))
+
+    def test_any_other_event_or_ref_ends_with_one_notice(self):
+        cases = [
+            ("workflow_dispatch", "refs/heads/dependabot/npm/marker-xyz", "main"),
+            ("workflow_dispatch", "refs/heads/main", ""),
+            # only the non-empty default-branch term stops this one
+            ("workflow_dispatch", "refs/heads/", ""),
+            ("workflow_dispatch", "refs/tags/v1", "main"),
+            ("workflow_dispatch", "refs/heads/mainx", "main"),
+            ("pull_request", "refs/pull/1/merge", "main"),
+            ("push", "refs/heads/main", "main"),
+            ("issues", "refs/heads/main", "main"),
+        ]
+        for event, ref, default in cases:
+            with self.subTest(event=event, ref=ref, default=default):
+                proc, out = self.check(EVENT_NAME=event, REF=ref, DEFAULT_BRANCH=default)
+                self.assertEqual((proc.returncode, out), (0, {"skip": "true"}))
+                self.assertEqual(proc.stdout.count("::notice::"), 1)
+                self.assertNotIn("::error::", proc.stdout)
+                self.assertNotIn("marker-xyz", proc.stdout + proc.stderr)
+                # the event check comes first: nothing else is said, even with nothing configured
+                proc, out = self.check(EVENT_NAME=event, REF=ref, DEFAULT_BRANCH=default, CHANNEL="", HAS_SLACK_TOKEN="false")
+                self.assertEqual((proc.returncode, out), (0, {"skip": "true"}))
+                self.assertEqual(proc.stdout.count("::notice::"), 1)
+                self.assertNotIn("::warning::", proc.stdout)
+                self.assertIn("runs only on a schedule or on a manual run from the default branch", proc.stdout)
+                self.assertNotIn("HOB_BOT_DEPENDABOT_CARD_CHANNEL", proc.stdout)
+
+    def test_a_configured_dry_run_says_nothing_is_posted(self):
+        proc, out = self.check(DRY_RUN="true")
+        self.assertEqual((proc.returncode, out), (0, {"skip": "false"}))
+        self.assertEqual(proc.stdout.count("::notice::"), 1)
+        self.assertIn("nothing is posted", proc.stdout)
+
+    def test_no_channel_ends_with_a_notice_dry_run_included(self):
+        for dry in ("false", "true"):
+            proc, out = self.check(CHANNEL="", DRY_RUN=dry)
+            self.assertEqual((proc.returncode, out), (0, {"skip": "true"}), dry)
+            self.assertIn("::notice::", proc.stdout)
+            self.assertIn("HOB_BOT_DEPENDABOT_CARD_CHANNEL", proc.stdout)
+            self.assertNotIn("::error::", proc.stdout)
+
+    def test_no_token_ends_with_a_warning_dry_run_included(self):
+        for dry in ("false", "true"):
+            proc, out = self.check(HAS_SLACK_TOKEN="false", DRY_RUN=dry)
+            self.assertEqual((proc.returncode, out), (0, {"skip": "true"}), dry)
+            self.assertIn("::warning::HOB_BOT_SLACK_TOKEN", proc.stdout)
+            self.assertNotIn("Dependabot secret", proc.stdout)
+
+    def test_no_agent_fails_naming_the_variable(self):
+        for dry in ("false", "true"):
+            proc, out = self.check(AGENT="", DRY_RUN=dry)
+            self.assertEqual(proc.returncode, 1, dry)
+            self.assertIn("::error::The variable HOB_BOT_DEPENDABOT_CARD_AGENT", proc.stdout)
+            self.assertNotEqual(out.get("skip"), "false")
+
+    def test_a_dry_run_goes_on_without_reviewer_and_alert(self):
+        proc, out = self.check(DRY_RUN="true", REVIEWER="", ALERT="")
+        self.assertEqual((proc.returncode, out), (0, {"skip": "false"}))
+        self.assertIn("::notice::The variable HOB_BOT_DEPENDABOT_CARD_REVIEWER", proc.stdout)
+        self.assertIn("::notice::The variable HOB_BOT_DEPENDABOT_CARD_ALERT", proc.stdout)
+        self.assertNotIn("::error::", proc.stdout)
+
+    def test_a_real_run_fails_naming_only_the_missing_variable(self):
+        proc, out = self.check(REVIEWER="")
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(proc.stdout.count("::error::"), 1)
+        self.assertIn("REVIEWER", proc.stdout)
+        self.assertNotIn("ALERT", proc.stdout)
+        self.assertNotEqual(out.get("skip"), "false")
+        proc, out = self.check(ALERT="")
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(proc.stdout.count("::error::"), 1)
+        self.assertIn("ALERT", proc.stdout)
+        self.assertNotIn("REVIEWER", proc.stdout)
+        self.assertNotEqual(out.get("skip"), "false")
+        proc, out = self.check(REVIEWER="", ALERT="")
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(proc.stdout.count("::error::"), 2)
+        self.assertNotEqual(out.get("skip"), "false")
+
+    def test_a_value_of_only_whitespace_counts_as_empty(self):
+        blank = " \t\n "
+        proc, out = self.check(CHANNEL=blank)
+        self.assertEqual((proc.returncode, out), (0, {"skip": "true"}))
+        self.assertIn("::notice::", proc.stdout)
+        self.assertIn("HOB_BOT_DEPENDABOT_CARD_CHANNEL", proc.stdout)
+        proc, out = self.check(AGENT=blank)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("::error::The variable HOB_BOT_DEPENDABOT_CARD_AGENT", proc.stdout)
+        for name in ("REVIEWER", "ALERT"):
+            proc, out = self.check(**{name: blank})
+            self.assertEqual(proc.returncode, 1, name)
+            self.assertEqual(proc.stdout.count("::error::"), 1, name)
+            self.assertIn(f"HOB_BOT_DEPENDABOT_CARD_{name}", proc.stdout)
+            self.assertNotEqual(out.get("skip"), "false", name)
+            proc, out = self.check(DRY_RUN="true", **{name: blank})
+            self.assertEqual((proc.returncode, out), (0, {"skip": "false"}), name)
+            self.assertIn(f"::notice::The variable HOB_BOT_DEPENDABOT_CARD_{name}", proc.stdout)
+
+    def test_the_sweep_does_not_mention_the_routine(self):
+        self.assertNotIn("routine.yml", self.text)
+        self.assertNotIn("alias", self.text.lower())
+
+    def test_no_value_is_printed(self):
+        cases = [
+            {"DRY_RUN": "true"},
+            {"AGENT": ""},
+            {"AGENT": "", "DRY_RUN": "true"},
+            {"REVIEWER": ""},
+            {"ALERT": ""},
+            {"REVIEWER": "", "ALERT": ""},
+            {"CHANNEL": ""},
+            {"HAS_SLACK_TOKEN": "false"},
+            {"EVENT_NAME": "push"},
+        ]
+        for over in cases:
+            with self.subTest(over=over):
+                proc, _ = self.check(**over)
+                log = proc.stdout + proc.stderr
+                for value in self.VALUES:
+                    self.assertNotIn(value, log)
+
+
+class DependabotCardSweepCallerTest(unittest.TestCase):
+    """self-dependabot-card.yml: a dispatch-only caller of the sweep by local path, default branch only."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = SELF_DEPENDABOT_CARD.read_text()
+        cls.doc = load_workflow(SELF_DEPENDABOT_CARD)
+        cls.job = cls.doc["jobs"]["sweep"]
+        cls.sweep = load_workflow(DEPENDABOT_CARD_SWEEP)
+
+    def test_dispatch_only_and_no_pull_request(self):
+        # PR 7 changes this to add `schedule`.
+        self.assertEqual(set(self.doc["on"]), {"workflow_dispatch"})
+        self.assertNotIn("pull_request:", self.text)  # the header comment says "no pull_request trigger"
+        self.assertNotIn("pull_request_target", self.text)
+
+    def test_the_dispatch_inputs(self):
+        inputs = self.doc["on"]["workflow_dispatch"]["inputs"]
+        self.assertEqual(
+            {k: (v["type"], v["default"]) for k, v in inputs.items()},
+            {"dry_run": ("boolean", True), "closed_lookback_hours": ("number", 72), "channel": ("string", "")},
+        )
+
+    def test_the_job_runs_only_on_a_schedule_or_from_the_default_branch(self):
+        self.assertEqual(
+            one_line(self.job["if"]),
+            "github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)",
+        )
+
+    def test_the_job_calls_the_local_sweep_read_only_with_one_named_secret(self):
+        self.assertEqual(self.job["uses"], "./.github/workflows/dependabot-card-sweep.yml")
+        self.assertEqual(self.doc["permissions"], {"contents": "read"})
+        self.assertEqual(self.job["permissions"], {"contents": "read", "pull-requests": "read", "issues": "read"})
+        self.assertEqual(self.job["secrets"], {"HOB_BOT_SLACK_TOKEN": "${{ secrets.HOB_BOT_SLACK_TOKEN }}"})
+        self.assertNotIn("concurrency", self.doc)
+        self.assertNotIn("concurrency", self.job)
+
+    def test_the_with_mapping(self):
+        self.assertEqual(
+            self.job["with"],
+            {
+                "channel": "${{ inputs.channel || vars.HOB_BOT_DEPENDABOT_CARD_CHANNEL }}",
+                "agent": "${{ vars.HOB_BOT_DEPENDABOT_CARD_AGENT }}",
+                "reviewer": "${{ vars.HOB_BOT_DEPENDABOT_CARD_REVIEWER }}",
+                "alert": "${{ vars.HOB_BOT_DEPENDABOT_CARD_ALERT }}",
+                "version_updates_branch": "",
+                "closed_lookback_hours": "${{ inputs.closed_lookback_hours || 72 }}",
+                "dry_run": "${{ inputs.dry_run || false }}",
+            },
+        )
+        self.assertLessEqual(set(self.job["with"]), set(self.sweep["on"]["workflow_call"]["inputs"]))
+
+    def test_the_channel_description_parses_whole(self):
+        # an unquoted ` #name` would be read as a YAML comment and cut the text
+        text = self.doc["on"]["workflow_dispatch"]["inputs"]["channel"]["description"]
+        self.assertEqual(
+            text,
+            "Slack channel for this run only: its id (C...) or its #name. "
+            "Empty uses the variable HOB_BOT_DEPENDABOT_CARD_CHANNEL",
+        )
+        self.assertIn("HOB_BOT_DEPENDABOT_CARD_CHANNEL", text)
+
+    def test_name_and_security_note(self):
+        self.assertEqual(self.doc["name"], "Self — Dependabot Card Sweep")
+        self.assertIn("# Security: workflow_dispatch approved", self.text)
 
 
 if __name__ == "__main__":

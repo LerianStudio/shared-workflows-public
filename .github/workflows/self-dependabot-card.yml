@@ -1,0 +1,60 @@
+name: Self — Dependabot Card Sweep
+
+# Runs the Dependabot repository card of this repository through
+# dependabot-card-sweep.yml: one Slack thread in the channel of the variable
+# HOB_BOT_DEPENDABOT_CARD_CHANNEL, kept in step with the open Dependabot pull
+# requests. The variables HOB_BOT_DEPENDABOT_CARD_AGENT (the triage agent),
+# HOB_BOT_DEPENDABOT_CARD_REVIEWER (the reviewer agent, whose results count as
+# progress) and HOB_BOT_DEPENDABOT_CARD_ALERT (the user group alerts mention)
+# complete it; a repository variable overrides an organization one of the same
+# name. A dry run goes on without REVIEWER and ALERT; a real run fails, naming
+# the one that is missing.
+#
+# Manual runs only for now, from the default branch (--ref main): a dispatch
+# from any other branch skips the job, and the reusable workflow checks the
+# event and the ref again. The reusable workflow is called by local path, so a
+# run uses the default branch's copy. The Hob-bot token is the Actions secret
+# HOB_BOT_SLACK_TOKEN, passed by name: no run Dependabot triggers reaches this
+# file, so no Dependabot copy of it is needed. There is no pull_request trigger.
+#
+# Security: workflow_dispatch approved — internal entrypoint; the one free-text
+# input (channel, a test-run override) reaches the sweep only through `with:`
+# and `env:`, and the sweep validates its shape before any call.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Read GitHub and Slack and print the planned actions instead of posting
+        type: boolean
+        default: true
+      closed_lookback_hours:
+        description: How far back closed Dependabot pull requests are read, in hours (1 to 720)
+        type: number
+        default: 72
+      channel:
+        description: 'Slack channel for this run only: its id (C...) or its #name. Empty uses the variable HOB_BOT_DEPENDABOT_CARD_CHANNEL'
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    if: github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    uses: ./.github/workflows/dependabot-card-sweep.yml
+    with:
+      channel: ${{ inputs.channel || vars.HOB_BOT_DEPENDABOT_CARD_CHANNEL }}
+      agent: ${{ vars.HOB_BOT_DEPENDABOT_CARD_AGENT }}
+      reviewer: ${{ vars.HOB_BOT_DEPENDABOT_CARD_REVIEWER }}
+      alert: ${{ vars.HOB_BOT_DEPENDABOT_CARD_ALERT }}
+      version_updates_branch: ""
+      closed_lookback_hours: ${{ inputs.closed_lookback_hours || 72 }}
+      dry_run: ${{ inputs.dry_run || false }}
+    secrets:
+      HOB_BOT_SLACK_TOKEN: ${{ secrets.HOB_BOT_SLACK_TOKEN }}

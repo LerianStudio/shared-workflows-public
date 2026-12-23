@@ -1,11 +1,15 @@
-name: Dependabot Card
+name: Dependabot Card (deprecated)
 
-# Opens a Severino task card for a Dependabot pull request (the
+# Deprecated — use dependabot-card-sweep.yml, the Dependabot repository card:
+# one card per repository, kept up to date by a sweep that runs from the
+# default branch with an Actions secret. The dependabot-card routine of
+# routine.yml, which calls this file, is deprecated too. The contract and the
+# behaviour stay for existing callers.
+#
+# Opens a Severino task card for one Dependabot pull request (the
 # slack-issue-card composite, kind dependabot-pr) and tags the agent that
-# triages it. The recommended entry is the `dependabot-card` routine of
-# routine.yml, which runs it only when named and only for a pull request
-# Dependabot opened; this workflow stays callable directly, and a direct caller
-# runs it on `pull_request: opened` and gates it on the PR author.
+# triages it. A direct caller runs it on `pull_request: opened` and gates it on
+# the PR author.
 #
 # Security. A bump pull request carries code someone else wrote, and its title,
 # body, release notes and commit message are text someone else chose. So this
@@ -24,8 +28,10 @@ name: Dependabot Card
 #     `updated-dependencies` block of the head commit message, read with a
 #     strict pattern and never echoed to the log;
 #   - passes every value through `env:`, never into a `run:` script.
-# Dependabot-triggered runs get only Dependabot secrets, so HOB_BOT_SLACK_TOKEN
-# must exist as a Dependabot secret too.
+# A run Dependabot triggers sees only Dependabot secrets, so on
+# `pull_request: opened` the token reaches this workflow only through a
+# Dependabot secret, which hands it to every run Dependabot triggers in the
+# repositories it is shared with. The sweep needs no such copy.
 
 on:
   workflow_call:
@@ -70,7 +76,7 @@ on:
         value: ${{ jobs.dependabot_card.outputs.card_posted }}
     secrets:
       HOB_BOT_SLACK_TOKEN:
-        description: 'Hob-bot token (chat:write, channels:history, groups:history; channels:read and groups:read for a #channel; users:read for an @agent). A Dependabot-triggered run needs it as a Dependabot secret'
+        description: 'Hob-bot token (chat:write, channels:history, groups:history; channels:read and groups:read for a #channel; users:read for an @agent)'
         required: false
 
 permissions:
@@ -105,7 +111,7 @@ jobs:
             echo "::notice::No Slack channel is configured (input channel, normally the variable HOB_BOT_DEPENDABOT_CARD_CHANNEL); no Dependabot card is posted."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           elif [ -z "$SLACK_TOKEN" ] && [ "$DRY_RUN" != "true" ]; then
-            echo "::warning::HOB_BOT_SLACK_TOKEN is not available to this run. A run triggered by Dependabot sees only Dependabot secrets: create it as a Dependabot secret too. No Dependabot card is posted."
+            echo "::warning::HOB_BOT_SLACK_TOKEN is not available to this run; no Dependabot card is posted. Deprecated: use dependabot-card-sweep.yml, which needs no Dependabot secret."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"

@@ -4,7 +4,11 @@ on:
   workflow_call:
     inputs:
       routine:
-        description: Routine to run (all, branch-cleanup-stale, stale-pr, stale-issue, labels-sync, workflow-runs-cleanup, issue-card, dependabot-card); the last two run only when named, never in all
+        description: >-
+          Routine to run (all, branch-cleanup-stale, stale-pr, stale-issue,
+          labels-sync, workflow-runs-cleanup, issue-card, dependabot-card); the
+          last two run only when named, never in all. dependabot-card is deprecated:
+          call dependabot-card-sweep.yml instead
         required: false
         type: string
         default: all
@@ -89,22 +93,35 @@ on:
         type: string
         default: ""
       pr_numbers:
-        description: Pull requests the dependabot-card routine posts, one or more numbers separated by commas and/or spaces (at most 20, each 1 to 9 digits and not 0); ignored on a pull_request event, which uses its own number
+        description: >-
+          Deprecated (use dependabot-card-sweep.yml). Pull requests the dependabot-card
+          routine posts, one or more numbers separated by commas and/or spaces (at
+          most 20, each 1 to 9 digits and not 0); ignored on a pull_request event,
+          which uses its own number
         required: false
         type: string
         default: ""
       dependabot_card_channel:
-        description: Slack channel the dependabot-card routine posts to, its name (#channel) or its id; empty posts nothing
+        description: >-
+          Deprecated (use dependabot-card-sweep.yml). Slack channel the
+          dependabot-card routine posts to, its name (#channel) or its id; empty
+          posts nothing
         required: false
         type: string
         default: ""
       dependabot_card_agent:
-        description: Agent the dependabot-card routine tags in the thread to triage the pull request (e.g. @noro), its name or Slack user id; empty tags nobody
+        description: >-
+          Deprecated (use dependabot-card-sweep.yml). Agent the dependabot-card
+          routine tags in the thread to triage the pull request (e.g. @noro), its
+          name or Slack user id; empty tags nobody
         required: false
         type: string
         default: ""
       dependabot_card_version_updates_branch:
-        description: Branch Dependabot version updates target (e.g. develop); a pull request with another base is a security update. Empty means the repository has one branch
+        description: >-
+          Deprecated (use dependabot-card-sweep.yml). Branch Dependabot version
+          updates target (e.g. develop); a pull request with another base is a
+          security update. Empty means the repository has one branch
         required: false
         type: string
         default: ""
@@ -394,6 +411,9 @@ jobs:
           echo "::notice::Issue #$NUMBER was opened by an author whose association is $ASSOCIATION, not MEMBER, OWNER or COLLABORATOR; no issue card is posted."
 
   # ----------------- Dependabot Card -----------------
+  # Deprecated: the routine still posts one card per pull request through
+  # dependabot-card.yml. New callers call dependabot-card-sweep.yml on a
+  # schedule from the default branch, which needs no Dependabot secret.
   # Posts a Dependabot pull request to Slack through dependabot-card.yml, which
   # opens a task card with Severino and tags the triage agent. Runs only when
   # the caller names it (`routine: dependabot-card`), never as part of `all`,
