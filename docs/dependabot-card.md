@@ -5,17 +5,19 @@
   </tr>
 </table>
 
+> **Deprecated.** Use [`dependabot-card-sweep.yml`](dependabot-card-sweep.md): one card per repository, kept up to date by a sweep that runs from the default branch with an Actions secret. The `dependabot-card` routine of [`routine.yml`](routine.md#dependabot-card), which calls this workflow, is deprecated too. The contract and the behaviour stay unchanged for existing callers.
+
 Reusable workflow that opens a Severino task card for a pull request Dependabot opened, and tags the agent that triages it. It is the Dependabot counterpart of the `issue-card` routine: the same card, the same conversation with Severino, run by the [`slack-issue-card`](../src/notify/slack-issue-card/README.md) composite with `kind: dependabot-pr`.
 
 A bump pull request carries code someone else wrote, and its body, release notes and commit message are text someone else chose. The workflow never checks out, installs, builds or runs any of it, and never reads the body. See [Security](#security).
 
-The recommended way to use it is the `dependabot-card` routine of [`routine.yml`](routine.md#dependabot-card): off by default, it runs only when the caller names it, and it posts only when the Dependabot secret and the channel variable exist. See [Turning it on](#turning-it-on). The workflow stays callable directly, see [Calling it directly](#calling-it-directly).
+Existing callers call it directly or through the deprecated `dependabot-card` routine of [`routine.yml`](routine.md#dependabot-card), which is off by default: it runs only when the caller names it, and it posts only when the Dependabot secret and the channel variable exist. New setups use [`dependabot-card-sweep.yml`](dependabot-card-sweep.md) instead. See [Turning it on](#turning-it-on) for the deprecated path. The workflow stays callable directly, see [Calling it directly](#calling-it-directly).
 
 ## What it does
 
 | Step | What |
 |------|------|
-| Configuration check | An empty `channel` ends with a `::notice::` and posts nothing. A missing `HOB_BOT_SLACK_TOKEN` (a real run) ends with a `::warning::` that names the Dependabot secret, and posts nothing. A dry run needs no token |
+| Configuration check | An empty `channel` ends with a `::notice::` and posts nothing. A missing `HOB_BOT_SLACK_TOKEN` (a real run) ends with a `::warning::` that points to `dependabot-card-sweep.yml`, and posts nothing. A dry run needs no token |
 | Resolve the pull request | Reads the pull request from the API with the run's `GITHUB_TOKEN`, never from event text. `pr_number` must match `^[0-9]+$`. The pull request must be open, its author must be `dependabot[bot]` (id `49699333`, type `Bot`), and its head and base repository must both be `github.repository`; otherwise a `::notice::` and nothing is posted. A `pr_number` that is not a number, or that is not a pull request, is a caller error and fails the job |
 | Card file | Writes `$RUNNER_TEMP/dependabot-card-<n>.json` with only `title`, `html_url`, `number` and `user.login`. The body is not in it |
 | Priority | See [Priority](#priority) |
@@ -63,10 +65,12 @@ Severino's Slack user id is the composite's default for this kind, so no `SLACK_
 
 **A run triggered by Dependabot sees only Dependabot secrets**, not the repository's Actions secrets. `HOB_BOT_SLACK_TOKEN` must therefore exist as a **Dependabot secret** (an organization Dependabot secret reaches every repository it is shared with). Variables (`vars.*`) resolve in those runs as usual.
 
+[`dependabot-card-sweep.yml`](dependabot-card-sweep.md) runs from the default branch with the Actions secret and needs no Dependabot copy of the token.
+
 **What sharing that secret exposes.** Once it is shared, every run Dependabot triggers in a selected repository can receive it, and the token can post as Hob-bot and read the history of every channel Hob-bot is in. It is safe only while no job that runs bumped code can reach it. So:
 
 - Share the organization Dependabot secret with **selected repositories**, only the ones that turn on the `dependabot-card` routine or call `dependabot-card.yml`. Never with all repositories.
-- A job that receives `HOB_BOT_SLACK_TOKEN` on an event Dependabot triggers must not check out, install, build or run PR code, and must call no third-party action. The card job is such a job. [`self-routine.yml`](../.github/workflows/self-routine.yml) gives no Dependabot-triggered run that token: it has no `pull_request: opened` trigger, and on `pull_request` it skips Dependabot pull requests and passes no secret (each is passed as `github.event_name != 'pull_request' && secrets.X || ''`), because a `pull_request` run uses the pull request's own copies of `self-routine.yml` and `routine.yml`. No job there checks out, installs, builds or runs PR code. The issue-card job, the other one that uses the token, runs only when `routine` is `issue-card`, which `self-routine.yml` sets only on `issues` and on a manual run.
+- A job that receives `HOB_BOT_SLACK_TOKEN` on an event Dependabot triggers must not check out, install, build or run PR code, and must call no third-party action. The card job is such a job. [`self-routine.yml`](../.github/workflows/self-routine.yml) gives no Dependabot-triggered run that token: it has no `pull_request: opened` trigger, and on `pull_request` it skips Dependabot pull requests and passes no secret (each is passed as `github.event_name != 'pull_request' && !startsWith(github.head_ref || github.ref_name, 'dependabot/') && secrets.X || ''`), because a `pull_request` run uses the pull request's own copies of `self-routine.yml` and `routine.yml`. No job there checks out, installs, builds or runs PR code. The issue-card job, the only one there that uses the token, runs only when `routine` is `issue-card`, which `self-routine.yml` sets only on `issues` and on a manual run.
 - No CI job that checks out, installs or builds a pull request may reference it, by name or through `secrets: inherit` into a workflow that maps it.
 
 ## Permissions
@@ -81,9 +85,11 @@ The job reads the pull request and the head commit with the run's token and writ
 
 ## Turning it on
 
+> **Deprecated.** New callers use [`dependabot-card-sweep.yml`](dependabot-card-sweep.md#turning-it-on); this section stays for existing callers of the routine.
+
 The routine is off by default: a caller that does not name it never runs it, and `routine: all` never includes it. To turn it on in a repository:
 
-1. Name the routine from the caller and map the Dependabot pull-request-opened event to it. The caller of [`routine.yml`](routine.md) sets `routine: dependabot-card` for `pull_request: opened` (a consumer repository's choice; [`self-routine.yml`](../.github/workflows/self-routine.yml) here does not, and runs the routine by hand only) and passes the channel, the agent and, when version updates target another branch, `dependabot_card_version_updates_branch`.
+1. Name the routine from the caller and map the Dependabot pull-request-opened event to it. The caller of [`routine.yml`](routine.md) sets `routine: dependabot-card` for `pull_request: opened` (a consumer repository's choice; [`self-routine.yml`](../.github/workflows/self-routine.yml) here no longer offers the routine) and passes the channel, the agent and, when version updates target another branch, `dependabot_card_version_updates_branch`.
 2. Provide the secret `HOB_BOT_SLACK_TOKEN` as a **Dependabot secret** and pass it by name to `routine.yml`.
 3. Set the variables `HOB_BOT_DEPENDABOT_CARD_CHANNEL` (the channel, `#name` or id) and, optionally, `HOB_BOT_DEPENDABOT_CARD_AGENT` (`@name` or user id), and pass them as `dependabot_card_channel` and `dependabot_card_agent`.
 
@@ -121,7 +127,7 @@ jobs:
       HOB_BOT_SLACK_TOKEN: ${{ secrets.HOB_BOT_SLACK_TOKEN }}   # a Dependabot secret for runs Dependabot triggers
 ```
 
-To post one or more pull requests by hand, numbers separated by commas and/or spaces (at most 20, each at most 9 digits and greater than 0, any other value fails the run before Slack is called): in this repository, `gh workflow run self-routine.yml --ref main -f routine=dependabot-card -f pr_numbers="1423 1424" -f dry_run=false`; in a caller that also maps `workflow_dispatch`, `gh workflow run <caller-workflow>.yml ...` with the same inputs. The cards are posted one at a time, each with the checks of `dependabot-card.yml`. This repository does that through [`self-routine.yml`](../.github/workflows/self-routine.yml) on a manual run only, which defaults to a dry run; it has no `pull_request: opened` trigger, so no card is opened automatically here.
+To post one or more pull requests by hand, numbers separated by commas and/or spaces (at most 20, each at most 9 digits and greater than 0, any other value fails the run before Slack is called): in a caller that maps `workflow_dispatch`, `gh workflow run <caller-workflow>.yml -f routine=dependabot-card -f pr_numbers="1423 1424" -f dry_run=false`. The cards are posted one at a time, each with the checks of `dependabot-card.yml`. [`self-routine.yml`](../.github/workflows/self-routine.yml) no longer offers the routine, so no card is opened per pull request here.
 
 ## Calling it directly
 
@@ -155,9 +161,9 @@ jobs:
 
 Do not use `pull_request_target`, and do not add a `schedule`: neither is needed, and `pull_request_target` would run with the repository's secrets next to a pull request's content.
 
-This repository does not call it directly: it uses the routine, from [`self-routine.yml`](../.github/workflows/self-routine.yml), which runs it on a manual run only, with no `pull_request` trigger for it (`routine: dependabot-card`, `pr_numbers`, `dry_run` defaulting to `true`).
+This repository does not call it: `self-routine.yml` no longer offers the routine, and this repository runs the sweep from [`self-dependabot-card.yml`](../.github/workflows/self-dependabot-card.yml).
 
-To test a composite change through this workflow, point that `uses:` at the branch temporarily and revert it to `@v1` before merging. To test a change to `dependabot-card.yml` here, point the `uses:` of `routine.yml`'s `dependabot_card` job at the branch the same way, then revert it to `@v1`.
+To test a composite change through this workflow, point that `uses:` at the branch temporarily and revert it to `@v1` before merging. To test a change to `dependabot-card.yml`, use a caller repository that pins `@<pr-branch>`; nothing in this repository starts it.
 
 ## Routing: the organization and repository variables
 
