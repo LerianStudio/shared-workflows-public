@@ -2688,8 +2688,7 @@ class Config(unittest.TestCase):
 
     def test_alert_takes_a_group_id_or_a_handle(self):
         self.assertEqual(sweep.read_config(dict(ENV, ALERT="@devops"))["alert_input"], "@devops")
-        cfg = sweep.read_config(dict(ENV, ALERT="S0DEVOPS"))
-        self.assertEqual((cfg["alert_input"], cfg["alert"]), ("S0DEVOPS", "S0DEVOPS"))
+        self.assertEqual(sweep.read_config(dict(ENV, ALERT="S0DEVOPS"))["alert_input"], "S0DEVOPS")
         self.assertEqual(sweep.read_config(dict(ENV, ALERT=""))["alert_input"], "")
         with self.assertRaisesRegex(sweep.SweepError, r"@handle"):
             sweep.read_config(dict(ENV, ALERT="devops"))
@@ -2751,6 +2750,13 @@ class ResolveGroup(unittest.TestCase):
         result, _ = self.resolve("@devops", {"ok": False, "error": "missing_scope"})
         self.assertIsInstance(result, sweep.SweepError)
         self.assertIn("usergroups:read", str(result))
+
+    def test_any_other_slack_refusal_stays_a_sweep_error(self):
+        result, calls = self.resolve("@devops", {"ok": False, "error": "plan_upgrade_required"})
+        self.assertIsInstance(result, sweep.SweepError)
+        self.assertIn("plan_upgrade_required", str(result))
+        self.assertNotIn("usergroups:read", str(result))
+        self.assertEqual(calls, ["usergroups.list"])
 
     def test_a_matched_id_that_is_not_a_group_id_raises(self):
         groups = [{"id": "S0A> <!channel", "handle": "devops"}]

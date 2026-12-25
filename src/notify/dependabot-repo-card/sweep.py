@@ -1993,7 +1993,6 @@ def read_config(env):
         "agent_input": shaped("AGENT", user_shape, user_hint, required=True),
         "reviewer_input": shaped("REVIEWER", user_shape, user_hint),
         "alert_input": alert,
-        "alert": alert if GROUP_ID.fullmatch(alert) else "",  # an @handle is resolved by setup_slack
         "severino": shaped("SEVERINO", USER_ID, "a user id (U...)", required=True),
         "classification": shaped("CLASSIFICATION", LABEL_NAME, "a lowercase label such as security", required=True),
         "version_updates_branch": shaped("VERSION_UPDATES_BRANCH", BRANCH_NAME, "a branch name"),
