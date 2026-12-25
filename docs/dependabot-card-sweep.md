@@ -26,7 +26,7 @@ It sweeps only from the default branch, with an Actions secret. No run Dependabo
 | `channel` | `string` | No | `''` | Slack channel of the card: its id (`C...`, preferred: avoids a lookup on every sweep) or its `#name`. Empty ends with a notice and sweeps nothing |
 | `agent` | `string` | No | `''` | Triage agent tagged for every batch of pull requests (Noro): its user id (`U...`, preferred: avoids a lookup on every sweep) or its `@name`. Empty fails the run |
 | `reviewer` | `string` | No | `''` | Reviewer agent (Sarah): its user id or `@name`. Its `Resultado:` messages count as progress for retries and the watchdog. Empty: a dry run goes on without them, a real run fails |
-| `alert` | `string` | No | `''` | Slack user group id (`S...`) mentioned by alerts, without the `<!subteam^>` wrapper. Empty: a dry run goes on without alerts, a real run fails |
+| `alert` | `string` | No | `''` | Slack user group mentioned by alerts, without the `<!subteam^>` wrapper: its id (`S...`, preferred: it skips a `usergroups.list` lookup on every sweep) or its `@handle`, matched by exact handle (needs the `usergroups:read` scope). Empty: a dry run goes on without alerts, a real run fails |
 | `version_updates_branch` | `string` | No | `''` | Branch Dependabot version updates target (e.g. `develop`); a pull request with another base is a security update (priority `high`). Empty: the repository has one branch |
 | `classification` | `string` | No | `security` | Label sent to Severino for every card; must not be empty |
 | `batch_max` | `number` | No | `5` | Most pull requests in one hand-off to the agent (1 to 20) |
@@ -37,6 +37,8 @@ It sweeps only from the default branch, with an Actions secret. No run Dependabo
 | `dry_run` | `boolean` | No | `false` | Read GitHub and Slack and print the planned actions (types and pull request numbers only); post nothing |
 
 Severino's Slack user id is the composite default `U09L0EGCAGJ` and is not an input.
+
+To switch `alert` from the group id to its `@handle`, first add `usergroups:read` to Hob-bot and reinstall the app, then change `HOB_BOT_DEPENDABOT_CARD_ALERT`. Without the scope every sweep fails in the Slack setup, idle ones included. A `dry_run` resolves the handle too, so run one after the change.
 
 ## Outputs
 
@@ -70,7 +72,7 @@ Nothing is written to GitHub.
 | `HOB_BOT_DEPENDABOT_CARD_CHANNEL` | `channel` | The card's channel, id or `#name` | Empty: a `::notice::`, nothing is swept | Same |
 | `HOB_BOT_DEPENDABOT_CARD_AGENT` | `agent` | The triage agent, id or `@name` | Empty: the run fails | Same |
 | `HOB_BOT_DEPENDABOT_CARD_REVIEWER` | `reviewer` | The reviewer agent, id or `@name` | Empty: a `::notice::`, the run goes on | Empty: the run fails |
-| `HOB_BOT_DEPENDABOT_CARD_ALERT` | `alert` | The user group alerts mention, `S...` | Empty: a `::notice::`, the run goes on | Empty: the run fails |
+| `HOB_BOT_DEPENDABOT_CARD_ALERT` | `alert` | The user group alerts mention: its id (`S...`) or its `@handle` | Empty: a `::notice::`, the run goes on | Empty: the run fails |
 
 A repository variable overrides an organization one of the same name. The Actions secret `HOB_BOT_SLACK_TOKEN` is passed by name. A caller:
 
@@ -103,7 +105,7 @@ jobs:
       channel: ${{ vars.HOB_BOT_DEPENDABOT_CARD_CHANNEL }}     # a channel id, or "#name"
       agent: ${{ vars.HOB_BOT_DEPENDABOT_CARD_AGENT }}         # a user id, or "@name"
       reviewer: ${{ vars.HOB_BOT_DEPENDABOT_CARD_REVIEWER }}   # a user id, or "@name"
-      alert: ${{ vars.HOB_BOT_DEPENDABOT_CARD_ALERT }}         # a user group id (S...)
+      alert: ${{ vars.HOB_BOT_DEPENDABOT_CARD_ALERT }}         # a user group id (S...), or "@handle"
       # version_updates_branch: develop   # when version updates target develop and security updates the default branch
       dry_run: ${{ inputs.dry_run || false }}
     secrets:

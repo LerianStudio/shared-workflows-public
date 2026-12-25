@@ -19,7 +19,7 @@ inputs:
     required: false
     default: ''
   alert:
-    description: 'Slack user group id (S...) mentioned by alerts, without the <!subteam^> wrapper. Empty posts no alert'
+    description: 'Slack user group for alerts, without <!subteam^>: its id (S...), which skips a usergroups.list lookup on every sweep, or its @handle (exact Slack handle). Empty posts no alert'
     required: false
     default: ''
   task-bot-user-id:

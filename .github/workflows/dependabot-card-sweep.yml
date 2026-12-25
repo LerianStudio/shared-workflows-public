@@ -50,8 +50,10 @@ on:
         default: ''
       alert:
         description: >-
-          Slack user group id (S...) mentioned by alerts, without the <!subteam^>
-          wrapper. Empty: a dry run goes on without alerts, a real run fails
+          Slack user group mentioned by alerts, without the <!subteam^> wrapper:
+          its id (S...), preferred because it skips a usergroups.list lookup on
+          every sweep, or its @handle, matched by exact handle. Empty: a dry run
+          goes on without alerts, a real run fails
         required: false
         type: string
         default: ''
@@ -107,8 +109,8 @@ on:
         description: >-
           Hob-bot token from the Actions secrets (chat:write, channels:history,
           groups:history; channels:read and groups:read for a #channel; users:read
-          for an @name agent or reviewer). Without it the run ends with a warning
-          and sweeps nothing
+          for an @name agent or reviewer; usergroups:read for an @handle alert).
+          Without it the run ends with a warning and sweeps nothing
         required: false
 
 # Least privilege: read by default, escalate per job.
