@@ -31,6 +31,10 @@ inputs:
     description: "Directory under <charts-path>/<chart>/ a docs pull request may add or edit Markdown in (`.` for the chart directory itself)"
     required: false
     default: "docs"
+  readme-path:
+    description: "Repository README whose version table (`| `<chart version>` | <app version> |` rows) a routine bump may update alongside Chart.yaml and values.yaml. Empty turns the exemption off"
+    required: false
+    default: "README.md"
 
 outputs:
   routine:
@@ -64,6 +68,7 @@ runs:
         HEAD_SHA: ${{ inputs.head-sha }}
         DOCS_BRANCH_PREFIX: ${{ inputs.docs-branch-prefix }}
         DOCS_DIR: ${{ inputs.docs-dir }}
+        README_PATH: ${{ inputs.readme-path }}
       run: |
         set -euo pipefail
         python3 "${GITHUB_ACTION_PATH}/classify.py"
