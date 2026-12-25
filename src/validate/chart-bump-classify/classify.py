@@ -15,7 +15,9 @@ branch is a `chart` bump, judged by this one:
     - the sender reported no new environment variables (title `fix(`, no attention note,
       every "New Env Vars" cell is `-`);
     - every commit is CI_COMMITTER's, signed and verified, so nobody pushed on top;
-    - only <CHARTS_PATH>/<chart>/Chart.yaml and <CHARTS_PATH>/<chart>/values.yaml are modified;
+    - only <CHARTS_PATH>/<chart>/Chart.yaml and <CHARTS_PATH>/<chart>/values.yaml are modified,
+      plus README_PATH (the version table of the repository README) when its diff is only
+      version cells of existing table rows, raised to a version this bump sets (check_readme);
     - every Chart.yaml and values.yaml read (base and head) is one Helm and PyYAML read alike:
       no merge key, no duplicate key, no explicit tag, no plain scalar go-yaml v2 resolves
       otherwise (`12:00`, `y`, `1e3`, a timestamp; see StrictLoader);
@@ -49,6 +51,8 @@ Environment:
                         (default: release/upgrade-doc-; never matches when empty)
     DOCS_DIR            directory under <chart>/ holding the docs (default: docs;
                         `.` for Markdown directly under <chart>/)
+    README_PATH         repository README whose version table the bump may update (default:
+                        README.md; empty turns the exemption off)
 
 Calls `gh api` (GH_TOKEN) and writes routine, reason, chart and kind to GITHUB_OUTPUT. reason is
 empty when the bump is routine. Any error other than "not routine" (a missing setting, an
@@ -83,6 +87,7 @@ DEFAULT_BASE_BRANCH = "main"
 DEFAULT_CHARTS_PATH = "charts"
 DEFAULT_DOCS_BRANCH_PREFIX = "release/upgrade-doc-"
 DEFAULT_DOCS_DIR = "docs"
+DEFAULT_README_PATH = "README.md"
 KIND_CHART = "chart"
 KIND_DOCS = "docs"
 
@@ -108,6 +113,7 @@ class Settings(NamedTuple):
     head_sha: str = ""  # when set, the pull request head and its last commit must be this commit
     docs_branch_prefix: str = DEFAULT_DOCS_BRANCH_PREFIX  # "" turns the docs kind off
     docs_file: object = None  # compiled regex: group 1 is the chart name
+    readme_path: str = DEFAULT_README_PATH  # "" turns the README exemption off
 
     def chart_yaml(self, chart):
         return f"{self.charts_path}/{chart}/Chart.yaml" if self.charts_path else f"{chart}/Chart.yaml"
@@ -147,8 +153,10 @@ def load_settings(env=None):
     docs_dir = normalize_charts_path(env.get("DOCS_DIR"), DEFAULT_DOCS_DIR)
     if ".." in docs_dir.split("/"):
         raise ConfigError(f"DOCS_DIR {docs_dir!r} must stay inside the chart directory")
+    raw_readme = env.get("README_PATH")
+    readme_path = normalize_charts_path(DEFAULT_README_PATH if raw_readme is None else raw_readme, "")
     return Settings(base, charts_path, committer, chart_file, head_sha,
-                    docs_prefix, docs_file_pattern(charts_path, docs_dir))
+                    docs_prefix, docs_file_pattern(charts_path, docs_dir), readme_path)
 
 
 # Helm reads values.yaml and Chart.yaml through sigs.k8s.io/yaml, which runs go-yaml v2 and
@@ -513,24 +521,31 @@ def classify_docs(pr, files, commits, settings):
     return True, f"routine docs update of {chart}: {len(files)} Markdown file(s) by {settings.ci_committer}", chart
 
 
-def check_files(files, chart_file):
-    """Returns the chart name; every file must be a modified Chart.yaml or values.yaml of one chart."""
+def check_files(files, chart_file, readme_path=""):
+    """Returns the chart name; every file must be a modified Chart.yaml or values.yaml of one
+    chart, or the modified readme_path (its content is judged by check_readme)."""
     if not files:
         raise NotRoutine("pull request changes no files")
     charts = set()
     for f in files:
+        if readme_path and f["filename"] == readme_path:
+            if f["status"] != "modified":
+                raise NotRoutine(f"{f['filename']} is {f['status']}, not modified")
+            continue
         m = chart_file.match(f["filename"])
         if not m:
             raise NotRoutine(f"{f['filename']} is outside Chart.yaml/values.yaml")
         if f["status"] != "modified":
             raise NotRoutine(f"{f['filename']} is {f['status']}, not modified")
         charts.add(m.group(1))
+    if not charts:
+        raise NotRoutine("pull request changes no Chart.yaml or values.yaml")
     if len(charts) != 1:
         raise NotRoutine(f"pull request touches several charts: {sorted(charts)}")
     return charts.pop()
 
 
-def check_chart_yaml(base_text, head_text):
+def check_chart_yaml(base_text, head_text, versions=None):
     base, head = load_yaml(base_text, "Chart.yaml"), load_yaml(head_text, "Chart.yaml")
     rest = lambda d: {k: v for k, v in d.items() if k not in ("appVersion", "description")}
     if not same(rest(base), rest(head)):
@@ -544,11 +559,13 @@ def check_chart_yaml(base_text, head_text):
     changes = 0
     if not same(base.get("appVersion"), head.get("appVersion")):
         check_version("Chart.yaml appVersion", base.get("appVersion"), head.get("appVersion"))
+        if versions is not None:
+            versions.add(str(head.get("appVersion")))
         changes += 1
     return changes
 
 
-def check_values_yaml(base_text, head_text, base_app, head_app):
+def check_values_yaml(base_text, head_text, base_app, head_app, versions=None):
     """base_app/head_app are the Chart.yaml appVersions: an empty image.tag means "use
     appVersion", so the bot pinning '' to the new appVersion is compared as that upgrade."""
     base, head = leaves(load_yaml(base_text, "values.yaml")), leaves(load_yaml(head_text, "values.yaml"))
@@ -575,8 +592,39 @@ def check_values_yaml(base_text, head_text, base_app, head_app):
         if same(old, new):
             continue
         check_version(f"values.yaml {dotted}", old, new)
+        if versions is not None:
+            versions.add(str(new))
         changes += 1
     return changes
+
+
+README_ROW = re.compile(r"^\|\s*`[^`|]+`\s*\|(?:[^|]*\|)+\s*$")
+
+
+def check_readme(path, base_text, head_text, versions):
+    """The README of a chart repository carries a version table (`| `<chart version>` | <app
+    version> |`). The bot raises the app version cells there. Routine only when the two texts
+    have the same lines but for table rows whose first cell (the chart version) is the same
+    and whose other changed cells go from an older plain X.Y.Z (or beta/rc of one) to a plain
+    X.Y.Z that this bump sets in Chart.yaml or values.yaml. Anything else is not routine."""
+    base_lines, head_lines = base_text.split("\n"), head_text.split("\n")
+    if len(base_lines) != len(head_lines):
+        raise NotRoutine(f"{path} adds or removes lines")
+    for n, (old_line, new_line) in enumerate(zip(base_lines, head_lines), 1):
+        if old_line == new_line:
+            continue
+        if not (README_ROW.match(old_line.rstrip()) and README_ROW.match(new_line.rstrip())):
+            raise NotRoutine(f"{path} line {n} changes more than a version table row")
+        old_cells = [c.strip() for c in old_line.strip().strip("|").split("|")]
+        new_cells = [c.strip() for c in new_line.strip().strip("|").split("|")]
+        if len(old_cells) != len(new_cells) or old_cells[0] != new_cells[0]:
+            raise NotRoutine(f"{path} line {n} changes the chart version or the number of columns")
+        for old, new in zip(old_cells[1:], new_cells[1:]):
+            if old == new:
+                continue
+            check_version(f"{path} line {n}", old, new)
+            if new not in versions:
+                raise NotRoutine(f"{path} line {n}: {new} is not a version this bump sets")
 
 
 def classify(pr, files, commits, contents, settings=None):
@@ -599,19 +647,25 @@ def classify(pr, files, commits, contents, settings=None):
         check_commit_list(pr, commits)
         check_metadata(pr, settings.base_branch)
         check_commits(commits, settings.ci_committer)
-        chart = check_files(files, settings.chart_file)
+        chart = check_files(files, settings.chart_file, settings.readme_path)
         chart_yaml = settings.chart_yaml(chart)
         base_app = load_yaml(contents[(chart_yaml, "base")], "Chart.yaml").get("appVersion")
         head_app = load_yaml(contents[(chart_yaml, "head")], "Chart.yaml").get("appVersion")
         changes = 0
+        versions = set()
+        readme = None
         for f in files:
             base, head = contents[(f["filename"], "base")], contents[(f["filename"], "head")]
-            if f["filename"].endswith("/Chart.yaml"):
-                changes += check_chart_yaml(base, head)
+            if settings.readme_path and f["filename"] == settings.readme_path:
+                readme = (base, head)
+            elif f["filename"].endswith("/Chart.yaml"):
+                changes += check_chart_yaml(base, head, versions)
             else:
-                changes += check_values_yaml(base, head, base_app, head_app)
+                changes += check_values_yaml(base, head, base_app, head_app, versions)
         if changes == 0:
             raise NotRoutine("no version changed")
+        if readme is not None:
+            check_readme(settings.readme_path, readme[0], readme[1], versions)
     except NotRoutine as e:
         return False, str(e), chart
     return True, f"routine bump of {chart}: {changes} version(s) raised within the same major", chart
@@ -664,6 +718,9 @@ def main():
         f["filename"] for f in files if f["status"] == "modified" and chart_file.match(f["filename"])}
     # The chart's Chart.yaml is read even when unchanged: its appVersion resolves empty image tags.
     paths |= {settings.chart_yaml(chart_file.match(path).group(1)) for path in paths}
+    # The README is read only when the bump modifies it (its version table).
+    if kind != KIND_DOCS and settings.readme_path:
+        paths |= {f["filename"] for f in files if f["status"] == "modified" and f["filename"] == settings.readme_path}
     contents = {}
     for path in paths:
         for side, sha in (("base", p["base"]["sha"]), ("head", p["head"]["sha"])):

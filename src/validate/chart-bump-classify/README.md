@@ -23,7 +23,8 @@ This is the `chart` rule, applied to every pull request whose head branch does n
 | Body carries no note | The body mentions `Attention`, `New environment variables` or `Legacy patch`, or any `New Env Vars` cell of the components table is other than `-` |
 | Every commit is `ci-committer`'s | A commit is authored or committed by anyone else, or its signature is not verified by GitHub |
 | The commit list read is the whole history | The list is shorter than the pull request's commit count (the API lists at most 250 commits), or it does not end at the pull request head |
-| Only `<charts-path>/<chart>/Chart.yaml` and `<charts-path>/<chart>/values.yaml` are modified, for one chart | Any other file, an added or removed file, or two charts |
+| Only `<charts-path>/<chart>/Chart.yaml` and `<charts-path>/<chart>/values.yaml` are modified, for one chart, plus the repository `readme-path` when it only updates the version table | Any other file, an added or removed file, two charts, or the README alone |
+| The `readme-path` diff changes only app version cells of existing table rows (`\| `<chart version>` \| <app version> \|`), same line count, same chart version cell, each to a plain `X.Y.Z` upgrade that this bump sets in `Chart.yaml` or `values.yaml` | Any other line, a row added or removed, a chart version cell changed, a downgrade, or a version this bump does not set |
 | Every `Chart.yaml` and `values.yaml` read, base and head, means the same to Helm as to the classifier | The file uses a merge key `<<` (quoted or not), a duplicate key (equal once loaded, `true:` beside `1:` included, or one Helm writes as the same JSON key, `1:` beside `"1":`), an explicit tag (`!!int`, `!!str`), a key that is not a string, integer or boolean, or a plain scalar go-yaml v2 resolves differently from PyYAML: base-60 numbers (`12:00`), `y`/`n`, `0o17`, `09`, timestamps and the like, or any float that is not a plain decimal (`1.5` and `-0.25` pass; `1e3`, `.5`, `1.`, `.inf`, `.1e+999` do not). The reason names the file and the form, for example `values.yaml has an ambiguous YAML 1.1 scalar 12:00` |
 | `Chart.yaml` changes only `appVersion` and `description` | `version`, dependencies or any other key changes, a change of type alone included (`false` to `0`) |
 | `values.yaml` changes only leaves ending in `image.tag`, none added or removed | Any other leaf changes, a change of type alone included (`1` to `true`), or a key (an empty `[]` or `{}` included) is added or removed; a list turned into a map keyed `"0"`, `"1"`... counts as removed and added keys |
@@ -62,6 +63,7 @@ No file content is read: a docs pull request is judged on its metadata, commits 
 | `head-sha` | 40-character commit the verdict is pinned to. Pass the commit the caller will act on (for example the one it merges with `--match-head-commit`), so a later push is never judged in its place. Empty judges the live head | No | `""` |
 | `docs-branch-prefix` | Head branch prefix of the bot's docs pull requests, judged by the [docs rule](#docs-pull-requests). Empty turns the docs rule off | No | `release/upgrade-doc-` |
 | `docs-dir` | Directory under `<charts-path>/<chart>/` a docs pull request may add or edit Markdown in. Leading `./` and trailing `/` are stripped; `.` means the chart directory itself; `..` fails the step | No | `docs` |
+| `readme-path` | Repository README whose version table a routine bump may update (see the rule). Empty turns the exemption off | No | `README.md` |
 
 The repository is the one the workflow runs in (`github.repository`).
 
