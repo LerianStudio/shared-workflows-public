@@ -1590,6 +1590,7 @@ class World:
         self.post_times = []
         self.reply_page = None  # page size of conversations.replies reads (without `oldest`); None: one page
         self.waits = 0  # conversations.replies polls of the executor's waits (they carry `oldest`)
+        self.groups = [{"id": ALERT, "handle": "devops", "name": "DevOps", "date_delete": 0}]
 
     # -- GitHub --
     def gh_get(self, token, path, params=None):
@@ -1633,6 +1634,8 @@ class World:
             return {"ok": True, "channels": [{"name": "devops", "id": CHANNEL_ID}]}
         if method == "users.list":
             return {"ok": True, "members": []}
+        if method == "usergroups.list":
+            return {"ok": True, "usergroups": self.groups}
         assert params.get("channel") == CHANNEL_ID
         if method == "conversations.history":
             roots = sorted((t["root"] for t in sim.threads.values()), key=lambda m: -float(m["ts"]))
@@ -2652,7 +2655,8 @@ class Config(unittest.TestCase):
     def test_invalid_values_fail(self):
         for name, value in (
             ("CHANNEL", "devops"), ("CHANNEL", ""), ("AGENT", ""), ("AGENT", "noro"), ("REVIEWER", "sarah"),
-            ("ALERT", "<!subteam^S0DEVOPS>"), ("SEVERINO", "x"), ("BATCH_MAX", "0"), ("BATCH_MAX", "21"),
+            ("ALERT", "<!subteam^S0DEVOPS>"), ("ALERT", "devops"), ("ALERT", "@"), ("ALERT", "@dev ops"),
+            ("SEVERINO", "x"), ("BATCH_MAX", "0"), ("BATCH_MAX", "21"),
             ("BATCH_MAX", "5; rm"), ("QUIET_MINUTES", "-1"), ("HISTORY_DAYS", "400"), ("DRY_RUN", "yes"),
             ("SLACK_TOKEN", ""), ("GH_TOKEN", ""), ("GITHUB_REPOSITORY", "no-slash"), ("CLASSIFICATION", "Sec rity"),
             ("VERSION_UPDATES_BRANCH", "a b"),
@@ -2681,6 +2685,112 @@ class Config(unittest.TestCase):
             with self.assertRaises(sweep.SweepError):
                 sweep.resolve_user(cfg, "@sarah", "reviewer")
             self.assertEqual(sweep.resolve_user(cfg, "@Sarah-Lerian", "reviewer"), "U0BOT")
+
+    def test_alert_takes_a_group_id_or_a_handle(self):
+        self.assertEqual(sweep.read_config(dict(ENV, ALERT="@devops"))["alert_input"], "@devops")
+        self.assertEqual(sweep.read_config(dict(ENV, ALERT="S0DEVOPS"))["alert_input"], "S0DEVOPS")
+        self.assertEqual(sweep.read_config(dict(ENV, ALERT=""))["alert_input"], "")
+        with self.assertRaisesRegex(sweep.SweepError, r"@handle"):
+            sweep.read_config(dict(ENV, ALERT="devops"))
+
+
+class ResolveGroup(unittest.TestCase):
+    GROUPS = [
+        {"id": "S0OTHER", "handle": "ops", "name": "devops", "description": "@devops"},
+        {"id": "S0SRE", "handle": "devops-sre", "name": "DevOps SRE"},
+        {"id": "S0DEVOPS", "handle": "devops", "name": "DevOps", "date_delete": 0},
+    ]
+
+    def resolve(self, value, answer=None):
+        cfg = {"slack_token": "x"}
+        calls = []
+
+        def post(method, token, params):
+            calls.append(method)
+            return answer or {"ok": True, "usergroups": self.GROUPS}
+
+        with mock.patch.object(sweep, "http_post", post):
+            try:
+                return sweep.resolve_group(cfg, value), calls
+            except sweep.SweepError as exc:
+                return exc, calls
+
+    def test_an_id_and_empty_pass_through_without_a_call(self):
+        self.assertEqual(self.resolve("S0DEVOPS"), ("S0DEVOPS", []))
+        self.assertEqual(self.resolve(""), ("", []))
+
+    def test_a_handle_resolves_by_exact_handle_ignoring_case(self):
+        self.assertEqual(self.resolve("@devops"), ("S0DEVOPS", ["usergroups.list"]))
+        self.assertEqual(self.resolve("@DevOps"), ("S0DEVOPS", ["usergroups.list"]))
+        result, _ = self.resolve("@dev")
+        self.assertIsInstance(result, sweep.SweepError)
+        self.assertIn("unknown", str(result))
+
+    def test_a_mixed_case_slack_handle_still_matches(self):
+        groups = [{"id": "S0DEVOPS", "handle": "DevOps"}]
+        self.assertEqual(self.resolve("@devops", {"ok": True, "usergroups": groups})[0], "S0DEVOPS")
+
+    def test_name_and_description_never_match(self):
+        groups = [{"id": "S0OTHER", "handle": "ops", "name": "devops", "description": "devops"}]
+        result, _ = self.resolve("@devops", {"ok": True, "usergroups": groups})
+        self.assertIsInstance(result, sweep.SweepError)
+        self.assertIn("unknown", str(result))
+
+    def test_a_disabled_group_is_skipped(self):
+        groups = [
+            {"id": "S0OLD", "handle": "devops", "date_delete": 1700000000},
+            {"id": "S0DEVOPS", "handle": "devops", "date_delete": 0},
+        ]
+        self.assertEqual(self.resolve("@devops", {"ok": True, "usergroups": groups})[0], "S0DEVOPS")
+
+    def test_unknown_handle_and_missing_scope_raise(self):
+        result, _ = self.resolve("@nobody")
+        self.assertIsInstance(result, sweep.SweepError)
+        self.assertIn("S...", str(result))
+        result, _ = self.resolve("@devops", {"ok": False, "error": "missing_scope"})
+        self.assertIsInstance(result, sweep.SweepError)
+        self.assertIn("usergroups:read", str(result))
+
+    def test_any_other_slack_refusal_stays_a_sweep_error(self):
+        result, calls = self.resolve("@devops", {"ok": False, "error": "plan_upgrade_required"})
+        self.assertIsInstance(result, sweep.SweepError)
+        self.assertIn("plan_upgrade_required", str(result))
+        self.assertNotIn("usergroups:read", str(result))
+        self.assertEqual(calls, ["usergroups.list"])
+
+    def test_a_matched_id_that_is_not_a_group_id_raises(self):
+        groups = [{"id": "S0A> <!channel", "handle": "devops"}]
+        result, _ = self.resolve("@devops", {"ok": True, "usergroups": groups})
+        self.assertIsInstance(result, sweep.SweepError)
+        self.assertNotIn("channel", str(result))
+
+
+class AlertHandle(unittest.TestCase):
+    def alert_texts(self, w):
+        w.add_open(1)
+        w.severino = "impostor"
+        for _ in range(4):
+            w.run(**w.env)
+            w.sim.clock += 3 * HOUR
+            w.open = [gh_pr(1, w.sim.clock - 400 * MIN)]
+        return [t for _, t in w.posts if "<!subteam^" in t]
+
+    def test_a_handle_alert_carries_the_resolved_id_and_is_safe_to_post(self):
+        w = World()
+        w.env = {"ALERT": "@devops"}
+        texts = self.alert_texts(w)
+        self.assertTrue(texts)
+        allowed = {f"<@{SEV}>", f"<@{AGENT}>", "<!subteam^S0DEVOPS>"}
+        for text in texts:
+            self.assertIn("<!subteam^S0DEVOPS>", text)
+            self.assertTrue(sweep.is_severino_safe(text, allowed), text)
+        self.assertEqual(w.slack_methods.count("usergroups.list"), 4)
+
+    def test_an_id_alert_never_lists_user_groups(self):
+        w = World()
+        w.env = {}
+        self.assertTrue(self.alert_texts(w))
+        self.assertNotIn("usergroups.list", w.slack_methods)
 
 
 class TransportErrors(unittest.TestCase):

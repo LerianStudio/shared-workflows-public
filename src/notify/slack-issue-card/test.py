@@ -1909,8 +1909,8 @@ class DependabotCardSweepWorkflowTest(unittest.TestCase):
         self.assertEqual(
             one_line(secrets["HOB_BOT_SLACK_TOKEN"]["description"]),
             "Hob-bot token from the Actions secrets (chat:write, channels:history, groups:history; channels:read "
-            "and groups:read for a #channel; users:read for an @name agent or reviewer). Without it the run ends "
-            "with a warning and sweeps nothing",
+            "and groups:read for a #channel; users:read for an @name agent or reviewer; usergroups:read for an "
+            "@handle alert). Without it the run ends with a warning and sweeps nothing",
         )
 
     def test_the_defaults_match_the_composite(self):
