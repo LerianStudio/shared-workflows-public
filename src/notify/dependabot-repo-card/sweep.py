@@ -25,7 +25,8 @@ Data shapes (the contract between layers 2 and 3)
     agent            the triage agent's user id (Noro), tagged for every batch
     reviewer         the reviewer's user id (Sarah) or "": the only author whose messages count as progress;
                      empty turns retries and the alert off, and the hand-off gate is time-based only
-    alert            Slack user group id for alerts (no "S" prefix stripping: the bare id) or "": empty skips alerts
+    alert            Slack user group id for alerts (no "S" prefix stripping: the bare id) or "": empty skips alerts.
+                     Set by setup_slack, which resolves an @handle (alert_input) to the id
     classification   label sent to Severino ("security")
     batch_max, quiet_minutes, busy_hours   ints (defaults 5, 20, 2)
 
@@ -1240,6 +1241,7 @@ GROUP_ID = re.compile(r"S[A-Z0-9]{2,}")
 CHANNEL_ID = re.compile(r"[CG][A-Z0-9]{8,}")
 CHANNEL_NAME = re.compile(r"#[a-z0-9][a-z0-9._-]{0,79}")
 USER_NAME = re.compile(r"@[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
+GROUP_NAME = USER_NAME
 REPO_NAME = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 LABEL_NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")
 BRANCH_NAME = re.compile(r"[A-Za-z0-9._/-]{0,100}")
@@ -1537,8 +1539,34 @@ def resolve_user(cfg, value, what):
     raise SweepError(f"The {what} handle is unknown: set its user id instead.")
 
 
+def resolve_group(cfg, value):
+    """A user group id passes through (no call); @handle is looked up in usergroups.list by its exact Slack handle
+    only (never by name or description, which carry free text); disabled groups are skipped."""
+    if not value or not value.startswith("@"):
+        return value
+    handle = value[1:].lower()
+    try:
+        answer = slack_call(cfg, "usergroups.list", {}, "listing user groups for the alert")
+    except SweepError as exc:
+        if "missing_scope" in str(exc):
+            raise SweepError(
+                "Slack lacks the usergroups:read scope to resolve the alert handle: "
+                "add it or set the user group id (S...) instead."
+            ) from None
+        raise
+    for group in answer.get("usergroups") or []:
+        if not group.get("date_delete") and (group.get("handle") or "").lower() == handle:
+            group_id = group.get("id") or ""
+            if not GROUP_ID.fullmatch(group_id):
+                raise SweepError(
+                    "The alert handle matched a user group with an unexpected id: set the user group id (S...) instead."
+                )
+            return group_id
+    raise SweepError("The alert handle is unknown: set the user group id (S...) instead.")
+
+
 def setup_slack(cfg):
-    """Hob-bot's own id, the channel id and the user ids behind @names. Reads only."""
+    """Hob-bot's own id, the channel id and the ids behind @names (agent, reviewer, alert group). Reads only."""
     auth = slack_call(cfg, "auth.test", {}, "auth.test")
     if not auth.get("user_id"):
         raise SweepError("Slack auth.test returned no user id.")
@@ -1546,6 +1574,7 @@ def setup_slack(cfg):
     cfg["channel_id"] = resolve_channel(cfg)
     cfg["agent"] = resolve_user(cfg, cfg["agent_input"], "agent")
     cfg["reviewer"] = resolve_user(cfg, cfg["reviewer_input"], "reviewer")
+    cfg["alert"] = resolve_group(cfg, cfg["alert_input"])
 
 
 def read_history(cfg, stop_before, now, anchored=True):
@@ -1954,6 +1983,8 @@ def read_config(env):
         raise SweepError("channel must be a channel id (C...) or a #name.")
     user_hint = "a user id (U...) or an @name"
     user_shape = re.compile(USER_ID.pattern + "|" + USER_NAME.pattern)
+    group_shape = re.compile(GROUP_ID.pattern + "|" + GROUP_NAME.pattern)
+    alert = shaped("ALERT", group_shape, "a user group id (S...) or an @handle, without <!subteam^>")
     return {
         "repo": repo,
         "slack_token": get("SLACK_TOKEN"),
@@ -1961,7 +1992,7 @@ def read_config(env):
         "channel": channel,
         "agent_input": shaped("AGENT", user_shape, user_hint, required=True),
         "reviewer_input": shaped("REVIEWER", user_shape, user_hint),
-        "alert": shaped("ALERT", GROUP_ID, "a user group id (S...), without <!subteam^>"),
+        "alert_input": alert,
         "severino": shaped("SEVERINO", USER_ID, "a user id (U...)", required=True),
         "classification": shaped("CLASSIFICATION", LABEL_NAME, "a lowercase label such as security", required=True),
         "version_updates_branch": shaped("VERSION_UPDATES_BRANCH", BRANCH_NAME, "a branch name"),
