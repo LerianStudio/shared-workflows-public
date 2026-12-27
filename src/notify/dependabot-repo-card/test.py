@@ -4160,6 +4160,10 @@ class OnlyPrs(unittest.TestCase):
         self.assertIn("only-prs: #2 (", log)
         for forbidden in ("SECRET", "<@", "PR #", SLACK_TOKEN, GH_TOKEN):
             self.assertNotIn(forbidden, log)
+        # a second sweep with the input finds #2 on the card, and run() says so
+        code, outputs, log = w.run(ONLY_PRS="2")
+        self.assertEqual(code, 0)
+        self.assertIn("only-prs: #2 is already on a card in this channel; it opens or joins nothing.", log)
         # a later sweep without the input places the PRs that were left out
         w.sim.clock += 10 * MIN
         before = len(w.posts)
