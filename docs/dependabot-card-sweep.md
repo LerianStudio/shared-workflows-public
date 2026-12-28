@@ -34,7 +34,23 @@ It sweeps only from the default branch, with an Actions secret. No run Dependabo
 | `busy_hours` | `number` | No | `2` | Hours a hand-off keeps the card busy before a retry (1 to 72) |
 | `closed_lookback_hours` | `number` | No | `72` | How far back closed Dependabot pull requests are read (1 to 720) |
 | `history_days` | `number` | No | `90` | Days of channel history in which legacy cards and re-adoption are read (1 to 365) |
+| `only_prs` | `string` | No | `''` | Test runs: comma-separated pull request numbers (`142`, `121,142`; up to 20, digits only). Only these unplaced pull requests may open or join a card in this run. Empty: every ready pull request. Anything else fails the run |
 | `dry_run` | `boolean` | No | `false` | Read GitHub and Slack and print the planned actions (types and pull request numbers only); post nothing |
+
+### Test runs
+
+Set `channel` to a test channel and `only_prs` to the pull requests to test. In that run:
+
+- Only the listed pull requests may open or join a card. A listed one becomes ready exactly when it would without the input: after the quiet window or the cap, or at once when its priority is high or urgent.
+- Existing cards work as always: members, merged and closed lines, tags, retries, the watchdog and the end.
+- A listed number that is not an open Dependabot pull request gets a notice. One that is already on a card in the channel opens or joins nothing, and the log says so.
+
+For the test card this means:
+
+- Its `done` or `delete` waits, like any newest card's, until no unplaced pull request is open. While a pull request left out is open, end the test card by hand.
+- Every run in the test channel needs the same `only_prs` and `channel`. A run without the input puts the other ready pull requests on the test card and hands them to the agent.
+
+In the real channel, the pull requests left out open or join a card on the next sweep without the input.
 
 Severino's Slack user id is the composite default `U09L0EGCAGJ` and is not an input.
 
@@ -118,16 +134,18 @@ Do not trigger it on `pull_request` or `pull_request_target`. Do not set a workf
 
 ## In this repository
 
-[`self-dependabot-card.yml`](../.github/workflows/self-dependabot-card.yml) calls it by local path, so a run uses the default branch's copy. It runs on a manual run only, with no schedule yet. A dispatch from another branch skips the job.
+[`self-dependabot-card.yml`](../.github/workflows/self-dependabot-card.yml) calls it by local path, so a run uses the default branch's copy of the workflow. The composite comes from `@v1`, so a new composite input takes effect only after the release moves `v1`: dry-run a test first and check that the log has `only-prs: #N` before the real run. It runs on a manual run only, with no schedule yet. A dispatch from another branch skips the job.
 
 | Input | Default | Description |
 |-------|---------|-------------|
 | `dry_run` | `true` | Read and print the planned actions instead of posting |
 | `closed_lookback_hours` | `72` | How far back closed Dependabot pull requests are read |
 | `channel` | `''` | Slack channel for one run only; empty uses the variable `HOB_BOT_DEPENDABOT_CARD_CHANNEL` |
+| `only_prs` | `''` | Test runs, this run only: comma-separated pull request numbers (up to 20); only these may open or join a card (see [Test runs](#test-runs)). Empty: every ready pull request |
 
 ```bash
 gh workflow run self-dependabot-card.yml --ref main -f dry_run=true
+gh workflow run self-dependabot-card.yml --ref main -f dry_run=true -f channel=<id> -f only_prs=142
 ```
 
 It passes the four variables, `version_updates_branch: ""` (this repository has only `main`) and the secret by name.

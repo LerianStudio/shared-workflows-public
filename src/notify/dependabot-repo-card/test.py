@@ -3182,11 +3182,18 @@ class ActionFile(unittest.TestCase):
     def test_every_input_is_kebab_case_with_a_default_unless_required(self):
         inputs = re.search(r"^inputs:\n(.*?)^outputs:", self.text, re.S | re.M).group(1)
         names = re.findall(r"^  ([a-z0-9-]+):$", inputs, re.M)
-        self.assertEqual(len(names), 15)
+        self.assertEqual(len(names), 16)
         for name in names:
             block = re.search(rf"^  {name}:\n((?:    .*\n)+)", inputs, re.M).group(1)
             self.assertTrue(("required: true" in block) != ("default:" in block), name)
             self.assertIn(f"inputs.{name}", self.text)
+
+    def test_every_input_reaches_the_env_name_the_sweep_reads(self):
+        env = dict(re.findall(r"^        ([A-Z_]+): \$\{\{ inputs\.([a-z0-9-]+) \}\}$", self.text, re.M))
+        renamed = {"GH_TOKEN": "github-token", "SEVERINO": "task-bot-user-id"}
+        for name, given in env.items():
+            self.assertEqual(given, renamed.get(name, name.lower().replace("_", "-")), name)
+        self.assertEqual(env["ONLY_PRS"], "only-prs")
 
     def test_outputs_include_a_boolean_acted(self):
         self.assertIn("acted:", self.text)
@@ -3959,6 +3966,240 @@ class F6Reopened(unittest.TestCase):
             self.assertEqual([(k, a.get("attempt")) for k, a in sim.sweep(gh)], [("end", attempt)])
         sim.clock += HOUR
         self.assertEqual([(k, a["key"]) for k, a in sim.sweep(gh)], [("alert", "done")])
+
+
+class OnlyPrs(unittest.TestCase):
+    """`only-prs`: a test-run filter on which unplaced PRs may open or join a card. Nothing else changes."""
+
+    def only(self, *numbers):
+        return dict(CFG, only_prs=frozenset(numbers))
+
+    def test_read_config_accepts_numbers_and_spaces(self):
+        for raw, want in (("142", {142}), ("121,142", {121, 142}), (" 121 , 142 ", {121, 142}),
+                          ("1,1", {1}), (",".join(str(n) for n in range(1, 21)), set(range(1, 21))),
+                          ("123456789", {123456789})):
+            cfg = sweep.read_config(dict(ENV, ONLY_PRS=raw))
+            self.assertEqual(cfg["only_prs"], frozenset(want), raw)
+            self.assertIsInstance(cfg["only_prs"], frozenset)
+
+    def test_read_config_empty_is_an_empty_frozenset(self):
+        self.assertEqual(sweep.read_config(ENV)["only_prs"], frozenset())
+        self.assertEqual(sweep.read_config(dict(ENV, ONLY_PRS="  "))["only_prs"], frozenset())
+
+    def test_read_config_rejects_other_shapes(self):
+        too_many = ",".join(str(n) for n in range(1, 22))
+        for raw in ("abc", "#142", "1,,2", "0", "-1", "1,", ",1", "1 2", "1.5", too_many, "1234567890", "0,5",
+                    "1\u0662", "1\uff14\uff12"):
+            with self.assertRaisesRegex(sweep.SweepError, r"only-prs must be", msg=raw):
+                sweep.read_config(dict(ENV, ONLY_PRS=raw))
+
+    def test_the_open_card_replanned_after_another_card_keeps_the_filter(self):
+        w = World()
+        legacy = w.sim.legacy_card(5)
+        w.pulls[5] = gh_pr(5, T0, state="closed", merged_at=w.sim.clock - 5 * HOUR, closed_at=w.sim.clock - 5 * HOUR)
+        w.closed = [w.pulls[5]]
+        for n in (6, 7):
+            w.add_open(n, age_min=90)
+        code, outputs, _ = w.run(ONLY_PRS="7")
+        self.assertEqual((code, outputs["cards-opened"]), (0, "1"))
+        new_root = next(th for th in w.sim.threads if th != legacy)
+        first = next(t for th, t in w.posts if th is None or th == new_root)
+        self.assertEqual(first, sweep.first_message(CFG, [7]))
+
+    def test_no_card_only_the_listed_ready_pr_opens_it(self):
+        sim = Sim(T0 + 600 * MIN)
+        gh = gh_of([pr(1, sim.clock - 90 * MIN), pr(2, sim.clock - 80 * MIN), pr(3, sim.clock - 70 * MIN)])
+        plans = sweep.plan(gh, sim.thread_list(), sim.clock, self.only(2))
+        self.assertEqual(types(plans), ["open_card"])
+        action = plans[0]["actions"][0]
+        self.assertEqual(action["prs"], [2])
+        self.assertEqual(action["text"], sweep.first_message(CFG, [2]))
+        self.assertNotIn(url(1), action["text"])
+        self.assertNotIn(url(3), action["text"])
+
+    def test_the_others_stay_unplaced_and_a_later_sweep_without_the_input_places_them(self):
+        sim = Sim(T0 + 600 * MIN)
+        gh = gh_of([pr(1, sim.clock - 90 * MIN), pr(2, sim.clock - 80 * MIN), pr(3, sim.clock - 70 * MIN)])
+        root = sim.new_card([2])
+        sim.tag(root, [2])
+        sim.clock += 10 * MIN
+        plans = sweep.plan(gh, sim.thread_list(), sim.clock, self.only(2))
+        self.assertEqual(plans, [])
+        plans = sim.plan(gh)  # no input: the others join, as today
+        self.assertEqual(sorted(int(m) for m in re.findall(r"/pull/(\d+)", actions(plans, "update")[0]["text"])),
+                         [1, 3])
+
+    def test_a_live_card_only_listed_ready_prs_join(self):
+        sim = Sim(T0 + 600 * MIN)
+        root = sim.new_card([1])
+        sim.tag(root, [1])
+        gh = gh_of([pr(1, T0), pr(2, sim.clock - 90 * MIN), pr(3, sim.clock - 80 * MIN)])
+        plans = sweep.plan(gh, sim.thread_list(), sim.clock, self.only(3))
+        update = actions(plans, "update")[0]
+        self.assertEqual(update["prs"], [3])
+        self.assertIn(url(3), update["text"])
+        self.assertNotIn(url(2), update["text"])
+        plans = sweep.plan(gh, sim.thread_list(), sim.clock, self.only(5))
+        self.assertEqual(actions(plans, "update"), [])
+
+    def test_a_listed_pr_inside_the_quiet_window_does_not_open_or_join(self):
+        sim = Sim(T0 + 600 * MIN)
+        gh = gh_of([pr(1, sim.clock - 90 * MIN), pr(2, sim.clock - 1 * MIN)])  # the newest one holds the window
+        self.assertEqual(sweep.plan(gh, sim.thread_list(), sim.clock, self.only(1)), [])
+        self.assertEqual(sweep.plan(gh, sim.thread_list(), sim.clock, self.only(2)), [])
+        root = sim.new_card([9])
+        sim.tag(root, [9])
+        gh["open"].append(pr(9, T0))
+        self.assertEqual(actions(sweep.plan(gh, sim.thread_list(), sim.clock, self.only(1)), "update"), [])
+        self.assertEqual(actions(sweep.plan(gh, sim.thread_list(), sim.clock, self.only(2)), "update"), [])
+
+    def test_high_priority_stays_ready_at_once_when_listed(self):
+        sim = Sim(T0 + 600 * MIN)
+        gh = gh_of([pr(1, sim.clock - 3 * MIN, "high"), pr(2, sim.clock - 2 * MIN, "low")])
+        plans = sweep.plan(gh, sim.thread_list(), sim.clock, self.only(1, 2))
+        self.assertEqual(plans[0]["actions"][0]["prs"], [1])
+
+    def test_an_unlisted_high_priority_pr_stays_out(self):
+        sim = Sim(T0 + 600 * MIN)
+        gh = gh_of([pr(1, sim.clock - 3 * MIN, "high"), pr(2, sim.clock - 2 * MIN, "urgent")])
+        plans = sweep.plan(gh, sim.thread_list(), sim.clock, self.only(1))
+        self.assertEqual(plans[0]["actions"][0]["prs"], [1])
+        root = sim.new_card([9])
+        sim.tag(root, [9])
+        gh["open"].append(pr(9, T0))
+        self.assertEqual(actions(sweep.plan(gh, sim.thread_list(), sim.clock, self.only(7)), "update"), [])
+
+    def test_an_unlisted_readopted_pr_does_not_join_a_live_card(self):
+        sim = Sim(T0 + 600 * MIN)
+        old = sim.new_card([139])
+        sim.react(old, "done-2")  # a person ended the card with #139 open: it is re-adopted
+        live = sim.new_card([7])
+        sim.tag(live, [7])
+        sim.clock += 48 * HOUR
+        gh = gh_of([pr(7, T0), pr(139, T0), pr(150, sim.clock - 90 * MIN)])
+        update = actions(sweep.plan(gh, sim.thread_list(), sim.clock, self.only(150)), "update")[0]
+        self.assertEqual(update["prs"], [150])
+
+    def skipped_log(self, sim, gh, *numbers):
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            sweep.log_only_prs_skipped(self.only(*numbers), gh, sim.thread_list(), sim.clock)
+        return buffer.getvalue()
+
+    def test_a_listed_pr_that_is_placed_or_readopted_logs_why_it_opens_nothing(self):
+        sim = Sim(T0 + 600 * MIN)
+        old = sim.new_card([139])
+        sim.tag(old, [139])
+        sim.react(old, "done-2")  # a person ended the card with #139 open: it is re-adopted
+        sim.clock += 48 * HOUR
+        gh = gh_of([pr(139, T0)])
+        self.assertEqual(sweep.plan(gh, sim.thread_list(), sim.clock, self.only(139)), [])
+        self.assertIn("only-prs: #139 sits on a card a person ended; it never opens a card alone.",
+                      self.skipped_log(sim, gh, 139))
+        live = sim.new_card([7])
+        sim.tag(live, [7])
+        gh = gh_of([pr(7, T0), pr(139, T0)])
+        log = self.skipped_log(sim, gh, 7)
+        self.assertIn("only-prs: #7 is already on a card in this channel; it opens or joins nothing.", log)
+        self.assertNotIn("person ended", self.skipped_log(sim, gh, 139))
+        self.assertEqual(self.skipped_log(sim, gh_of([pr(1, T0)]), 1), "")
+
+    def test_existing_members_are_untouched_and_the_end_still_works(self):
+        sim = Sim(T0 + 600 * MIN)
+        root = sim.new_card([1, 2])
+        sim.tag(root, [1, 2])
+        sim.clock += HOUR
+        gh = gh_of([], {1: merged(sim.clock - 40 * MIN), 2: closed(sim.clock - 40 * MIN)})
+        plans = sweep.plan(gh, sim.thread_list(), sim.clock, self.only(7))
+        update = actions(plans, "update")[0]
+        self.assertEqual(update["lines"], [sweep.line_closed(CFG, 2), sweep.line_merged(CFG, 1)])
+        self.assertEqual(actions(plans, "end")[0]["command"], "done")
+        self.assertEqual(plans, sim.plan(gh))
+
+    def test_an_unplaced_pr_left_out_still_holds_the_end(self):
+        sim = Sim(T0 + 600 * MIN)
+        root = sim.new_card([1])
+        sim.tag(root, [1])
+        sim.clock += HOUR
+        gh = gh_of([pr(9, sim.clock - 90 * MIN)], {1: merged(sim.clock - 40 * MIN)})
+        self.assertEqual(actions(sweep.plan(gh, sim.thread_list(), sim.clock, self.only(5)), "end"), [])
+
+    def test_empty_filter_is_the_same_as_none(self):
+        sim = Sim(T0 + 600 * MIN)
+        gh = gh_of([pr(1, sim.clock - 90 * MIN), pr(2, sim.clock - 80 * MIN)])
+        plans = sweep.plan(gh, [], sim.clock, self.only())
+        self.assertEqual(types(plans), ["open_card"])
+        self.assertEqual(plans[0]["actions"][0]["prs"], [1, 2])
+        self.assertEqual(plans, sweep.plan(gh, [], sim.clock, CFG))
+
+    def test_tags_retries_and_the_watchdog_of_members_ignore_the_filter(self):
+        sim = Sim(T0 + 600 * MIN)
+        root = sim.new_card([1, 2, 3])
+        sim.tag(root, [1, 3])
+        sim.clock += 3 * HOUR
+        sim.tag(root, [3], kind="retry")
+        sim.clock += 3 * HOUR
+        gh = gh_of([pr(n, T0) for n in (1, 2, 3)])
+        plans = sweep.plan(gh, sim.thread_list(), sim.clock, self.only(9))
+        self.assertEqual(plans, sim.plan(gh))
+        self.assertEqual([a["prs"] for a in actions(plans, "tag")], [[1, 2]])  # the retry of 1, the pending 2
+        self.assertEqual([(a["key"], a["prs"]) for a in actions(plans, "alert")], [("watchdog", [3])])
+
+    def test_end_to_end_the_replan_keeps_the_filter(self):
+        w = World()
+        for n in (1, 2, 3):
+            w.add_open(n, age_min=100 - n)
+        code, outputs, log = w.run(ONLY_PRS="2")
+        self.assertEqual((code, outputs["cards-opened"]), (0, "1"))
+        texts = [t for _, t in w.posts]
+        self.assertEqual(texts[0], sweep.first_message(CFG, [2]))
+        tag = next(t for t in texts if t.startswith(f"<@{AGENT}> "))
+        self.assertIn(url(2), tag)
+        self.assertNotIn(url(1), tag)
+        self.assertNotIn(url(3), tag)
+        self.assertIn("only-prs: #2 (", log)
+        for forbidden in ("SECRET", "<@", "PR #", SLACK_TOKEN, GH_TOKEN):
+            self.assertNotIn(forbidden, log)
+        # a second sweep with the input finds #2 on the card, and run() says so
+        code, outputs, log = w.run(ONLY_PRS="2")
+        self.assertEqual(code, 0)
+        self.assertIn("only-prs: #2 is already on a card in this channel; it opens or joins nothing.", log)
+        # a later sweep without the input places the PRs that were left out
+        w.sim.clock += 10 * MIN
+        before = len(w.posts)
+        code, outputs, _ = w.run()
+        joined = "\n".join(t for _, t in w.posts[before:])
+        self.assertIn(url(1), joined)
+        self.assertIn(url(3), joined)
+
+    def test_a_listed_number_that_is_not_open_logs_its_number_only(self):
+        w = World()
+        w.add_open(1)
+        w.add_open(2, user=HUMAN)
+        code, outputs, log = w.run(ONLY_PRS="1, 2, 99")
+        self.assertEqual((code, outputs["cards-opened"]), (0, "1"))
+        notice = (
+            "::notice::only-prs: #{} is not an open Dependabot pull request of this repository; "
+            "it opens or joins no card."
+        )
+        self.assertIn(notice.format(2), log)
+        self.assertIn(notice.format(99), log)
+        self.assertNotIn(notice.format(1), log)
+        self.assertNotIn("SECRET", log)
+
+    def test_dry_run_plans_only_the_listed_pr(self):
+        w = World()
+        for n in (1, 2):
+            w.add_open(n)
+        _, outputs, log = w.run(DRY_RUN="true", ONLY_PRS="2")
+        self.assertIn("dry-run card=new open_card priority=medium prs=#2", log)
+        self.assertNotIn("chat.postMessage", w.slack_methods)
+
+    def test_no_input_no_log_line(self):
+        w = World()
+        w.add_open(1)
+        _, _, log = w.run()
+        self.assertNotIn("only-prs", log)
 
 
 if __name__ == "__main__":

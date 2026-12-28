@@ -54,6 +54,10 @@ inputs:
     description: 'Days of channel history in which legacy cards and re-adoption are read; repository cards are searched past it, up to 50 pages (1 to 365)'
     required: false
     default: '90'
+  only-prs:
+    description: 'Test runs: comma-separated pull request numbers (up to 20). Only these unplaced pull requests may open or join a card in this run. Empty: every ready one'
+    required: false
+    default: ''
   dry-run:
     description: 'Read GitHub and Slack and print the planned actions (types and PR numbers only), posting nothing'
     required: false
@@ -101,6 +105,7 @@ runs:
         BUSY_HOURS: ${{ inputs.busy-hours }}
         CLOSED_LOOKBACK_HOURS: ${{ inputs.closed-lookback-hours }}
         HISTORY_DAYS: ${{ inputs.history-days }}
+        ONLY_PRS: ${{ inputs.only-prs }}
         DRY_RUN: ${{ inputs.dry-run }}
       run: |
         python3 -I "$GITHUB_ACTION_PATH/sweep.py"

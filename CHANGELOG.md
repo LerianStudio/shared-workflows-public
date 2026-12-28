@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.40.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.40.0)
+
+✨ Features:
+- The `alert` input of `dependabot-card-sweep.yml` and `dependabot-repo-card` now also accepts a user group's `@handle` (for example `@devops`), in addition to the group id, which keeps working unchanged. To use a handle, give the bot the `usergroups:read` scope. (#149, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.39.1...v1.40.0)
+
+---
+
 ## [1.39.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.39.0)
 
 ✨ Features:

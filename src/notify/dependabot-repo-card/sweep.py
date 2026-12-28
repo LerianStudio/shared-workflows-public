@@ -29,6 +29,8 @@ Data shapes (the contract between layers 2 and 3)
                      Set by setup_slack, which resolves an @handle (alert_input) to the id
     classification   label sent to Severino ("security")
     batch_max, quiet_minutes, busy_hours   ints (defaults 5, 20, 2)
+    only_prs         frozenset of PR numbers (the `only-prs` test-run filter) or empty: when set, only these unplaced
+                     PRs may open or join a card in this run (readiness is computed over all of them first)
 
   gh (dict)
     open     list of {"number": int, "priority": "low|medium|high|urgent", "created_at": epoch seconds}: the open
@@ -808,11 +810,14 @@ class _Ctx:
             all_ready = (self.now - newest >= self.quiet) or (self.now - oldest >= CAP_HOURS * 3600)
         else:
             all_ready = False
-        return sorted(
+        ready = sorted(
             p["number"]
             for p in pool
             if p["number"] in self.readopt or all_ready or _rank(p.get("priority")) >= PRIORITY_RANK["high"]
         )
+        only = self.cfg.get("only_prs")
+        # The test-run filter narrows who may open or join a card; it never makes a PR ready sooner.
+        return [n for n in ready if n in only] if only else ready
 
 
 def members_to_lookup(cfg, threads, open_numbers):
@@ -847,12 +852,17 @@ def card_priority(card, ctx):
     return max_priority(found)
 
 
-def plan(gh, threads, now, cfg):
-    """The ordered actions for this sweep (see the module docstring for the shapes). Pure."""
+def _context(gh, threads, now, cfg):
+    """The shared facts of one sweep, built from the open PRs and the card threads."""
     readable = [t for t in threads if not t.get("unreadable")]
     blocked = [classify_root(cfg, t["root"]) for t in threads if t.get("unreadable")]
     cards = [c for c in (parse_thread(cfg, t) for t in readable) if c]
-    ctx = _Ctx(gh, cards, now, cfg, blocked)
+    return _Ctx(gh, cards, now, cfg, blocked)
+
+
+def plan(gh, threads, now, cfg):
+    """The ordered actions for this sweep (see the module docstring for the shapes). Pure."""
+    ctx = _context(gh, threads, now, cfg)
     result = []
     ready = ctx.ready()
     for card in sorted(ctx.live, key=lambda c: (c.kind != "legacy", c is ctx.target, c.ts)):
@@ -1970,6 +1980,16 @@ def read_config(env):
             raise SweepError(f"{name.lower().replace('_', '-')} must be {hint}.")
         return value
 
+    def pr_numbers(name, most):
+        raw = get(name)
+        if not raw:
+            return frozenset()
+        parts = [part.strip() for part in raw.split(",")]
+        hint = f"up to {most} comma-separated pull request numbers, such as 142 or 121,142"
+        if len(parts) > most or not all(re.fullmatch(r"[1-9][0-9]{0,8}", part) for part in parts):
+            raise SweepError(f"{name.lower().replace('_', '-')} must be {hint}.")
+        return frozenset(int(part) for part in parts)
+
     repo = get("GITHUB_REPOSITORY")
     if not REPO_NAME.fullmatch(repo):
         raise SweepError("GITHUB_REPOSITORY is missing or malformed.")
@@ -2001,8 +2021,40 @@ def read_config(env):
         "busy_hours": number("BUSY_HOURS", BUSY_HOURS, 1, 72),
         "closed_lookback_hours": number("CLOSED_LOOKBACK_HOURS", 72, 1, 720),
         "history_days": number("HISTORY_DAYS", 90, 1, 365),
+        "only_prs": pr_numbers("ONLY_PRS", 20),
         "dry_run": dry == "true",
     }
+
+
+def log_only_prs(cfg, gh):
+    """The test-run filter, in numbers only: the listed PRs, and each one that is not an open Dependabot PR."""
+    only = sorted(cfg.get("only_prs") or ())
+    if not only:
+        return
+    listed = ", ".join(f"#{n}" for n in only)
+    log(f"only-prs: {listed} (other unplaced pull requests stay out of a card in this run)")
+    opened = {p["number"] for p in gh["open"]}
+    for n in only:
+        if n not in opened:
+            log(f"::notice::only-prs: #{n} is not an open Dependabot pull request of this repository; "
+                "it opens or joins no card.")
+
+
+def log_only_prs_skipped(cfg, gh, threads, now):
+    """Two cases in which a listed PR opens or joins nothing in this run, in numbers only: it is already on a card,
+    or it is re-adopted and no normal ready PR can open a card. Other cases (the quiet window, an unreadable card)
+    log nothing here."""
+    only = sorted(cfg.get("only_prs") or ())
+    if not only:
+        return
+    ctx = _context(gh, threads, now, cfg)
+    ready = ctx.ready()
+    alone = ctx.target is None and not any(n not in ctx.readopt for n in ready)
+    for n in only:
+        if n in ctx.placed:
+            log(f"only-prs: #{n} is already on a card in this channel; it opens or joins nothing.")
+        elif n in ctx.readopt and alone:
+            log(f"only-prs: #{n} sits on a card a person ended; it never opens a card alone.")
 
 
 def run(cfg):
@@ -2011,6 +2063,7 @@ def run(cfg):
     now = clock()
     gh, closed = collect_github(cfg, now)
     log(f"github: {len(gh['open'])} open and {len(closed)} recently closed Dependabot PR(s)")
+    log_only_prs(cfg, gh)
     setup_slack(cfg)
     starts = [p["created_at"] for p in gh["open"]] + [c["created_at"] for c in closed]
     if gh.get("closed_truncated"):
@@ -2022,6 +2075,7 @@ def run(cfg):
     unreadable = sum(1 for t in threads if t.get("unreadable"))
     snap = Snapshot(cfg, gh, threads, now)
     plans = snap.plan()
+    log_only_prs_skipped(cfg, gh, threads, now)
     count = sum(len(e["actions"]) for e in plans)
     outputs["planned-actions"] = str(count)
     for entry in plans:
