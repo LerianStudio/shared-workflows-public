@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.41.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.41.0)
+
+✨ Features:
+- `dependabot-card-sweep.yml` and `dependabot-repo-card` now take an optional `only_prs` (`only-prs`) input for test runs, so only the listed Dependabot pull requests can open or join a card in that run. Leaving it empty keeps the current behaviour. (#150, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.40.0...v1.41.0)
+
+---
+
 ## [1.40.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.40.0)
 
 ✨ Features:

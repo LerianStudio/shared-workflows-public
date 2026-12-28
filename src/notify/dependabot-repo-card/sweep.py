@@ -2042,8 +2042,9 @@ def log_only_prs(cfg, gh):
 
 def log_only_prs_skipped(cfg, gh, threads, now):
     """Two cases in which a listed PR opens or joins nothing in this run, in numbers only: it is already on a card,
-    or it is re-adopted and no normal ready PR can open a card. Other cases (the quiet window, an unreadable card)
-    log nothing here."""
+    or it is re-adopted, no repository card is live and no normal ready PR can open one. A card whose thread could
+    not be read counts the PRs named in its first message as placed. Any other case, such as the quiet window, logs
+    nothing here."""
     only = sorted(cfg.get("only_prs") or ())
     if not only:
         return

@@ -119,7 +119,7 @@ A pull request branch can be tried the same way, with `@<branch>` in place of `@
 
 ## Usage through its reusable workflow
 
-[`dependabot-card-sweep.yml`](../../../docs/dependabot-card-sweep.md) runs this composite after it checks the event and the ref (a `schedule`, or a manual run from the default branch) and the configuration (the channel, the token and the agent; the reviewer and the alert on a real run). Its job holds `contents`, `pull-requests` and `issues` read, and its concurrency group is `dependabot-card-<owner/repo>`. This repository calls it from [`self-dependabot-card.yml`](../../../.github/workflows/self-dependabot-card.yml), on a manual run with `dry_run` defaulting to `true`:
+[`dependabot-card-sweep.yml`](../../../docs/dependabot-card-sweep.md) runs this composite after it checks the event and the ref (a `schedule`, or a manual run from the default branch) and the configuration (the channel, the token and the agent; the reviewer and the alert on a real run). Its job holds `contents`, `pull-requests` and `issues` read, and its concurrency group is `dependabot-card-<owner/repo>`. This repository calls it from [`self-dependabot-card.yml`](../../../.github/workflows/self-dependabot-card.yml), every hour at minute 7, posting for real, or on a manual run with `dry_run` defaulting to `true`:
 
 ```bash
 gh workflow run self-dependabot-card.yml --ref main -f dry_run=true
