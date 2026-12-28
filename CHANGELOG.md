@@ -1,5 +1,14 @@
 # Shared-workflows-public Changelog
 
+## [1.41.2](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.41.2)
+
+🧰 Maintenance:
+- Updated dependencies, including `securego/gosec` from `2.30.0` to `2.31.0`, `actions/create-github-app-token` and `crazy-max/ghaction-import-gpg` in the release group, the `github/codeql-action` `upload-sarif`, `init`, `autobuild` and `analyze` actions in the github-security group, and `Homebrew/actions/setup-homebrew` from `f119db709c0cd61731df77f0dd22c87511ee9b6a` to `8cb84bb24421587dec8b6428eaff69339e71b29c`. (#151, #142, #121, #152, @dependabot)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.41.1...v1.41.2)
+
+---
+
 ## [1.41.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.41.1)
 
 🔄 Behavior changes:
