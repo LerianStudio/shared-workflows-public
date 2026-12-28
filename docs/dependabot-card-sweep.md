@@ -52,6 +52,8 @@ For the test card this means:
 
 In the real channel, the pull requests left out open or join a card on the next sweep without the input.
 
+A schedule runs without either input. In the real channel, `only_prs` therefore holds only until the next scheduled run. A sweep reads only its own channel, so the scheduled run also puts the pull requests tested in a test channel on the real channel's card and hands them to the agent again. To keep them out during a test, disable the caller's workflow and enable it again afterwards.
+
 Severino's Slack user id is the composite default `U09L0EGCAGJ` and is not an input.
 
 To switch `alert` from the group id to its `@handle`, first add `usergroups:read` to Hob-bot and reinstall the app, then change `HOB_BOT_DEPENDABOT_CARD_ALERT`. Without the scope every sweep fails in the Slack setup, idle ones included. A `dry_run` resolves the handle too, so run one after the change.
@@ -134,7 +136,7 @@ Do not trigger it on `pull_request` or `pull_request_target`. Do not set a workf
 
 ## In this repository
 
-[`self-dependabot-card.yml`](../.github/workflows/self-dependabot-card.yml) calls it by local path, so a run uses the default branch's copy of the workflow. The composite comes from `@v1`, so a new composite input takes effect only after the release moves `v1`: dry-run a test first and check that the log has `only-prs: #N` before the real run. It runs on a manual run only, with no schedule yet. A dispatch from another branch skips the job.
+[`self-dependabot-card.yml`](../.github/workflows/self-dependabot-card.yml) calls it by local path, so a run uses the default branch's copy of the workflow. The composite comes from `@v1`, so a new composite input takes effect only after the release moves `v1`: dry-run a test first and check that the log has `only-prs: #N` before the real run. It runs every hour at minute 7 (UTC); a scheduled run is a real run with the defaults below, except that it posts. A manual run is a dry run unless `dry_run=false`, and a dispatch from another branch skips the job. To stop the sweep, disable the workflow: `gh workflow disable self-dependabot-card.yml`.
 
 | Input | Default | Description |
 |-------|---------|-------------|

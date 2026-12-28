@@ -2103,7 +2103,7 @@ class DependabotCardSweepWorkflowTest(unittest.TestCase):
 
 
 class DependabotCardSweepCallerTest(unittest.TestCase):
-    """self-dependabot-card.yml: a dispatch-only caller of the sweep by local path, default branch only."""
+    """self-dependabot-card.yml: the caller of the sweep by local path: hourly, or a dispatch from the default branch."""
 
     @classmethod
     def setUpClass(cls):
@@ -2112,9 +2112,9 @@ class DependabotCardSweepCallerTest(unittest.TestCase):
         cls.job = cls.doc["jobs"]["sweep"]
         cls.sweep = load_workflow(DEPENDABOT_CARD_SWEEP)
 
-    def test_dispatch_only_and_no_pull_request(self):
-        # PR 7 changes this to add `schedule`.
-        self.assertEqual(set(self.doc["on"]), {"workflow_dispatch"})
+    def test_hourly_schedule_or_dispatch_and_no_pull_request(self):
+        self.assertEqual(set(self.doc["on"]), {"schedule", "workflow_dispatch"})
+        self.assertEqual(self.doc["on"]["schedule"], [{"cron": "7 * * * *"}])
         self.assertNotIn("pull_request:", self.text)  # the header comment says "no pull_request trigger"
         self.assertNotIn("pull_request_target", self.text)
 
