@@ -1,5 +1,17 @@
 # Shared-workflows-public Changelog
 
+## [1.41.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.41.1)
+
+🔄 Behavior changes:
+- The Dependabot card sweep in `self-dependabot-card.yml` now runs automatically every hour at minute 7 instead of only on manual runs, and scheduled runs post for real using the defaults (72 hours of closed pull requests, the channel of `HOB_BOT_DEPENDABOT_CARD_CHANNEL`), while manual runs remain dry runs by default. To stop it, run `gh workflow disable self-dependabot-card.yml`; the schedule ignores `only_prs` and `channel`, so disable the workflow during test runs. (#153, @bedatty)
+
+🧰 Maintenance:
+- Updated the docs that said the sweep had no schedule, tightened the end-to-end test for `only_prs` and clarified a docstring, with no change to the sweep's behavior. (#153, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.41.0...v1.41.1)
+
+---
+
 ## [1.41.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.41.0)
 
 ✨ Features:
