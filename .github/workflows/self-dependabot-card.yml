@@ -17,9 +17,9 @@ name: Self — Dependabot Card Sweep
 # HOB_BOT_SLACK_TOKEN, passed by name: no run Dependabot triggers reaches this
 # file, so no Dependabot copy of it is needed. There is no pull_request trigger.
 #
-# Security: workflow_dispatch approved — internal entrypoint; the one free-text
-# input (channel, a test-run override) reaches the sweep only through `with:`
-# and `env:`, and the sweep validates its shape before any call.
+# Security: workflow_dispatch approved — internal entrypoint; the two free-text
+# inputs (channel and only_prs, test-run overrides) reach the sweep only through
+# `with:` and `env:`, and the sweep validates their shape before any call.
 
 on:
   workflow_dispatch:
@@ -34,6 +34,10 @@ on:
         default: 72
       channel:
         description: 'Slack channel for this run only: its id (C...) or its #name. Empty uses the variable HOB_BOT_DEPENDABOT_CARD_CHANNEL'
+        type: string
+        default: ""
+      only_prs:
+        description: 'Test runs: comma-separated pull request numbers (up to 20), e.g. 142 or 121,142. Only these may open or join a card in this run. Empty: all ready'
         type: string
         default: ""
 
@@ -55,6 +59,7 @@ jobs:
       alert: ${{ vars.HOB_BOT_DEPENDABOT_CARD_ALERT }}
       version_updates_branch: ""
       closed_lookback_hours: ${{ fromJSON(inputs.closed_lookback_hours || '72') }}
+      only_prs: ${{ inputs.only_prs || '' }}
       dry_run: ${{ inputs.dry_run || false }}
     secrets:
       HOB_BOT_SLACK_TOKEN: ${{ secrets.HOB_BOT_SLACK_TOKEN }}
