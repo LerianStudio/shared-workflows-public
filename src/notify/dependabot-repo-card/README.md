@@ -63,7 +63,7 @@ The bot must be a member of the channel, and so must Severino.
 | `version-updates-branch` | Branch of Dependabot version updates; another base means a security update. Empty never marks `high` | No | `''` |
 | `classification` | Label sent to Severino for every card | No | `security` |
 | `batch-max` | Most pull requests per hand-off (1 to 20) | No | `5` |
-| `quiet-minutes` | Minutes without a new pull request before the unplaced ones are ready (1 to 1440) | No | `20` |
+| `quiet-minutes` | Minutes without a new pull request before the unplaced ones are ready, and after the last close before the card ends (0 to 1440; `0` does not wait) | No | `20` |
 | `busy-hours` | Hours a hand-off keeps the card busy before a retry (1 to 72) | No | `2` |
 | `closed-lookback-hours` | How far back closed pull requests are read (1 to 720) | No | `72` |
 | `history-days` | Days of channel history in which legacy cards and re-adoption are read (1 to 365). With no open and no recently closed pull request the scan stops at the window start, so a card whose root is older may not be found; the next sweep with a Dependabot pull request finds it again, and it ends there when no pull request is open, otherwise the new pull request joins it | No | `90` |
@@ -88,7 +88,7 @@ Every input reaches `sweep.py` through `env:`, never through `run:`. An invalid 
 on:
   workflow_dispatch:
   # schedule:
-  #   - cron: "7 * * * *"   # hourly, once the dry run looks right
+  #   - cron: "7 * * * *"   # hourly, once the dry run looks right; a rarer one delays retries, alerts and new pull requests
 
 permissions:
   contents: read
@@ -102,6 +102,7 @@ jobs:
     concurrency:
       group: dependabot-card-${{ github.repository }}
       cancel-in-progress: false
+      queue: max
     steps:
       - name: Sweep the Dependabot repository card
         uses: LerianStudio/shared-workflows-public/src/notify/dependabot-repo-card@tier-1
@@ -119,7 +120,7 @@ A pull request branch can be tried the same way, with `@<branch>` in place of `@
 
 ## Usage through its reusable workflow
 
-[`dependabot-card-sweep.yml`](../../../docs/dependabot-card-sweep.md) runs this composite after it checks the event and the ref (a `schedule`, or a manual run from the default branch) and the configuration (the channel, the token and the agent; the reviewer and the alert on a real run). Its job holds `contents`, `pull-requests` and `issues` read, and its concurrency group is `dependabot-card-<owner/repo>`. This repository calls it from [`self-dependabot-card.yml`](../../../.github/workflows/self-dependabot-card.yml), every hour at minute 7, posting for real, or on a manual run with `dry_run` defaulting to `true`:
+[`dependabot-card-sweep.yml`](../../../docs/dependabot-card-sweep.md) runs this composite after it checks the event and the ref (a `schedule`, or a push or a manual run from the default branch) and the configuration (the channel, the token and the agent; the reviewer and the alert on a real run). Its job holds `contents`, `pull-requests` and `issues` read, and its concurrency group is `dependabot-card-<owner/repo>`. This repository calls it from [`self-dependabot-card.yml`](../../../.github/workflows/self-dependabot-card.yml), on every push to `main` and on Mondays at 14:07 UTC, posting for real, or on a manual run with `dry_run` defaulting to `true`:
 
 ```bash
 gh workflow run self-dependabot-card.yml --ref main -f dry_run=true
