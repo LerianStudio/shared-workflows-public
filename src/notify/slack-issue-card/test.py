@@ -1896,6 +1896,7 @@ class DependabotCardSweepWorkflowTest(unittest.TestCase):
             "busy_hours": ("number", False, 2),
             "closed_lookback_hours": ("number", False, 72),
             "history_days": ("number", False, 90),
+            "only_prs": ("string", False, ""),
             "dry_run": ("boolean", False, False),
         }
         self.assertEqual({k: (v["type"], v["required"], v.get("default")) for k, v in inputs.items()}, expected)
@@ -1917,7 +1918,7 @@ class DependabotCardSweepWorkflowTest(unittest.TestCase):
         declared = self.action["inputs"]
         inputs = self.doc["on"]["workflow_call"]["inputs"]
         for name in ("classification", "version_updates_branch", "reviewer", "alert", "batch_max", "quiet_minutes",
-                     "busy_hours", "closed_lookback_hours", "history_days"):
+                     "busy_hours", "closed_lookback_hours", "history_days", "only_prs"):
             self.assertEqual(str(inputs[name]["default"]), declared[name.replace("_", "-")]["default"], name)
         self.assertEqual(str(inputs["dry_run"]["default"]).lower(), declared["dry-run"]["default"])
 
@@ -1925,7 +1926,7 @@ class DependabotCardSweepWorkflowTest(unittest.TestCase):
         given = self.steps["sweep"]["with"]
         expected = {"slack-token": "${{ secrets.HOB_BOT_SLACK_TOKEN }}", "github-token": "${{ github.token }}"}
         for name in ("channel", "agent", "reviewer", "alert", "version_updates_branch", "classification", "batch_max",
-                     "quiet_minutes", "busy_hours", "closed_lookback_hours", "history_days", "dry_run"):
+                     "quiet_minutes", "busy_hours", "closed_lookback_hours", "history_days", "only_prs", "dry_run"):
             expected[name.replace("_", "-")] = "${{ inputs." + name + " }}"
         self.assertEqual(given, expected)
         self.assertEqual(set(given), set(self.action["inputs"]) - {"task-bot-user-id"})
@@ -2102,7 +2103,7 @@ class DependabotCardSweepWorkflowTest(unittest.TestCase):
 
 
 class DependabotCardSweepCallerTest(unittest.TestCase):
-    """self-dependabot-card.yml: a dispatch-only caller of the sweep by local path, default branch only."""
+    """self-dependabot-card.yml: the caller of the sweep by local path: hourly, or a dispatch from the default branch."""
 
     @classmethod
     def setUpClass(cls):
@@ -2111,9 +2112,9 @@ class DependabotCardSweepCallerTest(unittest.TestCase):
         cls.job = cls.doc["jobs"]["sweep"]
         cls.sweep = load_workflow(DEPENDABOT_CARD_SWEEP)
 
-    def test_dispatch_only_and_no_pull_request(self):
-        # PR 7 changes this to add `schedule`.
-        self.assertEqual(set(self.doc["on"]), {"workflow_dispatch"})
+    def test_hourly_schedule_or_dispatch_and_no_pull_request(self):
+        self.assertEqual(set(self.doc["on"]), {"schedule", "workflow_dispatch"})
+        self.assertEqual(self.doc["on"]["schedule"], [{"cron": "7 * * * *"}])
         self.assertNotIn("pull_request:", self.text)  # the header comment says "no pull_request trigger"
         self.assertNotIn("pull_request_target", self.text)
 
@@ -2121,7 +2122,12 @@ class DependabotCardSweepCallerTest(unittest.TestCase):
         inputs = self.doc["on"]["workflow_dispatch"]["inputs"]
         self.assertEqual(
             {k: (v["type"], v["default"]) for k, v in inputs.items()},
-            {"dry_run": ("boolean", True), "closed_lookback_hours": ("number", 72), "channel": ("string", "")},
+            {
+                "dry_run": ("boolean", True),
+                "closed_lookback_hours": ("number", 72),
+                "channel": ("string", ""),
+                "only_prs": ("string", ""),
+            },
         )
 
     def test_the_job_runs_only_on_a_schedule_or_from_the_default_branch(self):
@@ -2150,6 +2156,7 @@ class DependabotCardSweepCallerTest(unittest.TestCase):
                 # a workflow_dispatch number can reach the expression as a string; fromJSON
                 # makes it the number the sweep's `type: number` input needs
                 "closed_lookback_hours": "${{ fromJSON(inputs.closed_lookback_hours || '72') }}",
+                "only_prs": "${{ inputs.only_prs || '' }}",
                 "dry_run": "${{ inputs.dry_run || false }}",
             },
         )

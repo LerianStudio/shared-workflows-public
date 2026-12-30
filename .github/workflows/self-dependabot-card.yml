@@ -10,18 +10,23 @@ name: Self — Dependabot Card Sweep
 # name. A dry run goes on without REVIEWER and ALERT; a real run fails, naming
 # the one that is missing.
 #
-# Manual runs only for now, from the default branch (--ref main): a dispatch
-# from any other branch skips the job, and the reusable workflow checks the
-# event and the ref again. The reusable workflow is called by local path, so a
-# run uses the default branch's copy. The Hob-bot token is the Actions secret
-# HOB_BOT_SLACK_TOKEN, passed by name: no run Dependabot triggers reaches this
-# file, so no Dependabot copy of it is needed. There is no pull_request trigger.
+# Runs every hour at minute 7, off the top of the hour, when GitHub delays
+# schedules most. A scheduled run is a real run with the defaults: it posts. A
+# manual run is a dry run unless dry_run=false, and starts from the default
+# branch (--ref main): a dispatch from any other branch skips the job, and the
+# reusable workflow checks the event and the ref again. It is called by local
+# path, so a run uses the default branch's copy. The Hob-bot token is the
+# Actions secret HOB_BOT_SLACK_TOKEN, passed by name: no run Dependabot triggers
+# reaches this file, so no Dependabot copy of it is needed. There is no
+# pull_request trigger.
 #
-# Security: workflow_dispatch approved — internal entrypoint; the one free-text
-# input (channel, a test-run override) reaches the sweep only through `with:`
-# and `env:`, and the sweep validates its shape before any call.
+# Security: workflow_dispatch approved — internal entrypoint; the two free-text
+# inputs (channel and only_prs, test-run overrides) reach the sweep only through
+# `with:` and `env:`, and the sweep validates their shape before any call.
 
 on:
+  schedule:
+    - cron: "7 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -34,6 +39,10 @@ on:
         default: 72
       channel:
         description: 'Slack channel for this run only: its id (C...) or its #name. Empty uses the variable HOB_BOT_DEPENDABOT_CARD_CHANNEL'
+        type: string
+        default: ""
+      only_prs:
+        description: 'Test runs: comma-separated pull request numbers (up to 20), e.g. 142 or 121,142. Only these may open or join a card in this run. Empty: all ready'
         type: string
         default: ""
 
@@ -55,6 +64,7 @@ jobs:
       alert: ${{ vars.HOB_BOT_DEPENDABOT_CARD_ALERT }}
       version_updates_branch: ""
       closed_lookback_hours: ${{ fromJSON(inputs.closed_lookback_hours || '72') }}
+      only_prs: ${{ inputs.only_prs || '' }}
       dry_run: ${{ inputs.dry_run || false }}
     secrets:
       HOB_BOT_SLACK_TOKEN: ${{ secrets.HOB_BOT_SLACK_TOKEN }}

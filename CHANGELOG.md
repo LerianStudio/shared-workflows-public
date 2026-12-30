@@ -1,5 +1,35 @@
 # Shared-workflows-public Changelog
 
+## [1.41.1](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.41.1)
+
+🔄 Behavior changes:
+- The Dependabot card sweep in `self-dependabot-card.yml` now runs automatically every hour at minute 7 instead of only on manual runs, and scheduled runs post for real using the defaults (72 hours of closed pull requests, the channel of `HOB_BOT_DEPENDABOT_CARD_CHANNEL`), while manual runs remain dry runs by default. To stop it, run `gh workflow disable self-dependabot-card.yml`; the schedule ignores `only_prs` and `channel`, so disable the workflow during test runs. (#153, @bedatty)
+
+🧰 Maintenance:
+- Updated the docs that said the sweep had no schedule, tightened the end-to-end test for `only_prs` and clarified a docstring, with no change to the sweep's behavior. (#153, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.41.0...v1.41.1)
+
+---
+
+## [1.41.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.41.0)
+
+✨ Features:
+- `dependabot-card-sweep.yml` and `dependabot-repo-card` now take an optional `only_prs` (`only-prs`) input for test runs, so only the listed Dependabot pull requests can open or join a card in that run. Leaving it empty keeps the current behaviour. (#150, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.40.0...v1.41.0)
+
+---
+
+## [1.40.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.40.0)
+
+✨ Features:
+- The `alert` input of `dependabot-card-sweep.yml` and `dependabot-repo-card` now also accepts a user group's `@handle` (for example `@devops`), in addition to the group id, which keeps working unchanged. To use a handle, give the bot the `usergroups:read` scope. (#149, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.39.1...v1.40.0)
+
+---
+
 ## [1.39.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.39.0)
 
 ✨ Features:
