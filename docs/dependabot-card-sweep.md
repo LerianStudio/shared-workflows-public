@@ -129,6 +129,7 @@ jobs:
       alert: ${{ vars.HOB_BOT_DEPENDABOT_CARD_ALERT }}         # a user group id (S...), or "@handle"
       # version_updates_branch: develop   # when version updates target develop and security updates the default branch
       quiet_minutes: ${{ fromJSON(github.event_name == 'push' && '0' || '20') }}   # a push run does not wait
+      closed_lookback_hours: 192   # a week and a day, for the Monday schedule
       dry_run: ${{ inputs.dry_run || false }}
     secrets:
       HOB_BOT_SLACK_TOKEN: ${{ secrets.HOB_BOT_SLACK_TOKEN }}   # an Actions secret
@@ -136,13 +137,13 @@ jobs:
 
 Go in this order: a dry run from the default branch first, then a real run, then the push and the schedule.
 
-The sweep acts only when it runs: retries after `busy_hours`, the watchdog, the next batch and the end of a card nobody owns wait for the next run. Run it more often if those must be quick.
+The sweep acts only when it runs: retries after `busy_hours`, the watchdog, the next batch and the end of a card nobody owns wait for the next run. With the triggers above, a pull request that opens, reopens, closes without a merge or merges into another branch (`develop`) starts no run, so it waits for the next push to the default branch or Monday, a midweek security update included. Use a more frequent schedule if those must be quick. Keep `closed_lookback_hours` longer than the longest gap between runs.
 
 Do not trigger it on `pull_request` or `pull_request_target`. Do not set a workflow-level concurrency group named `dependabot-card-<owner/repo>` (the value of `${{ github.repository }}`) in the caller: the job holds that group, and an equal one in the caller deadlocks.
 
 ## In this repository
 
-[`self-dependabot-card.yml`](../.github/workflows/self-dependabot-card.yml) calls it by local path, so a run uses the default branch's copy of the workflow. The composite comes from `@v1`, so a new composite input takes effect only after the release moves `v1`: dry-run a test first and check that the log has `only-prs: #N` before the real run. It runs on every push to `main`, without the quiet window, and on Mondays at 14:07 UTC, three hours after Dependabot opens its weekly pull requests; both are real runs with the defaults below, except that they post. A manual run is a dry run unless `dry_run=false`, and a dispatch from another branch skips the job. To stop the sweep, disable the workflow: `gh workflow disable self-dependabot-card.yml`.
+[`self-dependabot-card.yml`](../.github/workflows/self-dependabot-card.yml) calls it by local path, so a run uses the default branch's copy of the workflow. The composite comes from `@v1`, so a new composite input takes effect only after the release moves `v1`: dry-run a test first and check that the log has `only-prs: #N` before the real run. It runs on every push to `main`, without the quiet window, and on Mondays at 14:07 UTC, after Dependabot's weekly check; both are real runs with the defaults below, except that they post and read pull requests closed in the last 192 hours. A manual run is a dry run unless `dry_run=false`, and a dispatch from another branch skips the job. To stop the sweep, disable the workflow: `gh workflow disable self-dependabot-card.yml`.
 
 | Input | Default | Description |
 |-------|---------|-------------|
@@ -175,5 +176,5 @@ It passes the four variables, `version_updates_branch: ""` (this repository has 
 - **Read-only GitHub permissions.** Nothing is written to GitHub, so no event chain starts from a run.
 - **Every value reaches a script through `env:`.**
 - **Public log:** only actions, pull request numbers and counts. The configuration check names variables, never values.
-- **One sweep at a time per repository:** the group is `dependabot-card-${{ github.repository }}`, shared by every caller, with `cancel-in-progress: false`. A newer waiting run replaces an older one, which is harmless because a sweep is idempotent.
+- **One sweep at a time per repository:** the group is `dependabot-card-${{ github.repository }}`, shared by every caller, with `cancel-in-progress: false` and `queue: max`, so a waiting push run is never replaced by a dry run.
 - **The event and ref check screens mistakes:** anyone who can push a branch can edit a caller there.

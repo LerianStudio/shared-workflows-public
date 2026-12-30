@@ -1938,7 +1938,7 @@ class DependabotCardSweepWorkflowTest(unittest.TestCase):
         self.assertEqual(self.job["timeout-minutes"], 30)
         self.assertEqual(
             self.job["concurrency"],
-            {"group": "dependabot-card-${{ github.repository }}", "cancel-in-progress": False},
+            {"group": "dependabot-card-${{ github.repository }}", "cancel-in-progress": False, "queue": "max"},
         )
 
     def test_no_third_party_action_no_checkout_no_inherit(self):
@@ -2163,7 +2163,7 @@ class DependabotCardSweepCallerTest(unittest.TestCase):
                 "quiet_minutes": "${{ fromJSON(github.event_name == 'push' && '0' || '20') }}",
                 # a workflow_dispatch number can reach the expression as a string; fromJSON
                 # makes it the number the sweep's `type: number` input needs
-                "closed_lookback_hours": "${{ fromJSON(inputs.closed_lookback_hours || '72') }}",
+                "closed_lookback_hours": "${{ fromJSON(inputs.closed_lookback_hours || '192') }}",
                 "only_prs": "${{ inputs.only_prs || '' }}",
                 "dry_run": "${{ inputs.dry_run || false }}",
             },

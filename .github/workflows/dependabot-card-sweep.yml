@@ -139,12 +139,14 @@ jobs:
       pull-requests: read
       issues: read
     # One sweep at a time per repository, shared by every caller: a push,
-    # a schedule and a manual run. A run in progress is never cancelled; a newer waiting run replaces an older one,
-    # which is harmless because a sweep is idempotent. A caller must not set a
-    # workflow-level concurrency group of the same name: that deadlocks.
+    # a schedule and a manual run. A run in progress is never cancelled, and
+    # waiting runs queue (queue: max): a dry run or a Monday run must not replace
+    # the push run that ends a card. A caller must not set a workflow-level
+    # concurrency group of the same name: that deadlocks.
     concurrency:
       group: dependabot-card-${{ github.repository }}
       cancel-in-progress: false
+      queue: max
     steps:
       # ----------------- Configuration Check -----------------
       # Event and ref first, then the channel and the token (nothing to do),

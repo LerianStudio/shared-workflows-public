@@ -88,7 +88,7 @@ Every input reaches `sweep.py` through `env:`, never through `run:`. An invalid 
 on:
   workflow_dispatch:
   # schedule:
-  #   - cron: "7 14 * * 1"   # Mondays, once the dry run looks right
+  #   - cron: "7 * * * *"   # hourly, once the dry run looks right; a rarer one delays retries, alerts and new pull requests
 
 permissions:
   contents: read
@@ -102,6 +102,7 @@ jobs:
     concurrency:
       group: dependabot-card-${{ github.repository }}
       cancel-in-progress: false
+      queue: max
     steps:
       - name: Sweep the Dependabot repository card
         uses: LerianStudio/shared-workflows-public/src/notify/dependabot-repo-card@tier-1
