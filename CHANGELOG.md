@@ -1,5 +1,17 @@
 # Shared-workflows-public Changelog
 
+## [1.42.0](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.42.0)
+
+✨ Features:
+- `dependabot-card-sweep.yml` now accepts a `push` on the default branch (any other ref or event still ends with a notice), and `quiet_minutes` now accepts `0` (it was 1 to 1440; the default stays 20). `self-dependabot-card.yml` passes `quiet_minutes: 0` on a push, so the run of a merge can end the card instead of leaving it open until the next merge or Monday. (#155, @bedatty)
+
+🔄 Behavior changes:
+- The Dependabot card sweep no longer runs every hour. It now runs on every push to `main` and on Mondays at 14:07 UTC, so retries, the watchdog, a second batch and the end of a card nobody owns wait for the next run. The first push run after this release fails once, before any GitHub or Slack call, because the composite at `@v1` still refuses `0` until `v1` is moved. No action is needed, and the next run is normal. (#155, @bedatty)
+
+[Compare changes](https://github.com/LerianStudio/shared-workflows-public/compare/v1.41.2...v1.42.0)
+
+---
+
 ## [1.41.2](https://github.com/LerianStudio/shared-workflows-public/releases/tag/v1.41.2)
 
 🧰 Maintenance:
