@@ -807,7 +807,8 @@ class _Ctx:
         if normal:
             newest = max(p["created_at"] for p in normal)
             oldest = min(p["created_at"] for p in normal)
-            all_ready = (self.now - newest >= self.quiet) or (self.now - oldest >= CAP_HOURS * 3600)
+            # No window means no wait, even for a PR opened after `now` was read (its age is negative).
+            all_ready = not self.quiet or (self.now - newest >= self.quiet) or (self.now - oldest >= CAP_HOURS * 3600)
         else:
             all_ready = False
         ready = sorted(
@@ -1057,7 +1058,7 @@ def _plan_end(ctx, card, is_target, states, has_lines):
             if sup and sup in ctx.open:
                 return None
     last_close = max(ctx.closed_at(card, n) for n in card.members)
-    if now - last_close < ctx.quiet:
+    if ctx.quiet and now - last_close < ctx.quiet:
         return None
     if is_target and ctx.unplaced:
         return None
@@ -2017,7 +2018,7 @@ def read_config(env):
         "classification": shaped("CLASSIFICATION", LABEL_NAME, "a lowercase label such as security", required=True),
         "version_updates_branch": shaped("VERSION_UPDATES_BRANCH", BRANCH_NAME, "a branch name"),
         "batch_max": number("BATCH_MAX", BATCH_MAX, 1, 20),
-        "quiet_minutes": number("QUIET_MINUTES", QUIET_MINUTES, 1, 1440),
+        "quiet_minutes": number("QUIET_MINUTES", QUIET_MINUTES, 0, 1440),
         "busy_hours": number("BUSY_HOURS", BUSY_HOURS, 1, 72),
         "closed_lookback_hours": number("CLOSED_LOOKBACK_HOURS", 72, 1, 720),
         "history_days": number("HISTORY_DAYS", 90, 1, 365),

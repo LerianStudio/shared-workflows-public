@@ -13,8 +13,11 @@ self-hosted-runner:
 
 # actionlint 1.7.12 does not know concurrency's `queue` key yet. GitHub accepts it,
 # and LerianStudio/helm's release.yml has run with `queue: max` in production. The
-# ignore is scoped to the one file and the one message.
+# ignore is scoped to the files that use it and the one message.
 paths:
   .github/workflows/helm-chart-release.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/dependabot-card-sweep.yml:
     ignore:
       - 'unexpected key "queue" for "concurrency" section'

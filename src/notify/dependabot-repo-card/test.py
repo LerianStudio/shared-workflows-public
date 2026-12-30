@@ -416,6 +416,13 @@ class OpenAndBurst(unittest.TestCase):
         sim = Sim(T0 + 60 * MIN)
         self.assertEqual(sim.plan(gh_of([pr(1, sim.clock - 5 * MIN)])), [])
 
+    def test_zero_window_opens_a_just_created_pr(self):
+        # one second after the sweep's clock: the pull request opened while the open list was being read
+        for created in (0, 1):
+            sim = Sim(T0 + 60 * MIN)
+            plans = sweep.plan(gh_of([pr(1, sim.clock + created)]), sim.thread_list(), sim.clock, dict(CFG, quiet_minutes=0))
+            self.assertEqual(types(plans), ["open_card"], created)
+
     def test_high_priority_is_ready_at_once_and_alone(self):
         sim = Sim(T0 + 60 * MIN)
         prs = [pr(1, sim.clock - 3 * MIN, "high"), pr(2, sim.clock - 2 * MIN, "low")]
@@ -684,6 +691,30 @@ class UpdatesAndEnd(unittest.TestCase):
         self.assertEqual(types(plans), ["update", "end"])  # the end line, which only the end may post
         self.assertEqual(actions(plans, "update")[0]["lines"], [])
         self.assertEqual(actions(plans, "update")[0]["end_line"], sweep.END_DONE)
+
+    def test_without_a_quiet_window_the_card_ends_with_the_merge_line(self):
+        sim, root = self.card([1])
+        sim.clock += HOUR
+        gh = gh_of([], {1: merged(sim.clock - 10)})
+        self.assertEqual(types(sim.plan(gh)), ["update"])  # the default window still waits
+        plans = sweep.plan(gh, sim.thread_list(), sim.clock, dict(CFG, quiet_minutes=0))
+        self.assertEqual(types(plans), ["update", "end"])
+        self.assertEqual(actions(plans, "update")[0]["lines"], [sweep.line_merged(CFG, 1)])
+        self.assertEqual(actions(plans, "update")[0]["end_line"], sweep.END_DONE)
+
+    def test_without_a_quiet_window_a_close_during_the_read_still_ends_the_card(self):
+        sim, root = self.card([1])
+        sim.clock += HOUR
+        gh = gh_of([], {1: merged(sim.clock + 1)})
+        plans = sweep.plan(gh, sim.thread_list(), sim.clock, dict(CFG, quiet_minutes=0))
+        self.assertEqual(types(plans), ["update", "end"])
+
+    def test_without_a_quiet_window_an_open_member_keeps_the_card(self):
+        sim, root = self.card([1, 2])
+        sim.clock += HOUR
+        gh = gh_of([pr(2, sim.clock - 3 * HOUR)], {1: merged(sim.clock - 10)})
+        plans = sweep.plan(gh, sim.thread_list(), sim.clock, dict(CFG, quiet_minutes=0))
+        self.assertNotIn("end", types(plans))
 
     def test_supersede_inside_the_quiet_window_does_not_end_the_card(self):
         sim, root = self.card([123])
@@ -2651,6 +2682,9 @@ class Config(unittest.TestCase):
         self.assertEqual((cfg["batch_max"], cfg["quiet_minutes"], cfg["busy_hours"]), (5, 20, 2))
         self.assertFalse(cfg["dry_run"])
         self.assertEqual(cfg["repo"], REPO)
+
+    def test_a_zero_quiet_window_is_accepted(self):
+        self.assertEqual(sweep.read_config(dict(ENV, QUIET_MINUTES="0"))["quiet_minutes"], 0)
 
     def test_invalid_values_fail(self):
         for name, value in (

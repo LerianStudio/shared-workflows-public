@@ -39,7 +39,7 @@ inputs:
     required: false
     default: '5'
   quiet-minutes:
-    description: 'Minutes without a new Dependabot pull request before the unplaced ones are ready (1 to 1440)'
+    description: 'Minutes without a new Dependabot pull request before the unplaced ones are ready, and after the last close before the card ends (0 to 1440; 0 does not wait)'
     required: false
     default: '20'
   busy-hours:
