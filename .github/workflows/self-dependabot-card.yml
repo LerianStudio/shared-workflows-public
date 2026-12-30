@@ -10,9 +10,13 @@ name: Self — Dependabot Card Sweep
 # name. A dry run goes on without REVIEWER and ALERT; a real run fails, naming
 # the one that is missing.
 #
-# Runs every hour at minute 7, off the top of the hour, when GitHub delays
-# schedules most. A scheduled run is a real run with the defaults: it posts. A
-# manual run is a dry run unless dry_run=false, and starts from the default
+# Runs on every push to main (a merged pull request), and on Mondays at 14:07 UTC
+# (11:07 in Sao Paulo), three hours after Dependabot opens its weekly pull
+# requests. A push run does not wait the quiet window (quiet_minutes 0), because
+# no later run is near to end the card of the pull request just merged. The
+# release commit has [skip ci] and starts nothing. Both are real runs: they post.
+# Retries, the watchdog, a second batch and the end of a card nobody owns wait
+# for the next of these runs. A manual run is a dry run unless dry_run=false, and starts from the default
 # branch (--ref main): a dispatch from any other branch skips the job, and the
 # reusable workflow checks the event and the ref again. It is called by local
 # path, so a run uses the default branch's copy. The Hob-bot token is the
@@ -26,7 +30,9 @@ name: Self — Dependabot Card Sweep
 
 on:
   schedule:
-    - cron: "7 * * * *"
+    - cron: "7 14 * * 1"
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -63,6 +69,7 @@ jobs:
       reviewer: ${{ vars.HOB_BOT_DEPENDABOT_CARD_REVIEWER }}
       alert: ${{ vars.HOB_BOT_DEPENDABOT_CARD_ALERT }}
       version_updates_branch: ""
+      quiet_minutes: ${{ fromJSON(github.event_name == 'push' && '0' || '20') }}
       closed_lookback_hours: ${{ fromJSON(inputs.closed_lookback_hours || '72') }}
       only_prs: ${{ inputs.only_prs || '' }}
       dry_run: ${{ inputs.dry_run || false }}

@@ -1973,11 +1973,12 @@ class DependabotCardSweepWorkflowTest(unittest.TestCase):
         for value in env.values():
             self.assertNotIn("HOB_BOT_SLACK_TOKEN }}", value)
 
-    def test_a_schedule_and_a_default_branch_dispatch_go_on_silently(self):
+    def test_a_schedule_and_a_default_branch_push_or_dispatch_go_on_silently(self):
         proc, out = self.check()
         self.assertEqual((proc.returncode, out, proc.stdout), (0, {"skip": "false"}, ""))
-        proc, out = self.check(EVENT_NAME="workflow_dispatch")
-        self.assertEqual((proc.returncode, out, proc.stdout), (0, {"skip": "false"}, ""))
+        for event in ("workflow_dispatch", "push"):
+            proc, out = self.check(EVENT_NAME=event)
+            self.assertEqual((proc.returncode, out, proc.stdout), (0, {"skip": "false"}, ""), event)
 
     def test_any_other_event_or_ref_ends_with_one_notice(self):
         cases = [
@@ -1988,7 +1989,10 @@ class DependabotCardSweepWorkflowTest(unittest.TestCase):
             ("workflow_dispatch", "refs/tags/v1", "main"),
             ("workflow_dispatch", "refs/heads/mainx", "main"),
             ("pull_request", "refs/pull/1/merge", "main"),
-            ("push", "refs/heads/main", "main"),
+            ("push", "refs/heads/feature", "main"),
+            ("push", "refs/tags/v1", "main"),
+            ("push", "refs/heads/", ""),
+            ("pull_request_target", "refs/heads/main", "main"),
             ("issues", "refs/heads/main", "main"),
         ]
         for event, ref, default in cases:
@@ -2003,7 +2007,7 @@ class DependabotCardSweepWorkflowTest(unittest.TestCase):
                 self.assertEqual((proc.returncode, out), (0, {"skip": "true"}))
                 self.assertEqual(proc.stdout.count("::notice::"), 1)
                 self.assertNotIn("::warning::", proc.stdout)
-                self.assertIn("runs only on a schedule or on a manual run from the default branch", proc.stdout)
+                self.assertIn("runs only on a schedule, or on a push or a manual run from the default branch", proc.stdout)
                 self.assertNotIn("HOB_BOT_DEPENDABOT_CARD_CHANNEL", proc.stdout)
 
     def test_a_configured_dry_run_says_nothing_is_posted(self):
@@ -2093,6 +2097,7 @@ class DependabotCardSweepWorkflowTest(unittest.TestCase):
             {"CHANNEL": ""},
             {"HAS_SLACK_TOKEN": "false"},
             {"EVENT_NAME": "push"},
+            {"EVENT_NAME": "issues"},
         ]
         for over in cases:
             with self.subTest(over=over):
@@ -2103,7 +2108,7 @@ class DependabotCardSweepWorkflowTest(unittest.TestCase):
 
 
 class DependabotCardSweepCallerTest(unittest.TestCase):
-    """self-dependabot-card.yml: the caller of the sweep by local path: hourly, or a dispatch from the default branch."""
+    """self-dependabot-card.yml: the caller of the sweep by local path: a push to main, Mondays, or a dispatch from main."""
 
     @classmethod
     def setUpClass(cls):
@@ -2112,9 +2117,10 @@ class DependabotCardSweepCallerTest(unittest.TestCase):
         cls.job = cls.doc["jobs"]["sweep"]
         cls.sweep = load_workflow(DEPENDABOT_CARD_SWEEP)
 
-    def test_hourly_schedule_or_dispatch_and_no_pull_request(self):
-        self.assertEqual(set(self.doc["on"]), {"schedule", "workflow_dispatch"})
-        self.assertEqual(self.doc["on"]["schedule"], [{"cron": "7 * * * *"}])
+    def test_push_to_main_monday_or_dispatch_and_no_pull_request(self):
+        self.assertEqual(set(self.doc["on"]), {"schedule", "push", "workflow_dispatch"})
+        self.assertEqual(self.doc["on"]["push"], {"branches": ["main"]})
+        self.assertEqual(self.doc["on"]["schedule"], [{"cron": "7 14 * * 1"}])
         self.assertNotIn("pull_request:", self.text)  # the header comment says "no pull_request trigger"
         self.assertNotIn("pull_request_target", self.text)
 
@@ -2153,6 +2159,8 @@ class DependabotCardSweepCallerTest(unittest.TestCase):
                 "reviewer": "${{ vars.HOB_BOT_DEPENDABOT_CARD_REVIEWER }}",
                 "alert": "${{ vars.HOB_BOT_DEPENDABOT_CARD_ALERT }}",
                 "version_updates_branch": "",
+                # a push has no later run near to end the card, so it does not wait the quiet window
+                "quiet_minutes": "${{ fromJSON(github.event_name == 'push' && '0' || '20') }}",
                 # a workflow_dispatch number can reach the expression as a string; fromJSON
                 # makes it the number the sweep's `type: number` input needs
                 "closed_lookback_hours": "${{ fromJSON(inputs.closed_lookback_hours || '72') }}",

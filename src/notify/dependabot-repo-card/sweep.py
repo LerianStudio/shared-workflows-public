@@ -2017,7 +2017,7 @@ def read_config(env):
         "classification": shaped("CLASSIFICATION", LABEL_NAME, "a lowercase label such as security", required=True),
         "version_updates_branch": shaped("VERSION_UPDATES_BRANCH", BRANCH_NAME, "a branch name"),
         "batch_max": number("BATCH_MAX", BATCH_MAX, 1, 20),
-        "quiet_minutes": number("QUIET_MINUTES", QUIET_MINUTES, 1, 1440),
+        "quiet_minutes": number("QUIET_MINUTES", QUIET_MINUTES, 0, 1440),
         "busy_hours": number("BUSY_HOURS", BUSY_HOURS, 1, 72),
         "closed_lookback_hours": number("CLOSED_LOOKBACK_HOURS", 72, 1, 720),
         "history_days": number("HISTORY_DAYS", 90, 1, 365),

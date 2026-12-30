@@ -8,8 +8,8 @@ name: Dependabot Card Sweep
 # Severino to close the card when none is left. It replaces the per-pull-request
 # dependabot-card.yml, now deprecated.
 #
-# It sweeps only from the default branch: on a schedule, or on a manual run
-# (workflow_dispatch) whose ref is the caller's default branch. Anything else
+# It sweeps only from the default branch: on a schedule, or on a push or a manual
+# run (workflow_dispatch) whose ref is the caller's default branch. Anything else
 # ends with a notice. That check screens mistakes; it is not a security
 # boundary. The caller passes HOB_BOT_SLACK_TOKEN from its Actions secrets: the
 # sweep never runs on an event Dependabot triggers, so it needs no Dependabot
@@ -76,7 +76,7 @@ on:
         type: number
         default: 5
       quiet_minutes:
-        description: Minutes without a new Dependabot pull request before the unplaced ones are ready (1 to 1440)
+        description: Minutes without a new Dependabot pull request before the unplaced ones are ready, and after the last close before the card ends (0 to 1440; 0 does not wait)
         required: false
         type: number
         default: 20
@@ -138,8 +138,8 @@ jobs:
       contents: read
       pull-requests: read
       issues: read
-    # One sweep at a time per repository, shared by every caller: a schedule and
-    # a manual run. A run in progress is never cancelled; a newer waiting run replaces an older one,
+    # One sweep at a time per repository, shared by every caller: a push,
+    # a schedule and a manual run. A run in progress is never cancelled; a newer waiting run replaces an older one,
     # which is harmless because a sweep is idempotent. A caller must not set a
     # workflow-level concurrency group of the same name: that deadlocks.
     concurrency:
@@ -168,8 +168,8 @@ jobs:
             exit 0
           }
           if [ "$EVENT_NAME" != "schedule" ] \
-            && ! { [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$DEFAULT_BRANCH" ] && [ "$REF" = "refs/heads/$DEFAULT_BRANCH" ]; }; then
-            echo "::notice::The Dependabot card sweep runs only on a schedule or on a manual run from the default branch; nothing is swept."
+            && ! { { [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$EVENT_NAME" = "push" ]; } && [ -n "$DEFAULT_BRANCH" ] && [ "$REF" = "refs/heads/$DEFAULT_BRANCH" ]; }; then
+            echo "::notice::The Dependabot card sweep runs only on a schedule, or on a push or a manual run from the default branch; nothing is swept."
             skip_run
           fi
           if [ -z "${CHANNEL//[[:space:]]/}" ]; then
